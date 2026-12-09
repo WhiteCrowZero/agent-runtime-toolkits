@@ -1,0 +1,30 @@
+"""Adapter contract for plugging an external Harness into the shared runner."""
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from agent_runtime_toolkits.harnesses.config import HarnessConfig, ModelProfile
+
+
+@dataclass(frozen=True, slots=True)
+class HarnessSource:
+    path: Path
+    version: str
+    revision: str
+    git_dirty: bool
+    default_config: Path
+
+
+class HarnessAdapter(Protocol):
+    harness_id: str
+    task_container_role: str
+
+    def inspect_source(self, path: Path) -> HarnessSource: ...
+    def render_config(self, template: Path, *, workspace: Path, runtime_dir: Path, run_id: str,
+                      config: HarnessConfig) -> str: ...
+    def build_command(self, source: HarnessSource, *, task: str, model: str,
+                      config_path: Path, cost_limit: float) -> tuple[str, ...]: ...
+    def build_environment(self, *, base_env: dict[str, str], runtime_dir: Path,
+                          config_path: Path, model_name: str, profile: ModelProfile,
+                          api_key: str) -> dict[str, str]: ...
+    def native_artifacts(self, workspace: Path, runtime_dir: Path) -> dict[str, Path]: ...

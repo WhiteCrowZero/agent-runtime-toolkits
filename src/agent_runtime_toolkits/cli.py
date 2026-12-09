@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 from importlib.metadata import version
 import json
 from pathlib import Path
@@ -55,6 +56,17 @@ def _parser() -> argparse.ArgumentParser:
     config = commands.add_parser("check-config", help="Validate a local scaffold configuration")
     config.add_argument("path", type=Path)
     commands.add_parser("smoke", help="Exercise an unmetered local archive round trip")
+    harness = commands.add_parser("harness", help="Run an external Harness through the shared experiment lifecycle")
+    harness_commands = harness.add_subparsers(dest="harness_command", required=True)
+    harness_check = harness_commands.add_parser("check-config", help="Validate a Harness experiment configuration")
+    harness_check.add_argument("path", type=Path)
+    harness_run = harness_commands.add_parser("run", help="Run one configured Harness task")
+    harness_run.add_argument("path", type=Path)
+    harness_run.add_argument("--task", help="Override the configured smoke task")
+    harness_run.add_argument("--workspace", type=Path, help="Use this task workspace directory")
+    harness_run.add_argument("--harness-path", type=Path, help="Override the external Harness checkout path")
+    harness_run.add_argument("--expect-file", help="Expected relative output file")
+    harness_run.add_argument("--expect-content", help="Exact expected UTF-8 file content")
     inspect = commands.add_parser("inspect", help="Read an existing run")
     inspect.add_argument("reference")
     inspect.add_argument("--format", choices=("text", "json"), default="text")
@@ -118,7 +130,24 @@ def _print_json(document: dict[str, object]) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        if args.command == "compare":
+        if args.command == "harness" and args.harness_command == "check-config":
+            from agent_runtime_toolkits.harnesses.config import load_harness_config
+            config = load_harness_config(args.path)
+            _print_json({"experiment_id": config.experiment_id, "harness_id": config.harness_id,
+                         "source_path": str(config.source_path), "agent_config": str(config.agent_config),
+                         "workspace_root": str(config.workspace_root), "model_profiles": sorted(config.model_profiles),
+                         "resources": asdict(config.resources)})
+        elif args.command == "harness":
+            if sys.platform != "linux":
+                raise ConfigError("Run external Harnesses in Linux or WSL2")
+            from agent_runtime_toolkits.harness_runner import run_harness
+            outcome = run_harness(args.path, args.data_root, task=args.task, workspace=args.workspace,
+                                  harness_path=args.harness_path, expected_file=args.expect_file,
+                                  expected_content=args.expect_content)
+            _print_json(outcome)
+            result = outcome["result"]
+            return 0 if result["execution_status"] == "completed" and result["validation_status"] in ("passed", "not_configured") else 1
+        elif args.command == "compare":
             report = compare(args.data_root, args.experiment, args.vary, args.out)
             _print_json({"experiment": args.experiment, "groups": len(report["groups"]), "output": str(args.out)})
         elif args.command == "export":

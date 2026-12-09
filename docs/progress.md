@@ -129,3 +129,12 @@ Docker Desktop 绑定挂载测试期间曾见到 WSL 对 Windows 盘工作目录
 主机进程树用 psutil 7.2.2 记录 Harbor 启动器及可见后代。容器 CPU 与内存使用 Docker 守护端可见的 cgroup v2。第三次回放中 Harbor agent 执行约 1.74 秒。容器采样窗口内 CPU 增量约 0.454 秒，内存采样最大约 9.48 MiB。进程树范围包含 Harbor 的运行与启动支持进程，合计 RSS 含共享页，短命进程可能错过。当前采样范围保持独立，具体工具阶段仍需更细粒度的埋点。
 
 AgentSysPerf 用规范化后的首条用户消息加轮次匹配，已经验证首条输入语义修改。后续工具输出语义变化、原始流式分片与云端端点录制留待各适配器继续验证。Harbor 自带的 `--record` 用于记录工作区文件变化。 [AgentSysPerf 源码](https://github.com/intel/agentsysperf/tree/3f3219036b7d77e4897adcd68596edfb20a3ab94/src/replay) · [Harbor 工作区回放](https://docs.harborframework.com/jobs/record-and-replay)
+
+## 外部 Harness 统一接入进度
+
+| 日期 | 工作 | 状态 | 环境与证据 | 结果与遗留 |
+| --- | --- | --- | --- | --- |
+| 2026-12-09 | 统一外部 Harness 生命周期与 Mini-SWE-agent 首个适配器 | passed | WSL2 Ubuntu、uv 0.13.12、Docker 29.5.2、cgroup v2；归档 mini-swe-smoke/20261209t071401z-d10a55e7ce8343fc91afeaf40bd383ad | 公共 runner 负责配置解析、selector/key 映射、运行隔离、超时、Docker/cgroup 与主机进程采样、独立文件验收及封存。Mini 适配器提供外部源码检查、YAML overlay、命令、运行环境和原生轨迹映射。任务写入并逐字节校验 RESULT.txt，正常退出；容器与主机采样有数据，采样覆盖率 68/69（98.6%）。配置为 smoke，measurement_eligible=false。外部源码版本 2.4.6，revision 04d809ceab9df28f9adaed044884180159172930，忽略行尾差异后工作树干净。 |
+| 2026-12-09 | 配置、适配契约与原有单测 | passed | harness check-config；python -m unittest discover -s tests -q | 30 项通过（包含 4 项适配器契约测试）。 |
+
+| 2026-12-09 | Mini-SWE-agent 最终端到端 smoke 与归档 | passed | WSL2；归档 mini-swe-smoke/20261209t072841z-b7ee5b0da2d04f1db7bbfe03a0a6f9b3 | 任务完成、退出码 0、RESULT.txt 独立校验通过；Mini 原生 trajectory.json 与资源采样进入 20 项归档，校验和验证通过。采样 81/82（98.8%），measurement_eligible=false。用项目选择器所选密钥扫描全部归档文件，未发现密钥明文。 |

@@ -1,0 +1,36 @@
+schema_version = 1
+experiment_id = "mini-swe-smoke"
+harness_id = "mini-swe-agent"
+source_path = "../../../harnesses/mini-swe-agent"
+agent_config = "mini-swe-agent/mini.yaml"
+workspace_root = "../../workspaces/mini-swe-agent"
+environment_image = "python:3.12-slim"
+task_timeout_s = 240
+collection_interval_ms = 200
+model_cost_limit = 0.05
+model_step_limit = 4
+
+[resources]
+cpu_millis = 1000
+memory_mib = 1024
+swap_mib = 0
+pids_max = 128
+
+# MODEL_API_KEY_ENV in the project .env selects one of these profiles.
+# The selected source key is mapped to the canonical environment name LiteLLM expects.
+[model_profiles.GLM_API_KEY]
+model_name = "bigmodel/glm-5.3-flash"
+litellm_api_key_env = "BIGMODEL_API_KEY"
+
+[model_profiles.DEEPSEEK_API_KEY]
+model_name = "deepseek/deepseek-chat"
+litellm_api_key_env = "DEEPSEEK_API_KEY"
+
+[model_profiles.OPENAI_API_KEY]
+model_name = "openai/gpt-5.4-mini"
+litellm_api_key_env = "OPENAI_API_KEY"
+
+[smoke]
+task = "Create RESULT.txt in the current directory with exactly MINI_SWE_OK. Verify its contents, then finish with the required completion command."
+expected_file = "RESULT.txt"
+expected_content = "MINI_SWE_OK"

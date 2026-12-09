@@ -18,6 +18,7 @@ Agent Runtime Toolkits 是一套面向边缘设备的 Harness Runtime 实验工�
 | [验收规范](docs/acceptance.md) | A01–A14 的检查场景、通过判据、证据和里程碑 |
 | [实验数据契约](docs/data-contract.md) | 持久化目录、字段、回放样本、完整性和失败恢复 |
 | [参考材料与复用决策](docs/references.md) | 科研项目、系统工具和各来源对设计的影响 |
+| [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent 首个适配及后续 Harness 接入契约 |
 
 ## 骨架快速开始
 
@@ -34,6 +35,17 @@ uv run --locked python -m unittest discover -s tests -v
 ```
 
 `smoke` 执行固定的本地子进程并归档，验证执行、独立验收、归档和读取链路。生成的记录标为 `measurement_eligible = false`。`doctor` 默认不启动工作负载。可在 T01 的 Linux 环境显式运行 `uv run --locked agent-runtime-toolkits doctor --probe --format json`，使用本地镜像验证已生效的 cgroup 限额并封存原始快照。
+
+## 外部 Harness 首个实验对象：Mini-SWE-agent
+
+在 WSL Ubuntu 中从本项目根目录运行。项目统一管理实验 TOML、Harness 配置覆盖、模型 key 选择、运行工作区、采样和归档；Mini-SWE-agent 源码留在外部 checkout。
+
+~~~bash
+uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/mini-swe-agent.toml
+uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-agent.toml
+~~~
+
+项目根目录 .env 中由 MODEL_API_KEY_ENV 选择 GLM_API_KEY、DEEPSEEK_API_KEY 或 OPENAI_API_KEY。选择 GLM_API_KEY 时，适配器把它映射为 LiteLLM 所需的 BIGMODEL_API_KEY。密钥不进入运行归档。完整步骤、任务覆盖和后续适配接口见 [外部 Harness 接入指南](docs/harness-integration.md)。
 
 ## 科研 Harness 小任务
 
