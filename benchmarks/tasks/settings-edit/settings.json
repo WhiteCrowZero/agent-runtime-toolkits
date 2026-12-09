@@ -1,0 +1,6 @@
+{
+  "batch_size": 4,
+  "reporting_enabled": false,
+  "profile": "local",
+  "max_rounds": 10
+}

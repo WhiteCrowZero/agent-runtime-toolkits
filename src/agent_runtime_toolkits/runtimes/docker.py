@@ -1,0 +1,221 @@
+"""Docker CLI primitives and daemon-side resource-group discovery."""
+
+from dataclasses import dataclass
+import json
+import re
+import subprocess
+from typing import Any
+
+
+class DockerError(RuntimeError):
+    """Docker could not complete the requested operation."""
+
+
+def docker(*args: str, timeout: int = 20) -> str:
+    try:
+        process = subprocess.run(
+            ("docker", *args), capture_output=True, timeout=timeout,
+            encoding="utf-8", errors="replace", check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise DockerError(f"Docker {args[0]}: {exc}") from exc
+    if process.returncode:
+        raise DockerError(f"Docker {args[0]}: {process.stderr.strip()}")
+    return process.stdout.strip()
+
+
+def docker_info() -> dict[str, str]:
+    template = '{{json .ServerVersion}} {{json .CgroupVersion}} {{json .CgroupDriver}} {{json .OperatingSystem}} {{json .ID}}'
+    raw = docker("info", "--format", template)
+    decoder = json.JSONDecoder()
+    values = {}
+    for name in ("server_version", "cgroup_version", "cgroup_driver", "operating_system", "daemon_id"):
+        try:
+            value, end = decoder.raw_decode(raw)
+        except ValueError as exc:
+            raise DockerError("Docker returned an invalid environment report") from exc
+        values[name] = str(value)
+        raw = raw[end:].lstrip()
+    return values
+
+
+@dataclass(frozen=True, slots=True)
+class Image:
+    id: str
+    os: str
+    architecture: str
+    digests: tuple[str, ...]
+
+
+def local_image(reference: str) -> Image:
+    raw = docker("image", "inspect", "--format", "{{json .}}", "--", reference)
+    try:
+        details = json.loads(raw)
+        image = Image(
+            details["Id"], details["Os"], details["Architecture"], tuple(details["RepoDigests"] or ()),
+        )
+    except (TypeError, KeyError, ValueError) as exc:
+        raise DockerError("Docker returned invalid image metadata") from exc
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image.id):
+        raise DockerError("Docker image ID is not content-addressed")
+    return image
+
+
+def container_id(raw: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", raw):
+        raise DockerError(f"Invalid container ID returned by Docker: {raw!r}")
+    return raw
+
+
+def container_state(instance: str) -> dict[str, Any]:
+    raw = docker("container", "inspect", "--format", "{{json .State}}", instance)
+    try:
+        state = json.loads(raw)
+    except ValueError as exc:
+        raise DockerError("Docker returned invalid container state") from exc
+    if not isinstance(state, dict):
+        raise DockerError("Docker returned invalid container state")
+    return state
+
+
+# The caller supplies an immutable container ID and daemon-side PID. Probe
+# paths are derived inside the daemon's PID and cgroup namespaces.
+CGROUP_READER = r"""
+import json
+import os
+from pathlib import Path
+import resource
+import sys
+import time
+
+instance, pid_text, *sampling = sys.argv[1:]
+pid = int(pid_text)
+proc = Path(os.sep) / "proc"
+root = Path(os.sep) / "sys" / "fs" / "cgroup"
+
+def group_for(process):
+    return next(entry[3:] for entry in (proc / str(process) / "cgroup")
+                .read_text(encoding="ascii").splitlines() if entry.startswith("0::"))
+
+group = group_for(pid)
+collector_group = group_for("self")
+if Path(group).name not in (instance, f"docker-{instance}.scope"):
+    raise SystemExit("Docker PID does not resolve to the expected container cgroup")
+if group == collector_group or collector_group.startswith(group + "/"):
+    raise SystemExit("Reader is inside the measured cgroup")
+scope = root.joinpath(*Path(group).parts[1:]).resolve()
+if scope == root or not scope.is_relative_to(root):
+    raise SystemExit("Invalid container cgroup path")
+
+sources = {
+    name: scope / name for name in (
+        "cpu.max", "cpu.stat", "memory.max", "memory.current", "memory.swap.max", "memory.swap.current",
+        "memory.events", "memory.stat", "memory.peak", "pids.max", "pids.current",
+        "pids.peak", "io.stat", "cpu.pressure", "memory.pressure", "io.pressure",
+        "cgroup.procs", "cgroup.threads",
+    )
+}
+sources["proc_net_dev"] = proc / str(pid) / "net" / "dev"
+clock_ticks = os.sysconf("SC_CLK_TCK")
+page_size = os.sysconf("SC_PAGESIZE")
+
+def processes(files):
+    stats = []
+    for identifier in files.get("cgroup.procs", {}).get("text", "").split():
+        try:
+            state = (proc / identifier / "stat").read_text(encoding="utf-8", errors="replace")
+            head, _, tail = state.rpartition(") ")
+            fields = tail.split()
+            stats.append({
+                "pid": int(identifier), "parent_pid": int(fields[1]),
+                "name": head.partition(" (")[2],
+                "start_ticks": int(fields[19]), "thread_count": int(fields[17]),
+                "cpu_usec": (int(fields[11]) + int(fields[12])) * 1_000_000 // clock_ticks,
+                "rss_bytes": int(fields[21]) * page_size,
+            })
+        except (OSError, IndexError, ValueError):
+            continue
+    return stats
+
+def snapshot():
+    files = {}
+    for name, path in sources.items():
+        try:
+            files[name] = {"availability": "ok", "text": path.read_text(encoding="ascii").strip()}
+        except FileNotFoundError:
+            files[name] = {"availability": "unsupported", "reason": "file_absent"}
+        except PermissionError:
+            files[name] = {"availability": "permission_denied", "reason": "permission_denied"}
+    return {
+        "pid": pid, "group": group, "collector_group": collector_group,
+        "t_mono_ns": time.monotonic_ns(), "t_utc_ns": time.time_ns(), "files": files, "processes": processes(files),
+    }
+
+if not sampling:
+    data = snapshot()
+    data["collector_cpu_ns"] = time.process_time_ns()
+    data["collector_peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    print(json.dumps(data))
+else:
+    interval_ns = int(sampling[0]) * 1_000_000
+    control = Path(os.sep) / "control"
+    deadline = time.monotonic_ns()
+    end = deadline + int(sampling[1]) * 1_000_000_000
+    count = 0
+    with (control / "samples.raw.jsonl").open("x", encoding="utf-8") as stream:
+        while time.monotonic_ns() < end and not (control / "stop-sampling").exists():
+            try:
+                if group_for(pid) != group:
+                    break
+            except (FileNotFoundError, ProcessLookupError, StopIteration):
+                break
+            stream.write(json.dumps(snapshot()) + "\n")
+            stream.flush()
+            count += 1
+            if count == 1:
+                (control / "sampler-ready").touch()
+            deadline += interval_ns
+            remaining = deadline - time.monotonic_ns()
+            if remaining < -interval_ns:
+                deadline = time.monotonic_ns()
+            elif remaining > 0:
+                time.sleep(remaining / 1_000_000_000)
+    receipt = {
+        "samples": count, "collector_cpu_ns": time.process_time_ns(),
+        "collector_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+    }
+    temporary = control / "sampler-receipt.tmp"
+    temporary.write_text(json.dumps(receipt), encoding="utf-8")
+    temporary.replace(control / "sampler-receipt.json")
+"""
+
+def read_namespace(image: Image, instance: str, pid: int) -> dict[str, Any]:
+    raw = docker(
+        "run", "--rm", "--pull", "never", "--pid=host", "--cgroupns=host",
+        "--network", "none", "--read-only", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--memory", "64m", "--pids-limit", "16",
+        "--label", "agent-runtime-toolkits.role=cgroup-reader",
+        image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid),
+    )
+    try:
+        snapshot = json.loads(raw)
+    except ValueError as exc:
+        raise DockerError("The cgroup reader returned invalid JSON") from exc
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("files"), dict):
+        raise DockerError("The cgroup reader returned an invalid snapshot")
+    return snapshot
+
+
+def start_sampler(
+    image: Image, instance: str, pid: int, control: str, interval_ms: int, duration_s: int, run_id: str,
+) -> str:
+    return container_id(docker(
+        "run", "-d", "--pull", "never", "--pid=host", "--cgroupns=host",
+        "--network", "none", "--read-only", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--memory", "64m", "--pids-limit", "16",
+        "--label", "agent-runtime-toolkits.role=periodic-reader",
+        "--label", f"agent-runtime-toolkits.run={run_id}",
+        "--mount", f"type=bind,source={control},target=/control",
+        image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid),
+        str(interval_ms), str(duration_s),
+    ))

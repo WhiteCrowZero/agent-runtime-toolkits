@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "inventory-read",
+      "revision": "1",
+      "workspace": "inventory-read",
+      "prompt": "Read inventory.json without modifying the workspace. Return only a JSON object with item_count and total_units.",
+      "verification_input": "final_response"
+    },
+    {
+      "id": "settings-edit",
+      "revision": "1",
+      "workspace": "settings-edit",
+      "prompt": "Edit settings.json so batch_size is 8 and reporting_enabled is true. Preserve every other value. Do not create other files.",
+      "verification_input": "workspace"
+    },
+    {
+      "id": "order-summary",
+      "revision": "1",
+      "workspace": "order-summary",
+      "prompt": "Read orders.csv, then create summary.json with the total units keyed by category. Preserve orders.csv. Run python -m json.tool summary.json to check the result.",
+      "verification_input": "workspace"
+    }
+  ]
+}

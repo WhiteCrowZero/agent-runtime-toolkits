@@ -1,0 +1,20 @@
+schema_version = 1
+experiment_id = "calibration"
+task_id = "cpu-fixed"
+mode = "local"
+timeout_s = 30
+
+[collection]
+profile = "basic"
+interval_ms = 200
+content = "metadata"
+
+[resources]
+cpu_millis = 1000
+memory_mib = 256
+swap_mib = 0
+pids_max = 128
+
+[[instances]]
+id = "workload"
+harness = "calibration"

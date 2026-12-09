@@ -1,0 +1,4 @@
+FROM node:22.22.3-bookworm-slim
+COPY --chmod=0555 codex /usr/local/bin/codex
+WORKDIR /workspace
+RUN test "$(codex --version)" = 'codex-cli 0.174.0'

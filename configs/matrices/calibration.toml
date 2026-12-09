@@ -1,0 +1,5 @@
+schema_version = 1
+configs = ["../calibration/cpu.toml", "../calibration/cpu-half.toml"]
+warmups = 0
+repetitions = 1
+order = "round_robin"

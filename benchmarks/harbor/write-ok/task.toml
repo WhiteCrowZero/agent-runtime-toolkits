@@ -1,0 +1,18 @@
+schema_version = "1.1"
+artifacts = []
+
+[task]
+name = "agent-runtime-toolkits/write-ok"
+description = "Verify one terminal action and an independent file check."
+
+[agent]
+timeout_sec = 30
+
+[verifier]
+timeout_sec = 10
+
+[environment]
+build_timeout_sec = 75
+cpus = 1
+memory_mb = 256
+storage_mb = 2048

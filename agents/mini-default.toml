@@ -1,0 +1,15 @@
+[agent]
+id = "mini-default"
+harness = "mini-swe-agent"
+
+[runtime]
+type = "docker"
+
+[resources]
+memory_mib = 512
+cpu_millis = 1000
+pids_max = 128
+swap_mib = 0
+
+[execution]
+timeout_s = 300

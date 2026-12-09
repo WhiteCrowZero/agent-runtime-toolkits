@@ -1,0 +1,131 @@
+# 实施进度
+
+## 当前入口
+
+- 本轮按用户要求优先交付 OpenCode 与 Pi 的 WSL2 离线异步监测、单跑对照与分析报告。云端、Codex 新试验和原生 Linux 真机验收延后。历史正式指标及已完成的证据保持可追溯。
+
+- T01–T05 已通过 WSL2 基础验收，包含 Docker cgroup v2、确定性校准、归档和采样。
+- T06 已跑通 Terminus-2 的真实 GLM 工具动作和独立验收。该次验证得分 1.0，agent 状态为超时。Terminus-2 与 Ollama 的本地两轮小任务已正常完成，已补主机进程树及容器资源的分域观测。
+- T07 已用 AgentSysPerf 完成本地真实响应录制、三次隔离复跑和一次输入失配。正式公开基准的云端录制、流式协议和三 Harness 资格测试待完成。
+- T08 的 OpenCode/Pi 小任务均在 Docker 中跑通，原生轨迹、用量、独立评分和容器采样已封存。真实云端试验仍待验收。
+- T10 的 Codex、OpenCode、Pi 本地流式录制与断网回放已分别完成三次正向和一次失配验收。两项 Terminal-Bench 2 任务已通过参考解与独立断网评分，三套 Harness 的公共运行环境已断网构建。公开任务的实际 Harness 资格和正式矩阵待验收。
+- 批量非交互任务是首版默认场景。驻留与交互观测在 T15 形成数据后再定。
+
+## 登记方式
+
+每个任务写一条进度记录。证据使用项目相对路径、归档 ID 或可核验的报告链接。允许的状态为 `pending`、`in_progress`、`passed`、`failed`、`blocked`、`deferred` 和 `superseded`。`deferred` 用于按结果决定的研究场景。`passed` 对应任务卡的通过条件。
+
+| 时间 | 任务 | 状态 | 实际操作与环境 | 证据 | 验证结果与遗留项 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-05 | 规划 | passed | Windows 项目目录，完成实施规格 | README 与 docs | T01 为下一项实施任务 |
+| 2026-12-05 | 项目骨架 | passed | Windows、Python 3.12.6。锁定安装、版本、环境探测、配置检查、归档自检、校验及 wheel 构建 | `scaffold/20261205t145805z-aaa3c693878a4d1a8cd44585411de530` | 6 个单元测试通过。封存、任务校验与 7 个文件摘要核验通过。正式测量资格为 false。 |
+| 2026-12-05 | T01 环境能力盘点 | blocked | WSL 2.1.5、Ubuntu 24.04.4 LTS、Linux 5.15.146.1-microsoft-standard-WSL2、x86-64 | 下方 T01 预检 | WSL Docker 集成不可用，Windows Docker Desktop Linux Engine pipe 不存在。CPU、内存和进程控制器挂在 v1，根目录不是统一 cgroup v2。待环境恢复后复验。 |
+
+| 2026-12-05 | T01 环境能力盘点 | passed | WSL Ubuntu 与 Docker Desktop 29.5.2 均切换为统一 cgroup v2 | `preflight/20261205t151619z-cae478889d164dc1a053e4072cbdb08e` | 从 Ubuntu 执行 `doctor --probe`。守护端读容器和采集器不同资源组，并核对 CPU 0.5 核、内存 128 MiB、swap 0、pids 64 四项实际值。 |
+
+| 2026-12-05 | T02 校准样本与验证器 | passed | Ubuntu 中运行 7 种负载入口，固定工作区重建，校验三种小任务的正确和错误结果 | `fixture-validation/20261205t152020z-1888ac380d994b18bdcdc8e5b5763167` | 15 项通过，归档哈希验证 26 个文件。公开任务资格测试列入 T10。 |
+| 2026-12-05 | T03 状态、流式记录和归档恢复 | passed | WSL2 执行生命周期、单写入流、干运行和恢复故障回归 | WSL unittest 8/8 | 死亡写入者的部分日志可校验，活跃写入者不受影响。正式运行最小配置继续由后续适配器扩展。 |
+| 2026-12-05 | T04 容器执行 | passed | 正常、退出失败、启动失败、超时、OOM、取消 | 见下方 T04 结果 | 容器实际预算已核对，起止快照与独立验证可读。周期采样及细分指标列入 T05。 |
+
+| 2026-12-05 | T05 资源采集与校准 | passed | Ubuntu、Docker cgroup v2。实例外常驻采集并封存原始和标准样本 | 见下方 T05 结果 | 10 个回归用例通过。已验证软硬限额、时序、档案迁移、采集失效与恢复。WSL 缺失 PSI 和峰值计数器，需真机补测。 |
+| 2026-12-05 | T06 历史记录，Codex 接入已后移 | superseded | Ubuntu 内 `codex --version` 为 0.174.0，`codex login status` 返回未登录 | `codex_login_status_exit=1` | 仅检查是否存在 `CODEX_API_KEY` 或 `OPENAI_API_KEY`，Windows 与 WSL 当前进程均无配置。待用户完成 WSL 登录后执行正式的真实云端用例。 |
+
+| 2026-12-05 | GLM 短请求 | passed | `glm-5.3-flash` 返回 `OK`，保留无凭据的摘要 | `provider-smoke/20261205t155621z-e3244c748afa4b30af17625de263f0bb` | HTTP 200，输入 16、输出 44，共 60 token。此项仅为模型接口检查。 |
+| 2026-12-05 | T06 Terminus-2 小任务 | blocked | `uvx --from harbor==0.28.0 harbor --version` | WSL 下 PyPI `/simple/litellm/` 一次重试后仍超时 | 依赖尚未装好。优先修复 PyPI 可达性，随后只运行一个限长小任务。 |
+| 2026-12-05 | Ollama 可用性 | pending | Windows `ollama list` | 守护端响应，模型列表为空 | 待 `qwen3:0.6b` 到位后再测本地短请求。 |
+
+| 2026-12-06 | T06 Harbor 安装 | passed | Ubuntu 上用户完成 Harbor 0.28.0 安装，离线命令可执行 | `uvx --offline --from harbor==0.28.0 harbor --version` | PyPI 阻塞已解除。 |
+| 2026-12-06 | T06 Terminus-2 × GLM 小任务 | in_progress | 一次真实小任务，GLM 代理限制最多两次上游请求，每次最多 256 输出 token | `harbor-smoke/20261205t160746z-35a8043fea1943cf91f907b2e695f32d` | 实际两次云端请求共 1928 token。写文件动作与独立验收通过，得分 1.0。agent 到期超时，ATIF 记录一条工具调用和一次有效响应的 952 token。 |
+| 2026-12-06 | T07 本地确定性夹具 | in_progress | 真正的 Terminus-2 与 Docker，小任务，合成模型通过本地端点提供两个预期响应 | `harbor-fixture/20261205t161255z-faee1a43824245258f1bc4b4b55551ea` | 两次匹配、零云端模型请求，文件验收 1.0 且正常退出。约 200 ms 间隔，抓到 23 个容器样本。已核验 11 个档案文件。后续接真实云端请求录制与重放。 |
+| 2026-12-06 | T09 离线报告和导出 | in_progress | `compare`、`export` 只读取封存记录，实测计量分别显示平台请求与 ATIF 用量 | `runs/reports/harbor-smoke` 和 `runs/reports/harbor-fixture` | 真实运行显示任务通过 1/1、正常结束 0/1，跟踪平台 1928 与 ATIF 952 token。按采样窗口和假设分组。WSL 回归测试 16/16。 |
+| 2026-12-06 | Ollama 本地对照 | passed | Windows Ollama 0.40.21，Ubuntu WSL2 通过回环访问 `qwen3:0.6b` | `/api/version` 与 `/v1/chat/completions` | 固定 seed、关闭思考、输出上限 24。回复 `OK`，输入 19、输出 2，共 21 token。 |
+| 2026-12-06 | T06 Terminus-2 × Ollama 小任务 | in_progress | Docker cgroup v2，容器资源采样间隔 200 ms，固定 seed 与温度，最多两轮 | `harbor-ollama/20261205t181636z-636fd929488641878b5f7a90dce90fd8` | 正常退出。模型只执行 `echo OK`，未创建目标文件，独立验收得分 0。ATIF 输入 1696、输出 267 token，容器 51 个采样点，采样内存最大约 13.6 MiB。 |
+| 2026-12-06 | T06 本地提示词试验 | passed | 先测试带 `printf` 示例的提示，随后固定为单行重定向指令和明确的终端回车要求 | `harbor-ollama-guided/20261205t181956z-50412f67cc644c818c35c1b4612d5e13` | `printf` 变体因模型把换行写入引号内而失败，保留原始轨迹。提示词已作为不同实验输入留档。 |
+| 2026-12-06 | T07 本地录制 | in_progress | `harbor-record`，固定任务快照、Harbor 0.28.0、AgentSysPerf 上游提交、Ollama 0.40.21 与模型摘要 | `harbor-ollama-record/20261205t182508z-178e6101871742e1a59a0df41fac266b` | 正常退出，验证得分 1.0。两次真实请求合计 2070 token，与 ATIF 一致。容器采到 51 点。20 个档案文件通过核验。 |
+| 2026-12-06 | T07 本地录制回放 | in_progress | `harbor-replay` 三次复跑，只启用 `lo`，Windows Ollama 接口在隔离命名空间不可达 | 见下方本地录制回放 | 3/3 正常退出、各消耗两条记录并通过文件验收。改目标文件名后标记 `replay_failed`。命中与失配的上游请求均为 0。 |
+| 2026-12-06 | T10 校准矩阵 | in_progress | `batch --plan` 复核两次，再运行 1 核与 0.5 核合成 CPU 校准 | `calibration/batches/20261205t183038z-024dc0ad07a34d27954762d37fe74e54` | 两次计划一致，两项真实执行均通过，保存配置快照、顺序与运行引用。公开基准与三 Harness 矩阵仍待完成。 |
+| 2026-12-06 | T08 兼容性预检 | in_progress | Harbor 0.28.0 的 OpenCode/Pi schema、WSL Node.js 22.22.3、本机 Ollama 访问 | Docker 临时容器经 `host.docker.internal` 读取 Ollama 0.40.21 | 两个 Harbor 适配器入口可用。本机 WSL 无独立 OpenCode/Pi CLI，Harbor 内部模型工具流仍待小任务实测。 |
+| 2026-12-06 | T10 公开任务预检 | blocked | 检查两项 Terminal-Bench 2 的锁定源码、校验脚本和 Docker 清单 | [公开任务候选](../benchmarks/public-candidates.md) | 本机缺两份预构建镜像。验证器包含 apt 与 PyPI 准备步骤，离线验证前需要冻结依赖。 |
+| 2026-12-06 | T10 原始参考解与验证器 | in_progress | 两份镜像已缓存，`RepoDigests` 与锁定清单一致。Harbor 0.28.0 在 Docker cgroup v2 顺序跑两个 Oracle 任务 | `runs/public-qualification/20261206T024438Z-upstream` | 两项各得 1.0，无 trial 异常。原始断言分别 2/2 与 3/3；本运行没有模型调用，原始验证仍需联网安装依赖。 |
+| 2026-12-06 | T10 独立断网评分 | in_progress | 使用哈希锁与本地 wheel 断网构建验证镜像。Harbor 用单独的仅回环容器执行原始断言并传入任务产物 | `runs/public-qualification/20261206T024934Z-isolated` | 两项参考解各得 1.0，空输出对照各得 0。保留 3 份产物。原始与断网档案分别核验 29 和 78 个文件。参考解所在容器仍使用原任务网络配置。 |
+| 2026-12-06 | Harbor CLI 启动复核 | in_progress | `uvx --offline` 重新解析时缺 Pydantic Core 的解析缓存；改用已安装的 0.28.0 可执行文件复验 | 独立断网评分目录内的 `*.console.log` 和 `*.direct-console.log` | 两项实际验收已完成，项目默认 `uvx --offline` 启动入口仍待恢复。 |
+| 2026-12-06 | Harbor 离线入口恢复 | passed | 用户刷新依赖后，从 WSL 的 Linux 原生工作目录复跑 `uvx --offline --from harbor==0.28.0 harbor --version` | 输出 `0.28.0` | 两份 Terminal-Bench 镜像和评分镜像仍可见。T08 待准备 OpenCode 1.19.6、Pi 0.85.1 与 Debian Node.js 22.22.3 容器基础镜像。 |
+| 2026-12-06 | T08 容器准备 | in_progress | 用用户提供的 npm 锁定安装和 Node.js 22.22.3 镜像断网构建，试跑三条版本命令 | `runs/installed-images/04ac77fa026645c1b7e98aaa80961b5f` | 容器执行 OpenCode 1.19.6、Pi 0.85.1 和 Node.js 22.22.3。构建日志、基础镜像摘要和 npm 锁文件已保存。 |
+| 2026-12-06 | T08 Pi 本地工具任务 | in_progress | `harbor-installed-smoke pi`，Windows Ollama，Docker cgroup v2 | `t08-pi-ollama/20261206t030807z-7a3040cda75a4e4f947ac1c2217841fe` | 正常退出，验收 1.0。一次 Bash 工具动作，两轮用量，67 个容器样本。保留 ATIF、Pi 原生事件和会话。 |
+| 2026-12-06 | T08 OpenCode 本地调试 | in_progress | 以 OpenAI Chat Completions 自定义 provider 接入 Ollama，保留原生流与输出 | `t08-opencode-ollama/20261206t030904z-b8f67ba7dbcc4407a39dabd3c1b85382` | 首次因内置 OpenAI provider 协议冲突退出。独立 provider 修复启动。显式关闭思考后记录工具调用，但模型写入缺末尾换行的内容，验收正确给 0。 |
+| 2026-12-06 | T10 AgentSysPerf 流式兼容性 | in_progress | 固定提交的真实回放路由，已知 tool-call 索引和 token 用量的合成响应 | `runs/t08-preflight/20261206T030910Z-stream-compatibility.json` | 发出工具块和流终止块，变化输入返回 400。流式用量和工具调用索引缺失，非流式总量 22 完整保留，后续需实测能保留完整流的回放路径。 |
+| 2026-12-06 | T08 同一文件任务复验 | in_progress | 使用同一 Bash 命令和同一逐字节验证器顺序跑 OpenCode 1.19.6 与 Pi 0.85.1 | `t08-opencode-ollama/20261206t031015z-0c849a5d644e48dfb1bbebceab15a7d6`、`t08-pi-ollama/20261206t031045z-f2d874b835cc4ddb81a33929182653a7` | 两项各得 1.0、各一次工具动作和两轮 ATIF 用量。容器样本分别 105、101，主机样本分别 141、135。原生文件和快照分别校验 22、23 个档案文件。 |
+| 2026-12-06 | T09 两套 Harness 数据迁移 | in_progress | 复制 8 份成功与失败归档到新数据根。只启用回环并移除外部命令搜索路径后运行 `compare`、`export` | `runs/reports/t08-portability/20261206T031131Z` | 原目录与迁移目录的报告逐字节相同。18 项回归测试通过。 |
+| 2026-12-06 | T10 流式引擎准备 | passed | 校验已缓存的 WireMock 3.13.2，用只启用回环的容器加载固定 SSE 样本 | `runs/t10-wiremock/20261206T031721Z-protocol` | 响应字节一致，保留两段调用的工具索引、最后一帧的 22 token 用量和结束标记。修改用户语义返回 404。 |
+| 2026-12-06 | T10 流式录制接口 | passed | 用 WireMock 录制内部网络中合成上游的响应，重启到只启用回环的容器，加载生成的匹配规则 | `runs/t10-wiremock/20261206T032356Z-record-playback` | 一条严格 JSON 匹配规则。流式正文的录制与回放摘要一致。改动语义返回 404，回放容器没有代理规则。 |
+| 2026-12-06 | T10 OpenCode 流式回放小任务 | passed | `harbor-stream-record opencode` 后连跑三次 `harbor-stream-replay`，再用 `--change-input` 验证失配 | 录制 `t10-opencode-record/20261206t033330z-b4a2c3a92a5d47cd850283c5bfff026e`，比较报告 `runs/reports/t10-stream-20261206T033931Z/t10-opencode-replay` | 三次各匹配 3 次请求，SSE 正文摘要匹配，独立验证得 1.0。改输入后 2 次失配，验证得 0，CLI 退出 1。证据为 WSL2 功能试验。 |
+| 2026-12-06 | T10 Pi 流式回放小任务 | passed | `harbor-stream-record pi` 后连跑三次 `harbor-stream-replay`，再用 `--change-input` 验证失配 | 录制 `t10-pi-record/20261206t033700z-a1b974ab2f5342429326764f6d17e11f`，比较报告 `runs/reports/t10-stream-20261206T033931Z/t10-pi-replay` | 三次各匹配 2 次请求，SSE 正文摘要匹配，独立验证得 1.0。改输入后 4 次失配，验证得 0，CLI 退出 1。证据为 WSL2 功能试验。 |
+| 2026-12-06 | T10 Codex Responses 预检 | blocked | 在隔离 Docker 网络内使用现有 Codex 0.174.0 和本地 Ollama 执行一个 Bash 写文件任务 | `runs/t10-wiremock/20261206T034010Z-codex-responses` | 首次请求返回完整 SSE，实际文件已生成。第二次请求为 4123 token，Ollama 本地上限 4096，返回 HTTP 400。需要为已安装模型提供至少 8192 的本地上下文配置，再核验工具结果续轮和隔离回放。 |
+| 2026-12-06 | T10 Codex 关闭思考对照 | blocked | 原样重发失败的第二轮 Responses 请求，只增加 `think: false`，保留 `reasoning.effort: none` | `runs/t10-wiremock/20261206T035843Z-codex-think-off` | Ollama 仍返回 HTTP 400，输入长度仍为 4123 token，实际上下文仍为 4096。 |
+| 2026-12-06 | T10 Codex Responses 续轮 | passed | 核验新模型标签为 8192 上下文，用本地 Ollama 跑同一任务，再用从缓存原生二进制构建的 Codex 镜像运行 Harbor 独立验收 | `runs/t10-wiremock/20261206T040725Z-codex-responses-8192`，镜像 `runs/installed-images/67543b7df7c64eb981b73e79018d5d75` | 两轮均返回完整 Responses SSE，目标文件 3 字节。Harbor 评分 1.0，ATIF 保留工具调用与两轮用量。 |
+| 2026-12-06 | T10 Codex 流式回放小任务 | passed | 先记录两次匹配失败以定位每次运行生成的消息 ID 和多行规则解析，再按限定格式匹配。重录后连续跑三次正向回放与一次目的文件名失配 | 录制 `t10-codex-record/20261206t041617z-97290d5623d14fff9df0f6a3d5e37224`，回放实验 `t10-codex-replay` | 三次各命中两轮并达到评分 1.0，响应正文摘要相同。更改输入后 CLI 退出 1，保持断网。运行时标识、日期和计时匹配限定格式，任务指令与工具输出仍按原样匹配。 |
+| 2026-12-06 | T10 公开任务运行镜像 | in_progress | 从已核验的两份任务源、镜像和评分锁构建两个公共运行环境，镜像内实测 Node 与三个 Harness 版本 | `runs/public-runtimes/a3d2c6805dd24354` | 两份镜像断网构建成功，保留原始任务指令、断网评分容器和上游断言。等待实际 Harness 的公开基准资格。 |
+| 2026-12-06 | T10 三套小任务批次 | passed | 对三套 WireMock 录制两次生成批次计划，固定顺序为 Codex、OpenCode、Pi，每套预热与测量阶段各一次 | `t10-stream-batch-qualification/batches/20261206t042028z-c90521878d6a4258bbb9bad14ff74f5b` | 两次计划相同，6 次任务与请求匹配均通过。保存预热标记、计划和运行引用。该批次验证执行机制，用例为内部小任务。 |
+| 2026-12-06 | T10 OpenCode 公开任务本地资格 | failed | `log-summary-date-ranges` 保持原始指令与断言，90 秒 Harness 上限，Ollama `qwen3:0.6b-ctx8192` | `t10-opencode-record/20261206t042427z-2d0d58b70fe24cd09167ab543568d522` | 完成录制与评分。Agent 只执行读文件，未生成 `/app/summary.csv`，两条独立断言失败，得分 0。WireMock 三次成功请求的服务窗口并集约 65 秒，其中包含本地模型与代理处理。 |
+| 2026-12-06 | T10 公开任务失败回放 | passed | 在只允许内部通信的网络重放 OpenCode 的三条请求，再由同一隔离评分器评分 | `t10-opencode-replay/20261206t042919z-b5c90c19a7314b059cab3c64d7cf3a86` | 三条全部命中，响应正文摘要一致，上游连接 0，原始得分 0 可重现。CLI 返回 1 并保留 `matched` 与 `failed` 两项独立状态。 |
+| 2026-12-06 | T10 Pi 公开任务本地资格 | failed | 与 OpenCode 使用同一公开快照、模型标签、时间上限与评分镜像 | `t10-pi-record/20261206t043108z-cf188879c1b4407e90c3bc0bf1bd545c` | 录制一条模型请求，无实际工具动作，未生成目标 CSV，得分 0。请求中的 `max_completion_tokens = 256` 和末帧实际 `completion_tokens = 2676` 分别归档。 |
+| 2026-12-06 | T10 Codex 公开任务本地资格 | failed | 用同一公开快照和评分镜像，Ollama 8192 上下文，Codex Responses 流为独立录制 | `t10-codex-record/20261206t043226z-bfc4d6b851a941a385106873275ed3f4` | 正常结束，四轮用量与三次工具动作留档。未生成目标 CSV，两个断言失败，得分 0。 |
+| 2026-12-06 | A05 云端资格准备 | blocked | WSL 检查 `codex login status` 和实验用云端凭据变量是否可用 | WSL Codex 显示未登录，当前进程无 OpenAI 或 GLM 凭据变量 | 所有小任务回放使用本地录制，真实云端资格需要可用的模型服务授权。 |
+| 2026-12-06 | WSL2 异步双实例监测 | passed | `harbor-async` 对 OpenCode 和 Pi 的固定录制做两轮单跑与同机并发，核对实际 cgroup 与 Agent 时间窗 | `runs/harbor-concurrency/batches/20261206t043724z-3a3c53bcf31a4577b9ce37ac06254b31` | 8 次均通过独立评分并命中回放，核验 212 个归档文件。Agent 窗口分别重叠 2.677 和 2.532 秒。每实例 1 核、512 MiB，耗时中位数 OpenCode 从 11.84 到 14.30 秒，Pi 从 2.81 到 3.02 秒。报告保留 CPU 限流、内存、进程线程、网络、用量和采样覆盖。 |
+| 2026-12-06 | T09 报告与本轮归档复核 | in_progress | WSL 回归、封存校验、离线导出和 wheel 构建 | `runs/reports/harbor-ollama-record` 与 `runs/reports/harbor-ollama-replay` | 单元测试 17/17，录制与四次回放归档核验通过，两次批量校准各核验 23 个文件。wheel 构建成功。 |
+
+## T01 预检
+
+- PowerShell 执行 `wsl.exe --list --verbose` 确认 Ubuntu 是 WSL2。通过 Ubuntu 内的 `docker version --format "{{.Server.Version}}"` 检查 Docker 服务，输出要求启用该发行版的 Docker Desktop WSL 集成。
+- Windows 执行 `docker.exe version --format '{{.Server.Version}}'`，无法连接 `npipe:////./pipe/dockerDesktopLinuxEngine`，该管道不存在。
+- Ubuntu 内执行 `findmnt -t cgroup,cgroup2 -o TARGET,FSTYPE`。`/sys/fs/cgroup/unified` 为 cgroup2，CPU、内存、块 I/O 和 pids 分别挂在 cgroup v1。`/sys/fs/cgroup/cgroup.controllers` 不存在。
+- 恢复点是从同一 Linux 环境核验 Docker daemon 和统一 cgroup v2。两者可用后，再执行带标签的限额探针，证明 Docker 实例的 PID 与资源组可观测。
+
+## T01 复验
+
+- 在已有 `[wsl2]` 配置中加入 `kernelCommandLine=cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1`，保留原配置备份后重启 WSL 和 Docker Desktop。Ubuntu 的根 cgroup 已是 `cgroup2fs`，可用 CPU、内存、I/O 和 pids 控制器。
+- Docker Desktop 的容器 PID 在 Ubuntu 进程命名空间中不可见。采集探针改在 Docker daemon 的主机 PID 和 cgroup 命名空间执行。读取容器禁用网络、移除 Linux capabilities，与受试容器使用不同资源组。
+- 本机 Linux 5.15 未编入 `CONFIG_PSI`，也没有 `memory.peak` 和 `pids.peak`。当前记录明确标记缺失。后续报告分别记录内核计数峰值和采样最大值，正式压力实验使用支持 PSI 的目标环境。
+- 测试使用本地 `python:3.12-slim`，保存实际镜像 ID 和摘要，无需拉取。
+
+## T04 结果
+
+| 情况 | 校准运行 ID | 结果 |
+| --- | --- | --- |
+| CPU 正常完成 | `20261205t152635z-390123f98127423b9bc67b8348ae4e66` | 验证通过。容器 CPU 3.472 s，任务总耗时 3.538 s。 |
+| 异常退出 | `20261205t152932z-6858874e0a7e4c09a2e60b62a50a0be5` | `exited_error`，退出码 42。 |
+| 起步失败 | `20261205t152935z-cfc23a678c7e400aa3a62820c3f63b2a` | `launch_error`，验证未执行。 |
+| 限时 | `20261205t152700z-a9ea23d6ca254fa2b8cce23a25c3b40d` | `timeout`，记录 SIGTERM。 |
+| 48 MiB 内存限制 | `20261205t152724z-3929d6e909d94c4093a8b300fd716e21` | `oom_killed`，读取容器的 OOM 证据。 |
+| 取消 | `20261205t152936z-ece14c6c47834fbabf9d3e291cc74de5` | `cancelled`，保留证据并关闭项目容器。 |
+
+Docker Desktop 绑定挂载测试期间曾见到 WSL 对 Windows 盘工作目录的查找异常。复验在原生 Linux 当前目录运行，使用项目数据根和 Benchmark 数据的显式路径，连续异常场景均通过。
+
+## T05 结果
+
+| 情况 | 归档 | 观察 |
+| --- | --- | --- |
+| CPU，200 ms | `calibration/20261205t153252z-7b79af03384149a79fac0d56b21156e9` | 17/17 有效采样，累计计数非递减。实例 CPU 3.515 s，工作进程测得 3.398 s，差 116 ms，在 5% 内。 |
+| 时序，500 ms | `calibration/20261205t153354z-dfa462b0ff0743a4af187fd6c02d3b55` | 12 秒窗口覆盖率为 100%。 |
+| 内存 | `calibration/20261205t153410z-ef574557f9114f4fa141b1d8056683b7` | 触页 64 MiB 后采样增加 67,239,936 字节。保留采样最大值字段。 |
+| 进程线程 | `calibration/20261205t153418z-42f64d5d677944c196a515fb54f09767` | 采到至少 4 个进程和 7 个线程。 |
+| 短命子进程 | `calibration/20261205t153423z-8ebac8cf82e54d4a90dad0591b7c055a` | 独立验证器通过，工作计入资源组 CPU 增量。 |
+| 块设备 I/O | `calibration/20261205t153427z-62506b4325d74348a1e3afdc06e4ea86` | `io.stat` 写入增量为正，观测含底层写入与缓存行为。 |
+| 隔离容器网络 | `network-calibration/20261205t153526z-ea506d9e7d874dd3afacdfc1254459eb` | 1,048,576 字节应用负载的散列匹配，容器 eth0 TX 增量 1,051,506 字节，含网络开销。 |
+| CPU 限流 | `calibration/20261205t153633z-687ecaaddd2642fcac8011e09bdd24b0` | CPU 0.5 核预算，实际增加 70 个限流周期。 |
+| 采集端异常 | `calibration/20261205t153644z-3cf5a8fc13344ceeab50888691cbe8ec` | 停止本次运行自己的采样容器。负载验收通过，归档明确标记采集部分失效，CLI 返回 1。 |
+
+采集器 CPU 和 RSS 进各次归档。正式三档扰动实验保留到 T11。
+
+## 本地录制回放
+
+| 情况 | 归档 | 验证 |
+| --- | --- | --- |
+| 离线回放 1 | `harbor-ollama-replay/20261205t182531z-ce880fc850384d2692142d61e851becc` | 奖励 1.0。两轮命中，25 个容器样本。 |
+| 离线回放 2 | `harbor-ollama-replay/20261205t182624z-390ba7fa2f344df284f58b99cb5e5f72` | 奖励 1.0。两轮命中，25 个容器样本。 |
+| 离线回放 3 | `harbor-ollama-replay/20261205t182828z-4cce734aa3dc4da380338fb9e5317278` | 奖励 1.0。两轮命中，主机进程树 68 个样本，容器 25 个样本。 |
+| 改目标文件名 | `harbor-ollama-replay/20261205t182931z-84704c3ebdc14753a4b549ccfa12a7a1` | 匹配失败，返回码 1。Harbor 内部重试产生九次本地拒绝，实际执行零条工具动作。 |
+
+主机进程树用 psutil 7.2.2 记录 Harbor 启动器及可见后代。容器 CPU 与内存使用 Docker 守护端可见的 cgroup v2。第三次回放中 Harbor agent 执行约 1.74 秒。容器采样窗口内 CPU 增量约 0.454 秒，内存采样最大约 9.48 MiB。进程树范围包含 Harbor 的运行与启动支持进程，合计 RSS 含共享页，短命进程可能错过。当前采样范围保持独立，具体工具阶段仍需更细粒度的埋点。
+
+AgentSysPerf 用规范化后的首条用户消息加轮次匹配，已经验证首条输入语义修改。后续工具输出语义变化、原始流式分片与云端端点录制留待各适配器继续验证。Harbor 自带的 `--record` 用于记录工作区文件变化。 [AgentSysPerf 源码](https://github.com/intel/agentsysperf/tree/3f3219036b7d77e4897adcd68596edfb20a3ab94/src/replay) · [Harbor 工作区回放](https://docs.harborframework.com/jobs/record-and-replay)

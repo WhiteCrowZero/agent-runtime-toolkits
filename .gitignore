@@ -1,0 +1,13 @@
+/.venv/
+/.pytest_cache/
+/.ruff_cache/
+__pycache__/
+*.py[cod]
+/.env
+/.env.*
+/runs/
+/replay-private/
+temp/
+harnesses/
+.idea/
+*.zip

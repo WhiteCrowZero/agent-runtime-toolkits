@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import argparse
+from importlib.metadata import version
+import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
+
+from agent_runtime_toolkits.adapters.harbor import import_harbor
+from agent_runtime_toolkits.adapters.installed_agents import (
+    AGENT_IMAGE, CODEX_IMAGE, VERSIONS, prepare_codex_image, prepare_installed_image, run_installed_smoke,
+)
+from agent_runtime_toolkits.adapters.public_tasks import prepare_public_runtime
+from agent_runtime_toolkits.archive.recovery import recover
+from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.batch import load_batch, run_batch
+from agent_runtime_toolkits.calibration_runner import run_calibration
+from agent_runtime_toolkits.collectors.environment import discover
+from agent_runtime_toolkits.collectors.harbor_runtime import COLLECTION_INTERVALS
+from agent_runtime_toolkits.collectors.probe import run_probe
+from agent_runtime_toolkits.concurrency import run_concurrency
+from agent_runtime_toolkits.config import ConfigError, load_config
+from agent_runtime_toolkits.replay.agentsysperf import run_ollama_trial
+from agent_runtime_toolkits.replay.harbor_fixture import run_fixture_trial
+from agent_runtime_toolkits.replay.wiremock import run_wiremock_trial
+from agent_runtime_toolkits.reporting.offline import compare, export
+from agent_runtime_toolkits.runner import run_smoke
+from agent_runtime_toolkits.runtimes.docker import DockerError, docker_info
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agent-runtime-toolkits")
+    parser.add_argument("--version", action="version", version=version("agent-runtime-toolkits"))
+    parser.add_argument("--data-root", type=Path, default=Path("runs"))
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    doctor = commands.add_parser("doctor", help="Report capabilities and optionally verify Docker limits")
+    doctor.add_argument("--probe", action="store_true", help="Run an isolated Docker limits probe")
+    doctor.add_argument("--image", default="python:3.12-slim", help="Probe image already present locally")
+    doctor.add_argument("--format", choices=("text", "json"), default="text")
+    run = commands.add_parser("run", help="Execute a configured local calibration workload")
+    run.add_argument("path", type=Path)
+    run.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
+    run.add_argument("--image", default="python:3.12-slim", help="Execution image already present locally")
+    batch = commands.add_parser("batch", help="Plan or run a deterministic calibration or offline replay matrix")
+    batch.add_argument("path", type=Path)
+    batch.add_argument("--plan", action="store_true")
+    batch.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
+    batch.add_argument("--image", default="python:3.12-slim")
+    concurrent = commands.add_parser("harbor-async", help="Measure sealed Harbors alone and concurrently")
+    concurrent.add_argument("recordings", nargs="+", help="Passing WireMock recording references")
+    concurrent.add_argument("--repetitions", type=int, default=2)
+    config = commands.add_parser("check-config", help="Validate a local scaffold configuration")
+    config.add_argument("path", type=Path)
+    commands.add_parser("smoke", help="Exercise an unmetered local archive round trip")
+    inspect = commands.add_parser("inspect", help="Read an existing run")
+    inspect.add_argument("reference")
+    inspect.add_argument("--format", choices=("text", "json"), default="text")
+    harbor = commands.add_parser("import-harbor", help="Import metadata and ATIF from a Harbor trial")
+    harbor.add_argument("trial_dir", type=Path)
+    harbor.add_argument("--experiment-id", default="harbor-smoke")
+    harbor.add_argument("--provider-usage", type=Path, help="Provider telemetry for this trial only")
+    fixture = commands.add_parser("harbor-fixture", help="Run the fixed write-ok task with an offline model fixture")
+    fixture.add_argument("task_dir", type=Path)
+    installed_image = commands.add_parser("harbor-prepare-agents", help="Build the pinned local OpenCode and Pi image")
+    installed_image.add_argument("agents_dir", type=Path, help="npm prefix with the locked installed packages")
+    installed_image.add_argument("--dockerfile", type=Path, default=Path("benchmarks/harbor/installed/Dockerfile"))
+    installed_image.add_argument("--image", default=AGENT_IMAGE)
+    codex_image = commands.add_parser("harbor-prepare-codex", help="Build the pinned image from an installed Linux Codex binary")
+    codex_image.add_argument("binary", type=Path)
+    codex_image.add_argument("--dockerfile", type=Path, default=Path("benchmarks/harbor/installed/Dockerfile.codex"))
+    codex_image.add_argument("--image", default=CODEX_IMAGE)
+    public_runtime = commands.add_parser("harbor-prepare-public", help="Assemble the two locked Terminal-Bench runtimes")
+    public_runtime.add_argument("qualification", type=Path, help="Prepared Terminal-Bench qualification directory")
+    public_runtime.add_argument("--dockerfile", type=Path, default=Path("benchmarks/harbor/public/Dockerfile.runtime"))
+    installed = commands.add_parser("harbor-installed-smoke", help="Run a small installed-agent task against local Ollama")
+    installed.add_argument("agent", choices=VERSIONS)
+    installed.add_argument("task_dir", type=Path)
+    installed.add_argument("--image")
+    stream_record = commands.add_parser("harbor-stream-record", help="Record an installed-agent Ollama task with WireMock")
+    stream_record.add_argument("agent", choices=VERSIONS)
+    stream_record.add_argument("task_dir", type=Path)
+    stream_record.add_argument("--image")
+    stream_replay = commands.add_parser("harbor-stream-replay", help="Replay a sealed WireMock recording on an isolated bridge")
+    stream_replay.add_argument("reference")
+    stream_replay.add_argument("--cpu-millis", type=int, help="Override the workload container CPU quota in millicores")
+    stream_replay.add_argument("--collection-profile", choices=COLLECTION_INTERVALS, default="basic")
+    stream_replay.add_argument("--change-input", action="store_true", help="Change the output file name as a negative control")
+    record = commands.add_parser("harbor-record", help="Record one local Terminus-2 trial against Ollama")
+    record.add_argument("task_dir", type=Path)
+    record.add_argument("--agentsysperf", type=Path, required=True, help="Pinned AgentSysPerf source checkout")
+    replay = commands.add_parser("harbor-replay", help="Replay a recorded Terminus-2 trial in an offline namespace")
+    replay.add_argument("reference")
+    replay.add_argument("--agentsysperf", type=Path, required=True)
+    replay.add_argument("--task-dir", type=Path, help="Use a different task snapshot to test a replay mismatch")
+    verify = commands.add_parser("verify", help="Verify a sealed run archive")
+    verify.add_argument("reference")
+    comparison = commands.add_parser("compare", help="Compare sealed run archives without executing workloads")
+    comparison.add_argument("experiment")
+    comparison.add_argument("--vary", action="append", default=[])
+    comparison.add_argument("--out", type=Path, required=True)
+    export_cmd = commands.add_parser("export", help="Export the records of a sealed experiment to CSV")
+    export_cmd.add_argument("experiment")
+    export_cmd.add_argument("--out", type=Path, required=True)
+    recovery = commands.add_parser("recover", help="Inspect or seal interrupted local runs")
+    mode = recovery.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Preview pending recovery (default)")
+    mode.add_argument("--apply", action="store_true", help="Seal archives whose owners are no longer active")
+    return parser
+
+
+def _print_json(document: dict[str, object]) -> None:
+    print(json.dumps(document, indent=2))
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "compare":
+            report = compare(args.data_root, args.experiment, args.vary, args.out)
+            _print_json({"experiment": args.experiment, "groups": len(report["groups"]), "output": str(args.out)})
+        elif args.command == "export":
+            _print_json(export(args.data_root, args.experiment, args.out))
+        elif args.command == "recover":
+            _print_json({"apply": args.apply, "runs": recover(args.data_root, apply=args.apply)})
+        elif args.command == "doctor" and args.probe:
+            info = run_probe(args.data_root, args.image)
+            if args.format == "json":
+                _print_json(info)
+            else:
+                print(f"{info['reference']} | {info['result']['validation_status']}")
+                for error in info["result"]["errors"]:
+                    print(error, file=sys.stderr)
+            return 0 if info["result"]["validation_status"] == "passed" else 3
+        elif args.command == "doctor":
+            environment = discover()
+            if environment["capabilities"]["docker_cli_present"]:
+                try:
+                    environment["docker"] = docker_info()
+                    environment["capabilities"]["docker_daemon"] = "available"
+                except DockerError as exc:
+                    environment["capabilities"]["docker_daemon"] = "unavailable"
+                    environment["docker_error"] = str(exc)
+            if args.format == "json":
+                _print_json(environment)
+            else:
+                print(f"{environment['system']} {environment['architecture']} | Python {environment['python']}")
+                print("Passive checks")
+                for name, status in environment["capabilities"].items():
+                    print(f"  {name}: {status}")
+        elif args.command == "harbor-async":
+            result, code = run_concurrency(args.data_root, args.recordings, args.repetitions)
+            _print_json(result)
+            return code
+        elif args.command == "batch":
+            batch = load_batch(args.path, args.data_root)
+            if args.plan:
+                _print_json(batch.plan)
+            else:
+                outcome, code = run_batch(batch, args.data_root, args.benchmark_root, args.image)
+                _print_json(outcome)
+                return code
+        elif args.command == "run":
+            outcome = run_calibration(load_config(args.path), args.data_root, args.benchmark_root, args.image)
+            _print_json(outcome)
+            result = outcome["result"]
+            if result["validation_status"] == "passed" and not result["errors"]:
+                return 0
+            return 3 if result["execution_status"] in ("not_started", "launch_error") else 1
+        elif args.command == "check-config":
+            _print_json(load_config(args.path).to_dict())
+        elif args.command == "harbor-prepare-agents":
+            _print_json(prepare_installed_image(args.agents_dir, args.dockerfile, args.data_root, args.image))
+        elif args.command == "harbor-prepare-codex":
+            _print_json(prepare_codex_image(args.binary, args.dockerfile, args.data_root, args.image))
+        elif args.command == "harbor-prepare-public":
+            _print_json(prepare_public_runtime(args.qualification, args.dockerfile, args.data_root))
+        elif args.command == "harbor-installed-smoke":
+            image = args.image or (CODEX_IMAGE if args.agent == "codex" else AGENT_IMAGE)
+            outcome = run_installed_smoke(args.agent, args.task_dir, args.data_root, image)
+            _print_json(outcome)
+            result = outcome["result"]
+            return 0 if (
+                outcome["harbor_exit_code"] == 0 and result["execution_status"] == "completed"
+                and result["validation_status"] == "passed" and result["summary"]["tool_calls"] > 0
+            ) else 1
+        elif args.command in ("harbor-stream-record", "harbor-stream-replay"):
+            if sys.platform != "linux":
+                raise ConfigError("Run Harbor recording and replay in Linux or WSL2")
+            if args.command == "harbor-stream-record":
+                outcome = run_wiremock_trial(args.data_root, args.image, agent=args.agent, task=args.task_dir)
+            else:
+                outcome = run_wiremock_trial(
+                    args.data_root, recording=args.reference, change_input=args.change_input, cpu_millis=args.cpu_millis,
+                    collection_profile=args.collection_profile,
+                )
+            _print_json(outcome)
+            result = outcome["result"]
+            return 0 if (
+                outcome["harbor_exit_code"] == 0 and result["execution_status"] == "completed"
+                and result["validation_status"] == "passed" and result["replay_status"] in ("recorded", "matched")
+                and result["flags"].get("cpu_quota_verified", True)
+            ) else 1
+        elif args.command in ("harbor-record", "harbor-replay"):
+            if sys.platform != "linux":
+                raise ConfigError("Run Harbor recording and replay in Linux or WSL2")
+            is_replay = args.command == "harbor-replay"
+            if is_replay and [name for _, name in socket.if_nameindex()] != ["lo"]:
+                invocation = argv if argv is not None else sys.argv[1:]
+                try:
+                    return subprocess.run(
+                        ("unshare", "--user", "--map-root-user", "--net", "sh", "-c",
+                         'ip link set lo up && exec "$@"', "sh", sys.executable, "-m", "agent_runtime_toolkits", *invocation),
+                        check=False,
+                    ).returncode
+                except FileNotFoundError as exc:
+                    raise ConfigError("Replay needs Linux unshare and ip") from exc
+            outcome = run_ollama_trial(
+                args.agentsysperf, args.data_root, args.task_dir, record=args.reference if is_replay else None,
+            )
+            _print_json(outcome)
+            result = outcome["result"]
+            return 0 if (
+                outcome["harbor_exit_code"] == 0 and result["execution_status"] == "completed"
+                and result["validation_status"] == "passed" and result["replay_status"] in ("recorded", "matched")
+            ) else 1
+        elif args.command == "harbor-fixture":
+            outcome = run_fixture_trial(args.task_dir, args.data_root)
+            _print_json(outcome)
+            result = outcome["result"]
+            return 0 if (
+                outcome["harbor_exit_code"] == 0 and result["execution_status"] == "completed"
+                and result["validation_status"] == "passed" and result["replay_status"] == "matched"
+            ) else 1
+        elif args.command == "import-harbor":
+            _print_json(import_harbor(
+                args.trial_dir, args.data_root, experiment_id=args.experiment_id, provider_usage=args.provider_usage,
+            ))
+        elif args.command == "smoke":
+            outcome = run_smoke(args.data_root)
+            _print_json(outcome)
+            return 0 if outcome["result"]["validation_status"] == "passed" else 1
+        else:
+            archive = RunArchive.open(args.data_root, args.reference)
+            if args.command == "verify":
+                print(f"Verified {archive.verify()} files for {archive.reference}")
+            else:
+                details = archive.inspect()
+                if args.format == "json":
+                    _print_json(details)
+                else:
+                    print(f"{archive.reference} | {details['manifest']['lifecycle']}")
+                    if details["result"] is not None:
+                        result = details["result"]
+                        print(f"{result['execution_status']} | task={result['validation_status']}")
+        return 0
+    except ConfigError as exc:
+        print(f"Configuration: {exc}", file=sys.stderr)
+        return 2
+    except (ArchiveError, OSError, UnicodeError) as exc:
+        print(f"Archive: {exc}", file=sys.stderr)
+        return 4

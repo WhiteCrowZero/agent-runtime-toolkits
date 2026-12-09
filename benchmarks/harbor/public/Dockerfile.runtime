@@ -1,0 +1,14 @@
+ARG node_agents
+ARG codex_agent
+ARG benchmark_base
+FROM ${node_agents} AS node_harnesses
+FROM ${codex_agent} AS codex_harness
+FROM ${benchmark_base}
+COPY --from=node_harnesses /usr/local/bin/node /usr/local/bin/node
+COPY --from=node_harnesses /opt/harness-agents /opt/harness-agents
+COPY --from=codex_harness /usr/local/bin/codex /usr/local/bin/codex
+ENV PATH=/opt/harness-agents/node_modules/.bin:$PATH
+RUN test "$(node --version)" = v22.22.3 \
+ && test "$(opencode --version)" = 1.19.6 \
+ && test "$(pi --version)" = 0.85.1 \
+ && test "$(codex --version)" = 'codex-cli 0.174.0'
