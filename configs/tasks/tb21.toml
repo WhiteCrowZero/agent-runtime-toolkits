@@ -1,0 +1,7 @@
+schema_version = 1
+experiment_id = "tb21"
+dataset = "terminal-bench-2.1"
+dataset_root = "../../../workloads/terminal-bench-2.1"
+task_id = "log-summary-date-ranges"
+task_timeout_s = 300
+model_step_limit = 12

@@ -107,5 +107,12 @@ class MiniSweAgentAdapter:
             api_key_env: api_key,
         }
 
+    def exit_status(self, native: Path) -> str | None:
+        try:
+            status = json.loads((native / "trajectory.json").read_bytes())["info"]["exit_status"]
+            return status if isinstance(status, str) else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
     def native_artifacts(self, workspace: Path, runtime_dir: Path) -> dict[str, Path]:
         return {"trajectory.json": runtime_dir / "trajectory.json"}

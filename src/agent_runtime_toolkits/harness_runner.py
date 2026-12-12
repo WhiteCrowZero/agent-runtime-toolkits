@@ -4,7 +4,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import json, os
 from pathlib import Path
-import subprocess, tarfile, time
+import subprocess, time
 from tempfile import TemporaryFile
 from threading import Event, Thread
 from typing import Any
@@ -102,7 +102,7 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
 def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
              harness_path: Path | None = None, batch_context: dict | None = None) -> dict[str, Any]:
     config = resolved.config
-    benchmark = "dataset" in resolved.inputs
+    benchmark = resolved.save_submission is not None
     experiment_id = batch_context["experiment_id"] if batch_context else config.experiment_id
     project_root = config.path.parents[1].parent
     api_key_env, model, secret = _selected_model(config, project_root)
@@ -140,7 +140,7 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
         "model_name": model, "model_cost_limit": config.model_cost_limit, "model_step_limit": config.model_step_limit,
         "resources": asdict(config.resources), "environment_image": config.environment_image,
         "workspace": None if resolved.container_cwd else str(workspace_real), "smoke": is_smoke,
-        **({"container_cwd": resolved.container_cwd, "verifier_image": resolved.verifier_image} if benchmark else {}),
+        **({"container_cwd": resolved.container_cwd} if benchmark else {}),
     })
     archive.write_json("inputs.json", {"task": _redact(task_text.encode("utf-8"), secret).decode("utf-8"),
         **resolved.inputs})
@@ -148,7 +148,8 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
         archive.write_bytes(f"task/{name}", data)
 
     process = sampler = task_container = container_image = task_pid = None
-    verifier_image = reader_image = None
+    reader_image = None
+    submission = "not_saved"
     start_source = None
     metadata_path = control / "container.json"
     after: dict[str, Any] = {}
@@ -170,8 +171,6 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
         container_image = local_image(config.environment_image)
         # Never use a benchmark image for collectors with host PID visibility.
         reader_image = local_image("python:3.12-slim") if benchmark else container_image
-        if resolved.verifier_image:
-            verifier_image = local_image(resolved.verifier_image)
         (runtime / "agent-config.yaml").write_text(resolved_yaml, encoding="utf-8")
         (runtime / "global").mkdir(exist_ok=True)
         base_env = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
@@ -307,18 +306,19 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
                 trace_issues.extend(monitor.issues)
             except OSError:
                 trace_issues.append("docker_events_incomplete")
-        # Evaluate after measurement stops, while container-only submissions still exist.
+        # Capture even partial work on timeout. Never run dataset tests in this lifecycle.
         try:
-            if execution == "completed" and resolved.evaluator:
+            if resolved.save_submission and task_container:
+                with recorder.span("save_submission"):
+                    resolved.save_submission(task_container, archive)
+                submission = "saved"
+            elif not benchmark and execution == "completed":
                 with recorder.span("validation") as check:
-                    validation = resolved.evaluator.evaluate(workspace_real, task_container, archive,
-                        verifier_id=verifier_image.id if verifier_image else None)
+                    validation = resolved.check_file(workspace_real)
                     check["status"] = validation
-            elif execution == "completed":
-                validation = "not_configured"
-        except (OSError, DockerError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError) as exc:
-            validation = "error"
-            errors.append(f"Validation failed to run: {exc}")
+        except (OSError, DockerError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            submission = "error"
+            errors.append(f"Could not save submission: {exc}")
         finally:
             try:
                 with recorder.span("container_cleanup"):
@@ -336,8 +336,7 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
                 staging.append(artifact_path)
     archive.write_json("environment.json", {**discover(), "docker": engine,
         "local_image": asdict(container_image) if container_image else None,
-        **({"verifier_image": asdict(verifier_image) if verifier_image else None,
-            "reader_image": asdict(reader_image) if reader_image else None} if benchmark else {})})
+        **({"reader_image": asdict(reader_image) if reader_image else None} if benchmark else {})})
     end_line = None if after else _last_periodic_line(raw_samples)
     if after:
         archive.write_json(f"instances/{adapter_id}/resources/cgroup-end.json", after)
@@ -395,7 +394,8 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
         if batch_context["warmup"]:
             result["flags"]["measurement_eligible"] = False
     if benchmark:
-        result["reward"] = {"passed": 1, "failed": 0}.get(validation)
+        result["submission_status"] = submission
+        result["harness_exit_status"] = adapter.exit_status(archive.path / "instances" / adapter_id / "native")
     archive.write_json("result.json", result)
     artifacts = tuple(p.relative_to(archive.path).as_posix() for p in archive.path.rglob("*")
                       if p.is_file() and p != archive.path / "manifest.json")

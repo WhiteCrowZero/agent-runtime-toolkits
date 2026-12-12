@@ -29,13 +29,11 @@
 
 `inspect` 查看归档，`verify` 检查已封存归档，`recover` 检查或处理遗留运行。状态字段的具体语义见 [数据契约](data-contract.md)。
 
-## 外部 Harness 的任务与验收
+## 外部 Harness 的数据集运行
 
-`harness check-config` 和 `harness run` 可传 `--task-config` 选择 Terminal-Bench 2.1 的 `log-summary-date-ranges` 或 SWE-bench Lite 本地实例，`--task-id` 可以覆盖 Lite 默认实例。解析器校验本地任务快照，再合并 Harness 与任务预算。默认 smoke 和手动 `--task` 继续使用原有入口。
+`harness run --task-config` 使用 TB2.1 或 SWE-bench Lite 的本地题面和镜像，`--task-id` 可覆盖默认任务。两者都在采集结束后导出提交，随后清理容器并封存。评分脚本独立位于 [scoring/](../scoring/README.md)。默认 smoke 与手动指定的文件检查沿用原有流程。
 
-`tasks/` 负责选择题面、容器工作目录和独立验收器。共享 runner 在终态采集和监控停止后调用验收器，随后回收任务容器。文件验收器逐字节比较工作区产物。TB2.1 验收器只取出 CSV，在独立断网容器中运行原题测试，并分别归档提交、日志和测试明细。SWE-bench Lite 验收器在另一份干净实例中应用提交补丁，再用数据集测试脚本和 SWE-bench 评分函数判定结果。
-
-`batch` 支持在矩阵中指定 `harness_config` 和 `tasks`，逐项复用单任务 runner。评分器异常或环境启动失败时停止后续任务，普通答错继续执行。运行步骤见 [README](../README.md)。
+`batch` 逐项复用单任务 runner。每个 `tasks` 条目指定 `config`，并可选 `task_id` 或 `task_list`。路径相对矩阵文件。条目按列表顺序展开，遵循已有的重复、预热和轮次设置。单题数据缺失、启动失败、超时或提交保存失败会记入日志并继续，公共配置错误、归档错误或取消会停止后续执行。详见 [README](../README.md#批量运行)。
 
 ## 外部 Harness 的观测路径
 
@@ -51,7 +49,7 @@
 src/agent_runtime_toolkits/
   cli.py                 # 参数解析和命令派发
   harness_runner.py      # 外部 Harness 生命周期和采集
-  tasks/                 # 单任务装载与独立验收
+  tasks/                 # 单任务装载与提交导出
   harnesses/             # Harness 配置与适配器
   adapters/              # Harbor 与已安装 Agent 集成
   replay/                # 录制和回放适配

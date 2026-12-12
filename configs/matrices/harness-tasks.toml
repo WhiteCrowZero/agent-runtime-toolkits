@@ -6,6 +6,6 @@ order = "round_robin"
 warmups = 0
 repetitions = 1
 tasks = [
-  { config = "../tasks/tb21-log-summary.toml" },
+  { config = "../tasks/tb21.toml", task_id = "log-summary-date-ranges" },
   { config = "../tasks/swe-lite.toml", task_id = "django__django-11049" },
 ]

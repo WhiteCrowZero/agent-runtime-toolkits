@@ -52,41 +52,35 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-ag
 
 ### 切换数据集
 
-使用同一份 Mini-SWE 配置，通过 `--task-config` 选择任务。每次 `harness run` 只运行一个实例，省略任务配置时仍运行 smoke。
+单题和批量共用 Mini-SWE 配置。任务容器断网，Harness 在主机调用 `.env` 选定的模型。Agent 退出后结束采集，保存提交、回收容器并封存。数据集运行无需评分镜像或 SWE-bench 评分包。省略 `--task-config` 仍运行 smoke 并检查输出文件。
 
-| 数据集 | 任务配置 | 默认任务 | 验收 |
+| 数据集 | 任务配置 | 默认任务 | 保存的提交 |
 | --- | --- | --- | --- |
-| Terminal-Bench 2.1 | [tb21-log-summary.toml](configs/tasks/tb21-log-summary.toml) | `log-summary-date-ranges` | 独立容器检查 CSV |
-| SWE-bench Lite | [swe-lite.toml](configs/tasks/swe-lite.toml) | `django__django-11049` | 在全新的实例容器应用补丁并跑测试 |
+| Terminal-Bench 2.1 | [tb21.toml](configs/tasks/tb21.toml) | `log-summary-date-ranges` | `submission/app.tar` |
+| SWE-bench Lite | [swe-lite.toml](configs/tasks/swe-lite.toml) | `django__django-11049` | `submission/model.patch` |
 
-### 跑一个 SWE-bench Lite 任务
-
-默认读取 `../workloads/swe-bench-lite/` 下的 `data/test-00000-of-00001.parquet`、`first-batch/pulled-images.tsv` 和 `.venv-lite/bin/python`。需要这个独立环境中的 `pyarrow` 和 `swebench==4.1.0`、本地对应实例镜像及 `python:3.12-slim`。如需迁移数据，修改配置中的 `dataset_root`。
+从仓库根目录选择一条运行。两个数据集都可以用 `--task-id` 选择本地清单中的题目。
 
 ```bash
-uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-agent.toml \
-  --task-config configs/tasks/swe-lite.toml
-```
-
-在命令末尾追加 `--task-id sympy__sympy-12454` 可切换到本地清单中的其他 Lite 实例。默认上限 300 秒、16 步。查看 `runs/swe-lite/<run_id>/validation/model.patch` 和 `report.json`，分别对应模型提交和评分结果。详见[独立评分方式](docs/harness-integration.md#benchmark-task-and-evaluation)。
-
-### 跑一个 Terminal-Bench 2.1 任务
-
-目前外部 Harness 支持单独运行 `log-summary-date-ranges`。Mini-SWE 从任务镜像的 `/app/logs` 读取日志，按题面生成 `/app/summary.csv`。评分在独立容器中执行原题的两项 pytest 测试。
-
-在项目根目录运行。需要上述 Mini-SWE 环境、`python:3.12-slim` 和本地 TB2.1 任务镜像。默认数据在 `../workloads/terminal-bench-2.1/terminal-bench-2-1/log-summary-date-ranges`，可在[任务配置](configs/tasks/tb21-log-summary.toml)中修改相对该 TOML 的 `task_dir`。第一次构建评分镜像需要联网安装依赖。
-
-```bash
-docker build --pull=false -t agent-runtime-toolkits/tb21-log-verifier:1 benchmarks/tb21
 agent=configs/harnesses/mini-swe-agent.toml
-task=configs/tasks/tb21-log-summary.toml
-uv run --locked agent-runtime-toolkits harness check-config "$agent" --task-config "$task"
-uv run --locked agent-runtime-toolkits harness run "$agent" --task-config "$task"
+uv run --locked agent-runtime-toolkits harness run "$agent" --task-config configs/tasks/tb21.toml --task-id regex-log
+uv run --locked agent-runtime-toolkits harness run "$agent" --task-config configs/tasks/swe-lite.toml --task-id django__django-11049
 ```
 
-`check-config` 检查配置及本地任务文件摘要。运行会调用 `.env` 选定的模型，任务和评分容器均断网。预算为 1 核、2048 MiB、300 秒、12 步，模型费用限制沿用 Harness 配置。省略 `--task-config` 仍运行 smoke。
+需要本地 `python:3.12-slim`、任务镜像以及各数据集 `dataset_root` 中的 `first-batch/pulled-images.tsv`。TB2.1 从 `../workloads/terminal-bench-2.1/terminal-bench-2-1/<task_id>/` 读取任务。Lite 使用 `../workloads/swe-bench-lite/.venv-lite/bin/python` 中的 PyArrow 读取本地测试集 Parquet。原有 [tb21-log-summary.toml](configs/tasks/tb21-log-summary.toml) 仍可单独运行固定的日志题。
 
-用返回的 `reference` 执行 `uv run --locked agent-runtime-toolkits verify <reference>`。在 `runs/tb21-log-summary/<run_id>/` 查看 `result.json` 的执行、评分和采集状态。提交的 CSV、评分日志与 CTRF 报告位于 `validation/`。详见[任务接入和评分](docs/harness-integration.md#benchmark-task-and-evaluation)。
+### 批量运行
+
+- [harness-tasks.toml](configs/matrices/harness-tasks.toml) 显式列出两题，可增删条目。
+- [first-batch.toml](configs/matrices/first-batch.toml) 直接使用两个数据集的 `first-batch/tasks.txt`。每行一个任务 ID，忽略空行和以 `#` 开头的行。保留顺序及重复项。只跑一个数据集时，删除矩阵里另一个数据集的条目。
+
+以下命令会**实际调用模型**。当前两份清单共 50 题，默认串行各跑一次，无预热。每个任务的预算单独计算。
+
+```bash
+uv run --locked agent-runtime-toolkits batch configs/matrices/first-batch.toml
+```
+
+查看 `runs/first-batch/batches/<batch_id>/attempts.jsonl`，通过 `reference` 找到每题的运行目录。先看 `execution_status`、`harness_exit_status`、`collection_status` 和 `submission_status`。`completed` 只表示进程正常退出并保存了产物，答案是否正确留给[独立评分脚本](scoring/README.md)判定。批量命令不会启动评分。再次运行同一矩阵会创建新批次，重新执行列表中的任务。
 
 ## 科研 Harness 小任务
 
@@ -125,10 +119,6 @@ uv run --project "$project" --offline --locked agent-runtime-toolkits \
 ```
 
 录制使用两轮非流式调用，保存任务快照、原生 ATIF、模型版本与摘要、响应、用量和采样。回放从封存记录读取任务快照。发起回放的 Linux 网络命名空间只有回环接口，任务容器使用 `network_mode: none`。当前时序策略即时应答，匹配采用 AgentSysPerf 的首条用户消息规范化摘要与轮次。该小任务用于功能验证，报告分别列出 Harbor 进程树与受试容器的指标。 [AgentSysPerf](https://github.com/intel/agentsysperf)
-
-### 按列表顺序运行 Harness 任务
-
-编辑 [harness-tasks.toml](configs/matrices/harness-tasks.toml) 的 `tasks` 列表，每行指定任务配置，可用 `task_id` 指定不同的 Lite 实例。可混排两个数据集，也可以只保留同一数据集的任务。默认不预热，每项一次。执行 `uv run --locked agent-runtime-toolkits batch configs/matrices/harness-tasks.toml` 会逐项调用真实模型，预热与重复也会产生费用。批次目录下的 `attempts.jsonl` 记录每次的任务、得分和归档引用。
 
 ### 批量执行校准
 

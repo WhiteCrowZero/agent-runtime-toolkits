@@ -16,14 +16,14 @@ from agent_runtime_toolkits.config import ConfigError, ExperimentConfig, load_co
 from agent_runtime_toolkits.replay.wiremock import run_wiremock_trial
 from agent_runtime_toolkits.harness_runner import run_task
 from agent_runtime_toolkits.harnesses.config import load_harness_config
-from agent_runtime_toolkits.tasks import Task, resolve_task
+from agent_runtime_toolkits.tasks import Task, load_spec, resolve_task
 
 
 @dataclass(frozen=True, slots=True)
 class Batch:
     plan: dict[str, Any]
     configs: tuple[ExperimentConfig, ...]
-    tasks: tuple[Task, ...] = ()
+    tasks: tuple[Task | None, ...] = ()
 
 
 def _encode(value: dict[str, Any]) -> bytes:
@@ -61,17 +61,37 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
 
         harness = load_harness_config(relative(raw["harness_config"]))
         cells = []
-        for cell, item in enumerate(items, 1):
-            if not isinstance(item, dict) or "config" not in item or item.keys() - {"config", "task_id"}:
-                raise ConfigError("Each task requires config and an optional task_id")
-            task = resolve_task(harness, task_config=relative(item["config"]), task_id=item.get("task_id"))
-            tasks.append(task)
-            cells.append({
-                "cell": cell, "harness": harness.harness_id, "harness_config": raw["harness_config"],
-                "task_config": item["config"], "dataset": task.inputs["dataset"], "task_id": task.inputs["task_id"],
-                "model_step_limit": task.config.model_step_limit, "model_cost_limit": task.config.model_cost_limit,
-                "task_timeout_s": task.config.task_timeout_s,
-            })
+        for item in items:
+            if (not isinstance(item, dict) or "config" not in item
+                    or item.keys() - {"config", "task_id", "task_list"} or {"task_id", "task_list"} <= item.keys()):
+                raise ConfigError("Each task needs config and at most one of task_id or task_list")
+            path = relative(item["config"])
+            spec = load_spec(path)
+            ids = [item.get("task_id", spec["task_id"])]
+            if "task_list" in item:
+                listing = relative(item["task_list"])
+                try:
+                    lines = listing.read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeError) as exc:
+                    raise ConfigError(f"Cannot read task list {listing}: {exc}") from exc
+                ids = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+                if not ids:
+                    raise ConfigError(f"Empty task list: {listing}")
+            for task_id in ids:
+                cell = {
+                    "cell": len(cells) + 1, "harness": harness.harness_id, "harness_config": raw["harness_config"],
+                    "task_config": item["config"], "dataset": spec["dataset"], "task_id": validate_id(task_id, "task_id"),
+                    "model_step_limit": spec["model_step_limit"], "model_cost_limit": harness.model_cost_limit,
+                    "task_timeout_s": spec["task_timeout_s"],
+                }
+                try:
+                    task = resolve_task(harness, task_config=path, task_id=task_id)
+                    cell["task_timeout_s"] = task.config.task_timeout_s
+                except ConfigError as exc:
+                    cell["load_error"] = str(exc)
+                    task = None
+                tasks.append(task)
+                cells.append(cell)
     elif kind == "configs":
         if any(not isinstance(item, str) or not item for item in items):
             raise ConfigError("Matrix config entries must be paths")
@@ -157,7 +177,8 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
         _replace_bytes(directory / "configs" / f"{index}.json", _encode(config.to_dict()))
     stopped = None
     exit_code = 0
-    statuses = {"attempted": 0, "passed": 0, "failed": 0, "not_launched": 0}
+    success = "completed" if batch.tasks else "passed"
+    statuses = {"attempted": 0, success: 0, "failed": 0, "not_launched": 0}
     with (directory / "attempts.jsonl").open("x", encoding="utf-8") as journal:
         for planned in plan["attempts"]:
             row = dict(planned)
@@ -169,7 +190,10 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                 try:
                     context = {**row, "batch_id": batch_id, "experiment_id": plan["experiment_id"]}
                     if batch.tasks:
-                        outcome = run_task(batch.tasks[planned["cell"] - 1], root, batch_context=context)
+                        task = batch.tasks[planned["cell"] - 1]
+                        if task is None:
+                            raise ConfigError(planned["load_error"])
+                        outcome = run_task(task, root, batch_context=context)
                     elif batch.configs:
                         outcome = run_calibration(
                             batch.configs[planned["cell"] - 1], root, benchmarks, image, batch_context=context,
@@ -182,7 +206,9 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                         )
                 except ConfigError as exc:
                     row.update(status="environment_error", error=str(exc))
-                    stopped, exit_code = "environment_error", 3
+                    exit_code = 3
+                    if not batch.tasks or "load_error" not in row:
+                        stopped = "environment_error"
                 except (ArchiveError, OSError) as exc:
                     row.update(status="archive_error", error=str(exc))
                     stopped, exit_code = "archive_error", 4
@@ -191,24 +217,30 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                     row.update(reference=outcome["reference"], launched=result["launched"],
                                execution_status=result["execution_status"], validation_status=result["validation_status"])
                     if batch.tasks:
-                        row.update(reward=result["reward"], collection_status=result["collection_status"],
-                                   measurement_eligible=result["flags"]["measurement_eligible"])
-                    elif not batch.configs:
-                        row["replay_status"] = result["replay_status"]
+                        row.update(collection_status=result["collection_status"],
+                                   submission_status=result["submission_status"],
+                                   harness_exit_status=result["harness_exit_status"])
+                        ok = result["execution_status"] == "completed" and result["submission_status"] == "saved"
+                    else:
+                        if not batch.configs:
+                            row["replay_status"] = result["replay_status"]
+                        ok = (result["execution_status"] == "completed"
+                              and result["validation_status"] == "passed" and not result["errors"])
                     if (result["execution_status"] in ("not_started", "launch_error")
-                            or not result["flags"].get("cpu_quota_verified", True)
-                            or (batch.tasks and result["validation_status"] == "error")):
+                            or not result["flags"].get("cpu_quota_verified", True)):
                         row["status"] = "environment_error"
-                        stopped, exit_code = "environment_error", 3
-                    elif result["execution_status"] == "completed" and result["validation_status"] == "passed" and not result["errors"]:
-                        row["status"] = "passed"
-                        statuses["passed"] += 1
+                        exit_code = 3
+                        if not batch.tasks:
+                            stopped = "environment_error"
+                    elif ok:
+                        row["status"] = success
+                        statuses[success] += 1
                     else:
                         row["status"] = "failed"
                         exit_code = max(exit_code, 1)
                         if result["execution_status"] == "cancelled":
                             stopped = "cancelled"
-                if row["status"] != "passed":
+                if row["status"] != success:
                     statuses["failed"] += 1
             journal.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
             journal.flush()

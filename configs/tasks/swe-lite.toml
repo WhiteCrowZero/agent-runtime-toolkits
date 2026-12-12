@@ -6,4 +6,3 @@ dataset_root = "../../../workloads/swe-bench-lite"
 test_sha256 = "7a21f37b8bc179c7db5beeb14e88ac538ba283455c776e6b2535bbfb6e3551b4"
 task_timeout_s = 300
 model_step_limit = 16
-verifier_timeout_s = 600

@@ -1,0 +1,56 @@
+# Harness 与基准接入难度
+
+这张表用于选择实验组合。目标是让同一 Harness 连续运行一组有代表性的任务，每题独立启动、采集、保存提交和轨迹、回收环境，并保留后续评分所需的证据。按公开任务和当前项目架构估算，不考虑本机已下载的数据或镜像。实际支持范围见[接入指南](harness-integration.md)和[已注册的 Harness](../src/agent_runtime_toolkits/harnesses/__init__.py)。
+
+## 组合矩阵
+
+每格估算 **Harness 已有基本接入后**，第一次支持这一类任务的增量工作。★ 表示论文或上游采用该 Harness。它影响代码复用机会，不代表移植成本为零。TB 一列按 2.0、2.1 排列，TerminalWorld 仅指 CLI 版。
+
+| Harness | EC²-Bench | AgBench | SWE-bench Lite | TB 2.0 / 2.1 | TerminalWorld | AgentBench-OS v0.2 | OSWorld | WebArena |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Mini-SWE-agent | 较难 | 中等 | 已接入 | 容易 / 已接入 | 容易¹ | 中等 | 很难 | 很难 |
+| Pi Coding | 较难 | 中等 ★ | 容易 | 容易 | 容易¹ | 中等 | 很难 | 很难 |
+| OpenHands | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 较难 |
+| DeepSeek Harness | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 很难 |
+| AgentScope | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 很难 |
+| OpenClaw | 中等 ★ | 中等 | 中等 | 容易 | 容易¹ | 中等 | 很难 | 较难 |
+
+¹ 单容器 CLI 任务。需要 Docker Compose 的多服务任务升为**较难**，涉及服务启动、就绪、隔离和资源归属。已接入仅指项目有运行路径，不保证覆盖全量题型。AgentScope 按选定并固定一套有 Shell 和文件工具的 Agent 估算。
+
+| 档位 | 一人增量工时 | 典型工作 |
+| --- | --- | --- |
+| 容易 | 0.5–2 人日 | 复用容器和现有工具，改入口、工作目录、提交路径或镜像映射 |
+| 中等 | 3–5 人日 | 增加初始化、持久会话、工具配置或状态导出 |
+| 较难 | 1–2 人周 | 拆分上游运行流程，替换专用工具，或接入有状态服务 |
+| 很难 | 3 人周起 | 新增桌面或浏览器交互能力，并解决环境恢复、采集和状态保留 |
+
+这些是工程估计，按熟悉项目的一人、已有可用模型接口计算。不含全量回归、模型运行等待、官方评分实现或复现论文全部实验。不同组合会共用代码，不能把各格相加。
+
+## 项目还需要付出的一次性成本
+
+当前项目由主机 Harness 调模型，在断网容器执行工具，分别采集主机进程树与容器 cgroup。接入新 Harness 要能控制采集开始和结束、超时清理、识别任务容器、导出原生轨迹和关联工具事件。只记录外层 CLI 的启动退出，无法得到每次内部工具调用前后的资源快照。[项目采集约定](harness-integration.md)
+
+| Harness | 首次接入估计 | 影响估计的主要因素 |
+| --- | --- | --- |
+| Mini-SWE-agent | 已有 | 现有工具事件、任务容器和归档路径可以复用 |
+| Pi Coding | 3–5 人日 | 有[主机运行和工具转发方案](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/containerization.md)，要覆盖文件操作及 Shell |
+| OpenHands | 4–7 人日 | [SDK 与 Agent Server](https://github.com/OpenHands/software-agent-sdk) 提供工作区和事件，需要对齐服务生命周期和资源边界 |
+| DeepSeek Harness | 4–7 人日 | 有[无交互入口](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md)和 [Harbor 适配器](https://github.com/harbor-framework/harbor/blob/main/src/harbor/agents/installed/deepseek_harness.py)，仍要处理隔离、插件版本和工具事件 |
+| AgentScope | 4–8 人日 | [框架](https://github.com/agentscope-ai/agentscope)提供工具和沙箱，需要固定 Agent 实现、工具集合、停止规则和日志 |
+| OpenClaw | 5–10 人日 | [Docker 沙箱](https://docs.openclaw.ai/install/docker/sandbox-and-troubleshooting)与[容器内本地执行](https://github.com/harbor-framework/harbor/blob/main/src/harbor/agents/installed/openclaw.py)的资源归属不同，需选定运行模式并关联会话 |
+
+## 为什么这样分级
+
+- **SWE-bench Lite** 的提交是补丁。已有[补丁提取逻辑](../src/agent_runtime_toolkits/tasks/swe_lite.py)，能在指定仓库工作的新 Harness 大多可以共用。OpenClaw 需额外隔离会话和工作区引导文件，避免混入提交。[SWE-bench 官方说明](https://github.com/SWE-bench/SWE-bench)
+- **TB 与 TerminalWorld** 都有 Harbor 路径。[Harbor](https://github.com/harbor-framework/harbor/blob/main/src/harbor/models/agent/name.py) 已列出表中除 AgentScope 外的五种 Harness。其执行实现可供参考，项目仍需保留自己的采集边界。[TB 2.1](https://www.tbench.ai/news/terminal-bench-2-1) 是 2.0 的修订版，当前[加载器](../src/agent_runtime_toolkits/tasks/tb21.py)绑定了 2.1 的目录、任务名和部分输出路径。[TerminalWorld](https://github.com/terminalworld/TerminalWorld) 还需处理镜像构建及多服务题型。
+- **AgentBench-OS v0.2** 的[原始实现](https://github.com/THUDM/AgentBench/blob/v0.2/src/server/tasks/os_interaction/task.py)包含初始化脚本、持久 Bash、结束和回答动作。有些题要保留系统状态。只抽取提示词会丢掉会话语义。
+- **AgBench** 按[个人设备基准论文第 3 节](https://arxiv.org/html/2609.38652v1#S3)评估。论文用 Pi 实现循环，任务由指令、隔离环境和验证器构成。60 题涉及文件、检索、多媒体等，联网工具和环境状态是额外成本。只选本地文件题可降为容易。论文关联的匿名仓库未能打开，这一列置信度较低。
+- **EC²-Bench** 的[官方实现](https://github.com/OpenBMB/EC2-Bench)将 OpenClaw、技能、模拟服务和会话组织在一起。[运行入口](https://github.com/OpenBMB/EC2-Bench/blob/main/eval/run_batch.py)还负责任务评分及清理。沿用 OpenClaw 要拆开运行和评分，其他 Harness 还需复现工具和服务交互。只抽取文件处理题可降为容易，但结论仅适用于该子集。
+- **WebArena** 需要[站点、登录态和重置](https://github.com/web-arena-x/webarena)，部分[判分逻辑](https://github.com/web-arena-x/webarena/blob/main/evaluation_harness/evaluators.py)读取实时页面。按 [OpenHands](https://github.com/OpenHands/software-agent-sdk/tree/main/openhands-tools/openhands/tools/browser_use) 和 [OpenClaw](https://docs.openclaw.ai/tools/browser) 可复用浏览器能力估算。若先统一建设浏览器工具，其他 Harness 的后续成本会下降。
+- **OSWorld** 即使用现成的 [Harbor Ubuntu 适配器](https://github.com/harbor-framework/harbor/tree/main/adapters/osworld)，也要管理虚拟机、桌面观察和动作、客体状态恢复。容器 cgroup 能看到虚拟机整体开销，无法直接拆出客体内各应用的资源消耗。
+
+## 对实验设计的影响
+
+比较 Harness 时，优先固定 SWE-bench Lite 和 TB 2.1 的题目、模型、预算与采集窗口，再换 Harness。扩充终端任务时优先考虑 TerminalWorld 单容器子集。研究非编程负载时可从 AgBench 本地文件和办公任务开始。
+
+评分保持独立。补丁和文件可以封存后重放。依赖页面、模拟服务、桌面或会话的任务，需要在回收前导出足够的状态，或保留可恢复环境。无法可靠恢复时，应明确标记该题不能离线复评。

@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
                          "source_path": str(config.source_path), "agent_config": str(config.agent_config),
                          "workspace_root": str(config.workspace_root), "model_profiles": sorted(config.model_profiles),
                          "resources": asdict(config.resources), "environment_image": config.environment_image,
-                         **({"task": resolved.inputs, "verifier_image": resolved.verifier_image} if args.task_config else {})})
+                         **({"task": resolved.inputs} if args.task_config else {})})
         elif args.command == "harness":
             if sys.platform != "linux":
                 raise ConfigError("Run external Harnesses in Linux or WSL2")
@@ -144,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
                                   expected_content=args.expect_content, task_config=args.task_config, task_id=args.task_id)
             _print_json(outcome)
             result = outcome["result"]
+            if args.task_config:
+                return 0 if result["execution_status"] == "completed" and result["submission_status"] == "saved" else 1
             return 0 if result["execution_status"] == "completed" and result["validation_status"] in ("passed", "not_configured") else 1
         elif args.command == "recover":
             _print_json({"apply": args.apply, "runs": recover(args.data_root, apply=args.apply)})

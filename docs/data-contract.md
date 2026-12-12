@@ -44,25 +44,20 @@ runs/<experiment_id>/
 | `manifest.json` | 运行与实例标识、生命周期、时钟锚点、布局版本、文件清单和封存核对用的快照总行数。 |
 | `config.resolved.json` | 解析后的实验参数，含 Harness 路径和版本、模型、工作区、镜像名、采样周期、请求的资源预算及原生配置路径。 |
 | `environment.json` | 实测主机环境、Docker 引擎与本地镜像身份。 |
-| `inputs.json` | 任务文本。文件验收另存目标文件和期望内容，数据集任务另存任务身份与评分方式。 |
+| `inputs.json` | 任务文本。文件验收另存目标文件和期望内容，数据集任务另存任务身份与输入摘要。 |
 | `result.json` | 执行、验收、采集结论和错误，含运行总耗时、资格标记与唯一的 `coverage`。 |
 
 - 归档引用使用相对于归档根的路径或稳定标识。迁移或外部分析应保留运行 ID 与输入来源，避免把派生数据误认为原始证据。
 
-### Terminal-Bench 2.1 单任务归档
+### 外部 Harness 数据集运行与批次
 
-TB2.1 当前只支持 `log-summary-date-ranges`，沿用实例布局 v3。以下是运行根目录中新增的证据。
-
-- `inputs.json` 记录 `dataset`、`task_id`、`task`、`evaluator`、`output` 和 `sha256`。摘要逐项对应 `task/` 下的 `task.toml`、`instruction.md` 和 `tests/test_outputs.py`。
-- `config.resolved.json` 中 `workspace` 为 null，`container_cwd` 为 `/app`，`verifier_image` 为评分镜像名。`environment.json` 的 `local_image`、`reader_image`、`verifier_image` 记录任务、采集、评分镜像的实际身份。
-- `validation/summary.csv` 是从任务容器取出的提交。评分日志为 `validation/pytest.log`，测试明细为 `validation/logs/ctrf.json`。没有有效提交时只记录失败原因。未进入验收或评分器异常时可能缺少部分或全部评分文件。
-- `result.json` 的 `reward` 在 `passed` 时为 1，在 `failed` 时为 0，在 `not_run` 或 `error` 时为 null。评分发生在采样结束后，时间见 `trace/events.jsonl` 的 `validation` 区间，`timing.run_wall_ns` 不包含评分耗时。
-
-### SWE-bench Lite 与混合批次
-
-- Lite 任务沿用实例布局 v3 与上述 `reward` 规则。`inputs.json` 记录题面、实例 ID、仓库、`base_commit`、测试集文件摘要、评分器版本和验收时限。`task/instance.json` 保存所选记录的题面和测试清单，`task/eval.sh` 包含测试补丁和测试命令。两者的摘要在 `inputs.json.sha256` 中。未读取参考补丁。
-- `validation/baseline.json` 记录干净镜像的 Git HEAD，`model.patch` 是相对这个提交的改动。`apply.log` 和 `test-output.log` 分别保存补丁应用与测试日志。`report.json` 给出 `resolved` 和 `tests_status` 中的 `FAIL_TO_PASS`、`PASS_TO_PASS` 明细。空补丁或应用失败时记录原因，未运行的阶段可能没有文件。
-- Harness 任务矩阵使用批次的 `experiment_id` 归档。`config.resolved.json.batch` 提供批次 ID、顺序、轮次、任务与预热标记。`batches/<batch_id>/attempts.jsonl` 通过 `reference` 关联单次归档。预热运行的 `flags.measurement_eligible` 为 false。
+- 新运行的 `inputs.json` 记录 `dataset`、`task_id`、原始题面和 `task/` 文件的 SHA-256。`environment.json` 记录任务和采集镜像身份。`config.resolved.json` 中的 `container_cwd` 指向镜像内部，`workspace` 为 null。
+- 采集结束后的 `save_submission` 区间不计入 `timing.run_wall_ns`。即使超时或出错，若容器仍可用也会尝试保留部分成果。`submission_status` 取 `saved`、`error` 或 `not_saved`，只读取成功保存的产物。`saved` 允许空补丁或缺少目标文件。
+- TB2.1 归档题面和任务 TOML，`submission/app.tar` 保存容器的 `/app`，包括输入、隐藏文件和输出。`build-pmars` 另存 `submission/local-bin.tar`。这不是整个容器文件系统的快照。
+- Lite 的 `task/instance.json` 包含题面、仓库、版本、实例 ID 和 `base_commit`。`submission/baseline.json` 保存干净镜像 HEAD，`submission/model.patch` 是相对此提交的 Git 补丁，包含未被忽略的新文件。运行阶段不加载参考解、测试补丁或评分脚本。
+- `execution_status` 描述进程，`harness_exit_status` 另存 Mini 原生的 `Submitted`、`LimitsExceeded` 等原因，缺失时为 null。新数据集归档保持 `validation_status = "not_run"`，不写 `reward`，`flags.measurement_eligible` 保守地为 false。后续分析按运行引用关联评分和采集质量。
+- 混合批次使用矩阵的 `experiment_id`。`config.resolved.json.batch` 记录批次、轮次和预热标志，`batches/<batch_id>/attempts.jsonl` 每次追加一行。可用 `reference` 定位归档。批次汇总的 `completed` 是已完成并保存提交的运行数。单题装载失败时可能没有归档引用，错误直接保留在该行。
+- 评分脚本只读已封存归档，单独写入 `runs/scores/<experiment_id>/<run_id>/<score_id>/`。历史内联评分归档中的 `validation/`、`reward` 和验收状态保持原样。
 
 ## 2. 记录与状态
 
