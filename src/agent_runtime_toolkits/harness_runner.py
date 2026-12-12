@@ -50,7 +50,7 @@ def _selected_model(config: HarnessConfig, project_root: Path) -> tuple[str, str
     profile = config.model_profiles[selector]
     secret = values.get(selector, "").strip()
     if not secret: raise ConfigError(f"Selected key variable {selector} is empty in project .env")
-    return profile.litellm_api_key_env, profile.model_name, secret
+    return profile.api_key_env, profile.model_name, secret
 
 def _run_labels(run_id: str, role: str) -> list[str]:
     return docker("container", "ls", "-aq", "--no-trunc", "--filter", f"label=agent-runtime-toolkits.run={run_id}",
@@ -128,15 +128,17 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
     snapshots = control / "tool-snapshots"
     if getattr(adapter, "observes_tools", False):
         (snapshots / "pending").mkdir(parents=True)
-    resolved_yaml = adapter.render_config(config.agent_config, workspace=workspace_real, runtime_dir=runtime,
-                                         run_id=archive.run_id, config=config, container_cwd=resolved.container_cwd)
-    yaml_rel = f"instances/{adapter_id}/native/agent-config.resolved.yaml"
-    archive.write_bytes(yaml_rel, resolved_yaml.encode("utf-8"))
+    rendered = adapter.render_config(config.agent_config, workspace=workspace_real, runtime_dir=runtime,
+                                     run_id=archive.run_id, config=config, container_cwd=resolved.container_cwd)
+    suffix = config.agent_config.suffix
+    agent_config = runtime / f"agent-config{suffix}"
+    config_rel = f"instances/{adapter_id}/native/agent-config.resolved{suffix}"
+    archive.write_bytes(config_rel, rendered.encode("utf-8"))
     archive.write_json("config.resolved.json", {
         "schema_version": 1, "experiment_id": experiment_id, "harness_id": adapter_id,
         **({"batch": batch_context} if batch_context else {}),
         "harness_source": {"path": str(source.path), "version": source.version},
-        "agent_config": yaml_rel, "task_timeout_s": config.task_timeout_s, "collection_interval_ms": config.collection_interval_ms,
+        "agent_config": config_rel, "task_timeout_s": config.task_timeout_s, "collection_interval_ms": config.collection_interval_ms,
         "model_name": model, "model_cost_limit": config.model_cost_limit, "model_step_limit": config.model_step_limit,
         "resources": asdict(config.resources), "environment_image": config.environment_image,
         "workspace": None if resolved.container_cwd else str(workspace_real), "smoke": is_smoke,
@@ -171,27 +173,26 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
         container_image = local_image(config.environment_image)
         # Never use a benchmark image for collectors with host PID visibility.
         reader_image = local_image("python:3.12-slim") if benchmark else container_image
-        (runtime / "agent-config.yaml").write_text(resolved_yaml, encoding="utf-8")
+        agent_config.write_text(rendered, encoding="utf-8")
         (runtime / "global").mkdir(exist_ok=True)
         base_env = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
                     "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8")}
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
             if name in os.environ:
                 base_env[name] = os.environ[name]
-        env = adapter.build_environment(base_env=base_env, runtime_dir=runtime, config_path=runtime / "agent-config.yaml",
+        env = adapter.build_environment(base_env=base_env, runtime_dir=runtime, config_path=agent_config,
                                         model_name=model, api_key_env=api_key_env, api_key=secret)
         env.update(ART_BOUNDARIES=str(runtime / "observer.jsonl"), ART_TOOL_SNAPSHOTS=str(snapshots))
         command = adapter.build_command(source, task=task_text, model=model,
-                                        config_path=runtime / "agent-config.yaml", cost_limit=config.model_cost_limit)
+                                        config_path=agent_config, cost_limit=config.model_cost_limit)
 
         with TemporaryFile() as out_stream, TemporaryFile() as err_stream, recorder.span("harness") as harness:
-            # 启动Mini-SWE-Agent
-            # 之后agent进程中，Mini 创建任务容器，Mini 通过 docker exec 在容器中执行 Agent 生成的命令
+            # The adapter creates one labeled task container and waits for collection-ready.
             with recorder.span("launch"):
                 process = subprocess.Popen(command, cwd=source.path, env=env, stdout=out_stream, stderr=err_stream)
             harness["pid"] = process.pid
             launched = True
-            # 开启后台采样线程，记录 Mini 进程资源情况
+            # Sample the Harness process tree independently of the task cgroup.
             host_thread = Thread(target=sample_process_tree, args=(process.pid, process_samples, host_stop, config.collection_interval_ms),
                                  kwargs={"instance_id": adapter_id}, daemon=True)
             host_thread.start()
@@ -328,7 +329,7 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
 
     archive.transition("finalizing")
     archive.write_bytes(f"instances/{adapter_id}/native/stdout.log", stdout_bytes); archive.write_bytes(f"instances/{adapter_id}/native/stderr.log", stderr_bytes)
-    staging = [runtime / name for name in ("runner.jsonl", "observer.jsonl", "agent-config.yaml", COLLECTION_READY_FILE)]
+    staging = [runtime / name for name in ("runner.jsonl", "observer.jsonl", agent_config.name, COLLECTION_READY_FILE)]
     for artifact_name, artifact_path in adapter.native_artifacts(workspace_real, runtime).items():
         if artifact_path.is_file():
             archive.write_bytes(f"instances/{adapter_id}/native/{artifact_name}", _redact(artifact_path.read_bytes(), secret))

@@ -21,7 +21,11 @@ _RESOURCE_FIELDS = {"cpu_millis", "memory_mib", "swap_mib", "pids_max"}
 class ModelProfile:
     selector_env: str
     model_name: str
-    litellm_api_key_env: str
+    api_key_env: str
+
+    @property
+    def litellm_api_key_env(self) -> str:
+        return self.api_key_env
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,12 +103,13 @@ def load_harness_config(path: Path) -> HarnessConfig:
     for selector, raw in profiles_doc.items():
         if not isinstance(selector, str) or not _ENV_NAME.fullmatch(selector):
             raise ConfigError(f"Invalid model profile selector: {selector!r}")
-        row = _table(raw, f"model_profiles.{selector}", {"model_name", "litellm_api_key_env"})
+        field = "api_key_env" if isinstance(raw, dict) and "api_key_env" in raw else "litellm_api_key_env"
+        row = _table(raw, f"model_profiles.{selector}", {"model_name", field})
         if not all(isinstance(row[key], str) and row[key] for key in row):
             raise ConfigError(f"model_profiles.{selector} values must be non-empty strings")
-        if not _ENV_NAME.fullmatch(row["litellm_api_key_env"]):
-            raise ConfigError(f"Invalid LiteLLM key environment name for {selector}")
-        profiles[selector] = ModelProfile(selector, row["model_name"], row["litellm_api_key_env"])
+        if not _ENV_NAME.fullmatch(row[field]):
+            raise ConfigError(f"Invalid key environment name for {selector}")
+        profiles[selector] = ModelProfile(selector, row["model_name"], row[field])
     smoke = _table(document["smoke"], "smoke", {"task", "expected_file", "expected_content"})
     if not all(isinstance(value, str) and value for value in smoke.values()):
         raise ConfigError("smoke values must be non-empty strings")

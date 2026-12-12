@@ -13,7 +13,7 @@ Agent Runtime Toolkits 是一套用于运行和观测 AI Harness 实验的工具
 | [实现说明](docs/implementation-spec.md) | 当前 CLI、配置和运行生命周期概览 |
 | [实验数据契约](docs/data-contract.md) | 持久化目录、字段、回放样本和失败恢复 |
 | [参考材料与复用决策](docs/references.md) | 科研项目、系统工具和各来源对设计的影响 |
-| [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent 适配和 Harness 接入契约 |
+| [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent、Pi Coding Agent 和 Harness 接入契约 |
 
 ## 骨架快速开始
 
@@ -31,16 +31,23 @@ uv run --locked python -m unittest discover -s tests -v
 
 `smoke` 执行固定的本地子进程并归档，验证执行、独立验收、归档和读取链路。生成的记录标为 `measurement_eligible = false`。`doctor` 默认不启动工作负载；在 Linux 环境可显式运行 `uv run --locked agent-runtime-toolkits doctor --probe --format json`，使用本地镜像验证已生效的 cgroup 限额并封存原始快照。
 
-## 外部 Harness 首个实验对象：Mini-SWE-agent
+## 外部 Harness
 
-在 WSL Ubuntu 中从本项目根目录运行。项目统一管理实验 TOML、Harness 配置覆盖、模型 key 选择、运行工作区、采样和归档；Mini-SWE-agent 源码留在外部 checkout。
+在 WSL Ubuntu 中从本项目根目录运行。项目管理实验 TOML、模型选择、工作区、采样和归档。Mini-SWE-agent 和 Pi 的源码留在外部 checkout。
 
 ~~~bash
 uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/mini-swe-agent.toml
 uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-agent.toml
 ~~~
 
-项目根目录的 .env 由 MODEL_API_KEY_ENV 选择 BIGMODEL_API_KEY、DEEPSEEK_API_KEY 或 OPENAI_API_KEY。密钥只传给 Mini-SWE 进程。完整步骤、任务覆盖和后续适配接口见 [外部 Harness 接入指南](docs/harness-integration.md)。
+切换到 Pi 时使用 [pi.toml](configs/harnesses/pi.toml)。需要本地 `../harnesses/pi` 源码、已安装的 npm 依赖和 Node.js。下面第二条命令会调用模型执行一次 smoke。
+
+~~~bash
+uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/pi.toml
+uv run --locked agent-runtime-toolkits harness run configs/harnesses/pi.toml
+~~~
+
+项目根目录的 `.env` 由 `MODEL_API_KEY_ENV` 选择 BIGMODEL_API_KEY、DEEPSEEK_API_KEY 或 OPENAI_API_KEY。只有主机上的 Harness 获得所选密钥。Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `exit.json`。工具、运行限制及验证说明见[接入指南](docs/harness-integration.md#pi-coding-agent)。
 
 默认 Mini-SWE 配置会同时采集主机进程树的 PSS、USS、RSS 构成与 swap，监听任务容器 Docker exec 事件，并在每次工具调用前后另取 cgroup 快照。新运行的 `instances/<instance_id>/` 按用途分组。
 
@@ -52,7 +59,7 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-ag
 
 ### 切换数据集
 
-单题和批量共用 Mini-SWE 配置。任务容器断网，Harness 在主机调用 `.env` 选定的模型。Agent 退出后结束采集，保存提交、回收容器并封存。数据集运行无需评分镜像或 SWE-bench 评分包。省略 `--task-config` 仍运行 smoke 并检查输出文件。
+单题和批量共用同一套 Harness 配置。任务容器断网，Harness 在主机调用 `.env` 选定的模型。Agent 退出后结束采集，保存提交、回收容器并封存。数据集运行无需评分镜像或 SWE-bench 评分包。省略 `--task-config` 仍运行 smoke 并检查输出文件。
 
 | 数据集 | 任务配置 | 默认任务 | 保存的提交 |
 | --- | --- | --- | --- |
@@ -63,6 +70,7 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-ag
 
 ```bash
 agent=configs/harnesses/mini-swe-agent.toml
+# 切换到 Pi 时改为 agent=configs/harnesses/pi.toml
 uv run --locked agent-runtime-toolkits harness run "$agent" --task-config configs/tasks/tb21.toml --task-id regex-log
 uv run --locked agent-runtime-toolkits harness run "$agent" --task-config configs/tasks/swe-lite.toml --task-id django__django-11049
 ```
@@ -70,6 +78,8 @@ uv run --locked agent-runtime-toolkits harness run "$agent" --task-config config
 需要本地 `python:3.12-slim`、任务镜像以及各数据集 `dataset_root` 中的 `first-batch/pulled-images.tsv`。TB2.1 从 `../workloads/terminal-bench-2.1/terminal-bench-2-1/<task_id>/` 读取任务。Lite 使用 `../workloads/swe-bench-lite/.venv-lite/bin/python` 中的 PyArrow 读取本地测试集 Parquet。原有 [tb21-log-summary.toml](configs/tasks/tb21-log-summary.toml) 仍可单独运行固定的日志题。
 
 ### 批量运行
+
+矩阵默认使用 Mini-SWE。将矩阵里的 `harness_config` 改为 `"../harnesses/pi.toml"` 即可切换到 Pi，任务列表和评分脚本保持不变。
 
 - [harness-tasks.toml](configs/matrices/harness-tasks.toml) 显式列出两题，可增删条目。
 - [first-batch.toml](configs/matrices/first-batch.toml) 直接使用两个数据集的 `first-batch/tasks.txt`。每行一个任务 ID，忽略空行和以 `#` 开头的行。保留顺序及重复项。只跑一个数据集时，删除矩阵里另一个数据集的条目。

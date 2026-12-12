@@ -1,0 +1,157 @@
+// Run via "node --import tsx" from the selected Pi source tree.
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { Observer } from "./pi-observer.mjs";
+
+const [configPath, modelName, costLimit, task] = process.argv.slice(2);
+const config = JSON.parse(readFileSync(configPath, "utf8"));
+const runtime = dirname(configPath);
+const observer = new Observer();
+const source = resolve("packages/coding-agent/src");
+// The SDK omits the CLI bootstrap, including its environment proxy support.
+const { configureHttpDispatcher } = await import(pathToFileURL(join(source, "core/http-dispatcher.ts")));
+configureHttpDispatcher();
+const pi = await import(pathToFileURL(join(source, "index.ts")));
+
+// Never propagate the provider key or toolkit control paths to Docker.
+const dockerEnv = { PATH: process.env.PATH, HOME: runtime };
+function startContainer() {
+    const id = execFileSync("docker", [
+        "run", "-d", ...config.dockerArgs, "--workdir", config.cwd, "--entrypoint", "sleep",
+        config.image, String(config.timeout + 90),
+    ], { env: dockerEnv, encoding: "utf8" }).trim();
+    if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("Invalid task container ID");
+    return id;
+}
+
+function dockerTools(container) {
+    function exec(args, { input, onData, signal } = {}) {
+        observer.executions++;
+        return new Promise((accept, reject) => {
+            const child = spawn("docker", ["exec", "-i", "-w", config.cwd, container, ...args],
+                { env: dockerEnv, signal });
+            const output = [], errors = [];
+            let size = 0;
+            child.stdout.on("data", onData ?? (chunk => {
+                size += chunk.length;
+                if (size > 32 * 1024 * 1024) child.kill();
+                else output.push(chunk);
+            }));
+            child.stderr.on("data", onData ?? (chunk => errors.push(chunk)));
+            child.stdin.on("error", error => {
+                if (error.code !== "EPIPE") reject(error);
+            });
+            child.on("error", reject);
+            child.on("close", code => {
+                observer.returncode = code;
+                if (size > 32 * 1024 * 1024) return reject(new Error("File exceeds 32 MiB"));
+                if (onData) return accept({ exitCode: code });
+                if (code !== 0) return reject(new Error(Buffer.concat(errors).toString() || "Docker exec failed"));
+                accept(Buffer.concat(output));
+            });
+            child.stdin.end(input);
+        });
+    }
+
+    // Pi probes local path variants and realpath for its mutation queue. Give it
+    // only synthetic names under a private, nonexistent root. Pass paths as argv.
+    const root = join(runtime, "virtual");
+    function remote(path) {
+        if (!path.startsWith(root + "/")) throw new Error("Invalid virtual file path");
+        return path.slice(root.length);
+    }
+    const operations = {
+        // cat checks readability, and the write command creates parent directories.
+        access: async () => {},
+        mkdir: async () => {},
+        readFile: path => exec(["cat", "--", remote(path)]),
+        writeFile: (path, input) => exec(["sh", "-c", 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"',
+            "pi-write", remote(path)], { input }),
+    };
+    const files = [pi.createReadToolDefinition, pi.createWriteToolDefinition, pi.createEditToolDefinition];
+    const tools = files.map(create => {
+        const tool = create(config.cwd, { operations });
+        return {
+            ...tool,
+            execute(id, params, ...rest) {
+                const path = join(root, resolve(config.cwd, params.path));
+                return tool.execute(id, { ...params, path }, ...rest);
+            },
+        };
+    });
+    tools.push(pi.createBashToolDefinition(config.cwd, {
+        exposeSessionEnvironment: false,
+        operations: {
+            exec(command, cwd, { signal, onData, timeout }) {
+                const args = ["bash", "-c", command];
+                if (timeout > 0) args.unshift("timeout", "-k", "2", String(timeout));
+                return exec(args, { signal, onData });
+            },
+        },
+    }));
+    return tools;
+}
+
+async function run() {
+    const init = observer.start("model_init");
+    const modelRuntime = await pi.ModelRuntime.create({ modelsPath: configPath });
+    const model = modelRuntime.getModel(...modelName.split("/"));
+    if (!model) throw new Error("Pi could not resolve model " + modelName);
+    const settingsManager = pi.SettingsManager.inMemory({
+        compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } },
+    });
+    const resourceLoader = new pi.DefaultResourceLoader({
+        cwd: runtime, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager,
+        noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    });
+    await resourceLoader.reload();
+    observer.end(init);
+
+    const start = observer.start("container_start");
+    const container = startContainer();
+    observer.end(start);
+    const waiting = observer.start("wait_for_sampler");
+    while (!existsSync(config.ready)) await sleep(50);
+    observer.end(waiting);
+
+    const customTools = dockerTools(container);
+    const { session } = await pi.createAgentSession({
+        cwd: config.cwd, modelRuntime, model, resourceLoader, settingsManager,
+        sessionManager: pi.SessionManager.open(join(runtime, "session.jsonl"), runtime, config.cwd),
+        tools: customTools.map(tool => tool.name), customTools,
+    });
+    try {
+        const agent = session.agent;
+        agent.toolExecution = "sequential";
+        agent.onPayload = payload => observer.payload(payload, modelName);
+        agent.subscribe(event => observer.onEvent(event));
+        let limited = false;
+        agent.shouldStopAfterTurn = ({ toolResults }) => {
+            limited = toolResults.length > 0 && (observer.turn >= config.stepLimit || observer.cost >= Number(costLimit));
+            return limited;
+        };
+        await session.prompt(task, { expandPromptTemplates: false });
+        if (limited) return "LimitsExceeded";
+        if (observer.stopReason !== "stop") {
+            throw new Error(agent.state.errorMessage || "Unexpected Pi stop reason: " + observer.stopReason);
+        }
+        return "Completed";
+    } finally {
+        session.dispose();
+    }
+}
+
+let status = "Error";
+try {
+    status = await run();
+} catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+} finally {
+    writeFileSync(join(runtime, "exit.json"), JSON.stringify({
+        status, stopReason: observer.stopReason, turns: observer.turn, cost: observer.cost,
+    }));
+}

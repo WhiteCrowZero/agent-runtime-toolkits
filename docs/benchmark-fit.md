@@ -9,13 +9,15 @@
 | Harness | EC²-Bench | AgBench | SWE-bench Lite | TB 2.0 / 2.1 | TerminalWorld | AgentBench-OS v0.2 | OSWorld | WebArena |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Mini-SWE-agent | 较难 | 中等 | 已接入 | 容易 / 已接入 | 容易¹ | 中等 | 很难 | 很难 |
-| Pi Coding | 较难 | 中等 ★ | 容易 | 容易 | 容易¹ | 中等 | 很难 | 很难 |
+| Pi Coding | 较难 | 中等 ★ | 已接入² | 容易 / 已接入 | 容易¹ | 中等 | 很难 | 很难 |
 | OpenHands | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 较难 |
 | DeepSeek Harness | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 很难 |
 | AgentScope | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 很难 |
 | OpenClaw | 中等 ★ | 中等 | 中等 | 容易 | 容易¹ | 中等 | 很难 | 较难 |
 
 ¹ 单容器 CLI 任务。需要 Docker Compose 的多服务任务升为**较难**，涉及服务启动、就绪、隔离和资源归属。已接入仅指项目有运行路径，不保证覆盖全量题型。AgentScope 按选定并固定一套有 Shell 和文件工具的 Agent 估算。
+
+² Pi 的 TB 2.1 日志题已实跑并独立评分。SWE-bench Lite 已复用任务加载和提交路径，仅检查了配置，尚未用 Pi 实跑。
 
 | 档位 | 一人增量工时 | 典型工作 |
 | --- | --- | --- |
@@ -33,7 +35,7 @@
 | Harness | 首次接入估计 | 影响估计的主要因素 |
 | --- | --- | --- |
 | Mini-SWE-agent | 已有 | 现有工具事件、任务容器和归档路径可以复用 |
-| Pi Coding | 3–5 人日 | 有[主机运行和工具转发方案](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/containerization.md)，要覆盖文件操作及 Shell |
+| Pi Coding | 已有 | [Pi SDK 接入](harness-integration.md#pi-coding-agent)覆盖容器文件操作和 Shell，按工具串行采集 |
 | OpenHands | 4–7 人日 | [SDK 与 Agent Server](https://github.com/OpenHands/software-agent-sdk) 提供工作区和事件，需要对齐服务生命周期和资源边界 |
 | DeepSeek Harness | 4–7 人日 | 有[无交互入口](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md)和 [Harbor 适配器](https://github.com/harbor-framework/harbor/blob/main/src/harbor/agents/installed/deepseek_harness.py)，仍要处理隔离、插件版本和工具事件 |
 | AgentScope | 4–8 人日 | [框架](https://github.com/agentscope-ai/agentscope)提供工具和沙箱，需要固定 Agent 实现、工具集合、停止规则和日志 |

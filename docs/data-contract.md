@@ -55,7 +55,7 @@ runs/<experiment_id>/
 - 采集结束后的 `save_submission` 区间不计入 `timing.run_wall_ns`。即使超时或出错，若容器仍可用也会尝试保留部分成果。`submission_status` 取 `saved`、`error` 或 `not_saved`，只读取成功保存的产物。`saved` 允许空补丁或缺少目标文件。
 - TB2.1 归档题面和任务 TOML，`submission/app.tar` 保存容器的 `/app`，包括输入、隐藏文件和输出。`build-pmars` 另存 `submission/local-bin.tar`。这不是整个容器文件系统的快照。
 - Lite 的 `task/instance.json` 包含题面、仓库、版本、实例 ID 和 `base_commit`。`submission/baseline.json` 保存干净镜像 HEAD，`submission/model.patch` 是相对此提交的 Git 补丁，包含未被忽略的新文件。运行阶段不加载参考解、测试补丁或评分脚本。
-- `execution_status` 描述进程，`harness_exit_status` 另存 Mini 原生的 `Submitted`、`LimitsExceeded` 等原因，缺失时为 null。新数据集归档保持 `validation_status = "not_run"`，不写 `reward`，`flags.measurement_eligible` 保守地为 false。后续分析按运行引用关联评分和采集质量。
+- `execution_status` 描述进程，`harness_exit_status` 另存 Mini 的 `Submitted`、`LimitsExceeded` 等原因或 Pi 适配器的 `Completed`、`LimitsExceeded`、`Error`，缺失时为 null。新数据集归档保持 `validation_status = "not_run"`，不写 `reward`，`flags.measurement_eligible` 保守地为 false。后续分析按运行引用关联评分和采集质量。
 - 混合批次使用矩阵的 `experiment_id`。`config.resolved.json.batch` 记录批次、轮次和预热标志，`batches/<batch_id>/attempts.jsonl` 每次追加一行。可用 `reference` 定位归档。批次汇总的 `completed` 是已完成并保存提交的运行数。单题装载失败时可能没有归档引用，错误直接保留在该行。
 - 评分脚本只读已封存归档，单独写入 `runs/scores/<experiment_id>/<run_id>/<score_id>/`。历史内联评分归档中的 `validation/`、`reward` 和验收状态保持原样。
 
@@ -94,7 +94,9 @@ runs/<experiment_id>/
 | 数据 | 来源与范围 |
 | --- | --- |
 | `native/agent-config.resolved.yaml` | 实际交给 Mini 的项目配置覆盖文件，保留 Docker 参数等原生写法。 |
-| `native/trajectory.json` | Harness 生成的轨迹，供回看消息、命令及原生结果。 |
+| `native/trajectory.json` | Mini 的原生轨迹。 |
+| `native/agent-config.resolved.json` | Pi 的模型配置、容器参数、工作目录和轮次限制。 |
+| `native/session.jsonl`、`native/exit.json` | Pi 原生会话，以及适配器记录的状态、原生停止原因、模型轮数和预估费用。异常中断时可能缺失。 |
 | `native/stdout.log`、`native/stderr.log` | 进程的标准输出和错误输出，供诊断。原生文件可能包含相交内容，分析时不将其另计为调用。 |
 | `resources/container.json` | 容器 ID、初始 PID、目标与采集器 cgroup 路径和一次实读的 `limits`。 |
 | `resources/host-samples.jsonl` | psutil 从启动进程向下遍历当时仍能观察到的后代。外部 Harness 使用 `scope=harness_host_process_tree`，按 `pid` 和 `create_time_s` 识别进程。Mini 的样本包含 uv、Python 和可见的 Docker CLI 子进程。 |
@@ -118,6 +120,7 @@ runs/<experiment_id>/
 | --- | --- |
 | `event_id` | `trace/events.jsonl` 的 `event_id` 和工具快照的 `tool_event_id` |
 | `dispatch_event_id`、`docker_exec_id`、`observation_event_id` | 分别关联 `trace/events.jsonl` 的调度、Docker 执行和回执格式化区间。关联失败时可缺失 |
+| `docker_exec_expected`、`docker_exec_ids` | Pi 记录实际发起的 exec 次数。仅一次时沿用 `docker_exec_id`。零次或多次时，数量吻合且各执行区间均唯一归属于该工具才写入 ID 数组。一次 edit 通常包含读和写两个区间。 |
 | `request_id` | 同一次模型请求及其上下文，可进一步按 `turn_id` 组合重试 |
 | `before_snapshot_id`、`after_snapshot_id` | `resources/tool-snapshots.jsonl` 的 `snapshot_id`，分别对应 `boundary=before`、`after` |
 | `periodic_sample_lines` | `resources/container-samples.jsonl` 中从 1 起算的行号 |
@@ -141,6 +144,8 @@ runs/<experiment_id>/
 - 通过 `before_snapshot_id`、`after_snapshot_id` 取到的原始快照可用于离线计算容器窗口内的 CPU、I/O 等计数差。期间如有其他工作也会计入。`memory.peak` 为容器累计高水位，不可用两次峰值之差代表单个工具的峰值。`periodic_sample_lines` 以 1 为首行，按 UTC 关联落在执行区间的周期点。`samples_with_extra_process` 统计看到容器初始 PID 以外进程的样本数，无法证明该进程属于指定命令。
 
 **质量。** `result.json` 的 `coverage.trace` 分开报告主机样本、完整内存记录与跳过数、模型轮次与请求、上下文、解析动作与执行次数、快照对数、周期命中、Docker exec 及匹配数。`issues` 记录不完整区间、采集失败等问题，存在问题时整体采集标为 partial。周期覆盖率仍仅描述周期采样。成功退出、独立验收和采集质量各自记录。原有采集器回执只统计常驻 cgroup 采集进程，不含观察插件、主机采样线程或 Docker 订阅的全部成本。当前没有通用资源汇总或跨实例对齐报告。
+
+**Pi 观测边界。** 主机采样覆盖 Node.js 和可见的 Docker CLI 子进程。模型请求区间从 SDK 的 `onPayload` 到助手消息结束，包含流式接收与解析。上下文大小取请求的 `messages` 或 Responses 的 `input` 数组。工具区间从 Pi 的执行开始事件完成前快照后，到执行结束事件请求后快照前。文件工具的 `command_bytes` 统计参数 JSON，Bash 统计命令字符串，`observation_bytes` 统计工具结果的内容块数组。涉及多个 exec 时 `returncode` 取最后一次的返回码，逐次结果见 Docker 事件。`docker_exec_matched` 统计关联成功的 Docker 执行数，可能大于工具数。
 
 ## 4. 封存与隐私
 

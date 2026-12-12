@@ -61,6 +61,13 @@ def verify_trace(folder: Path) -> None:
                                   ("observation_event_id", "format_observations")):
                 if field in detail and events.get(detail[field], {}).get("phase") != target:
                     raise ArchiveError(f"Invalid {field} in {name}")
+            if "docker_exec_ids" in detail:
+                ids = detail["docker_exec_ids"]
+                if (not isinstance(ids, list) or "docker_exec_id" in detail or len(set(ids)) != len(ids)
+                        or len(ids) != detail.get("docker_exec_expected")
+                        or any(events.get(i, {}).get("phase") != "docker_exec"
+                               or events[i].get("parent_event_id") != key for i in ids)):
+                    raise ArchiveError(f"Invalid docker_exec_ids in {name}")
         if expected:
             raise ArchiveError(f"Missing detail rows in {name}")
 

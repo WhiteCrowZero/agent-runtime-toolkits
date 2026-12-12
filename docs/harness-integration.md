@@ -44,6 +44,25 @@ The smoke task checks connectivity and lifecycle, so measurement_eligible is fal
 
 The toolkit starts the sampler and checks the initial cgroup limits before releasing Mini-SWE to execute tools. The sampler writes as the owner of the run's control directory and runs outside the measured cgroup. The toolkit takes the terminal snapshot after the Harness exits, then stops the sampler and removes the labeled task container. The live `control/` directory is private to collection. After the writers stop, periodic samples move unchanged to `resources/container-samples.jsonl` and `resources/host-samples.jsonl`. Requested limits live in `config.resolved.json`. The sampler reads the effective limits once into `resources/container.json`. This assumes fixed limits throughout the run. The first periodic line usually serves as the baseline. A separate terminal read goes to `resources/cgroup-end.json`. If that read fails, collection is partial and `coverage.cgroup_end_line` references the last valid periodic line when available. The sampler reports its count, overhead and stop reason in `resources/sampler-receipt.json`. Check `result.json` for collection status, sample coverage, and sampler errors. For dataset runs the CLI checks process completion and submission capture. Smoke and explicit file checks still require validation.
 
+## Pi Coding Agent
+
+The adapter loads the SDK from `../harnesses/pi` with `node --import tsx`. It has been exercised with Pi 0.84.1 and Node 24.24.0 on Linux. The external checkout needs its npm workspace dependencies installed. There is no separate Pi build or global CLI requirement. This integration uses the shared runner, independently of the older Harbor installed-agent smoke command.
+
+~~~bash
+uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/pi.toml --task-config configs/tasks/tb21.toml
+uv run --locked agent-runtime-toolkits harness run configs/harnesses/pi.toml --task-config configs/tasks/tb21.toml
+~~~
+
+Select `configs/tasks/swe-lite.toml` for Lite. Omit the task config for a two-byte file smoke check. The matrix setting is `harness_config = "../harnesses/pi.toml"`. The local integration test uses a loopback streaming provider, a temporary workspace and the local Python image.
+
+~~~bash
+ART_TEST_PI_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_pi.py -v
+~~~
+
+Pi uses the same project key selector as Mini. The provider entries in [pi.json](../configs/harnesses/agents/pi.json) use environment references. BigModel and DeepSeek token prices are fixed estimates in USD per million tokens from the local LiteLLM price table. Pi's built-in catalog supplies GPT-4o. Budget checks use Pi's reported token usage after each turn. A single request can exceed the cost target. A tool turn reaching the step or cost limit ends with `LimitsExceeded`. See `native/exit.json` and `native/session.jsonl`.
+
+The SDK keeps the model and session on the host. The adapter redirects Pi's read, write, edit and bash operations to the single disconnected task container. File tools target text and read at most 32 MiB per file. Tools run sequentially for unambiguous resource attribution. User extensions, skills, host context files, automatic retries, and compaction are disabled. The host uses Pi's CLI HTTP dispatcher for proxy settings. Model credentials and control paths stay out of Docker. The runner preserves the original submission and scoring flow.
+
 ## Benchmark tasks and submission capture
 
 Use `--task-config configs/tasks/tb21.toml` or `--task-config configs/tasks/swe-lite.toml` with `harness check-config` or `harness run`. Override the default instance with `--task-id`. The task config owns the instruction, working directory and budget. The CLI rejects combinations with `--task`, `--workspace` or `--expect-*`. The runner requires a local task image pinned in `first-batch/pulled-images.tsv` and uses the separate `python:3.12-slim` image for collection.

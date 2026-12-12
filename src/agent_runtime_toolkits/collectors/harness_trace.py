@@ -130,13 +130,19 @@ def _tool_rows(groups, control):
         if observations[key]:
             item, formatted = observations[key].pop(0)
             call.update(item, observation_event_id=formatted["event_id"])
-        # Only a unique interval fully nested in a single call supports temporal association.
+        # A Pi edit can read and write in separate execs. Require the adapter's
+        # exact count and exclusive containment before associating any of them.
         matches = [exe for exe in groups["docker_exec"] if _inside(exe, event)]
-        if len(matches) == 1 and sum(_inside(matches[0], tool) for tool in groups["tool_execute"]) == 1:
-            execution = matches[0]
-            execution.update(parent_event_id=event["event_id"], tool_call_id=event["tool_call_id"],
-                             turn_id=event["turn_id"], request_id=event["request_id"])
-            call.update(docker_exec_id=execution["event_id"], docker_match="unique_time_window")
+        if len(matches) == call.get("docker_exec_expected", 1) and all(
+            sum(_inside(exe, tool) for tool in groups["tool_execute"]) == 1 for exe in matches
+        ):
+            for execution in matches:
+                execution.update(parent_event_id=event["event_id"], tool_call_id=event["tool_call_id"],
+                                 turn_id=event["turn_id"], request_id=event["request_id"])
+            if len(matches) == 1:
+                call.update(docker_exec_id=matches[0]["event_id"], docker_match="unique_time_window")
+            else:
+                call.update(docker_exec_ids=[exe["event_id"] for exe in matches], docker_match="counted_time_window")
         calls.append(call)
     for remaining in observations.values():
         for item, formatted in remaining:
@@ -206,7 +212,7 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
         issues.append("incomplete_interval")
     if any(not call["before_snapshot_id"] or not call["after_snapshot_id"] for call in calls):
         issues.append("missing_tool_snapshots")
-    if any("docker_exec_id" not in call for call in calls):
+    if any("docker_exec_id" not in call and "docker_exec_ids" not in call for call in calls):
         issues.append("unmatched_docker_exec")
     if any(c.get("observation_event_id") is None for c in calls):
         issues.append("missing_tool_observation")
@@ -223,6 +229,7 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
         "tools_with_periodic_samples": sum(bool(c.get("periodic_sample_lines")) for c in calls),
         "tools_with_extra_process_sampled": sum(bool(c.get("samples_with_extra_process")) for c in calls),
         "tool_snapshot_pairs": sum(bool(c["before_snapshot_id"] and c["after_snapshot_id"]) for c in calls),
-        "docker_exec_count": len(executions), "docker_exec_matched": sum("docker_exec_id" in c for c in calls),
+        "docker_exec_count": len(executions),
+        "docker_exec_matched": sum(bool(e.get("parent_event_id")) for e in groups["docker_exec"]),
         "issues": sorted(set(issues)),
     }
