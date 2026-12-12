@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import re
 import subprocess
 from typing import Any
@@ -11,7 +12,7 @@ class DockerError(RuntimeError):
     """Docker could not complete the requested operation."""
 
 
-def docker(*args: str, timeout: int = 20) -> str:
+def docker(*args: str, timeout: int = 20, include_stderr: bool = False) -> str:
     try:
         process = subprocess.run(
             ("docker", *args), capture_output=True, timeout=timeout,
@@ -21,6 +22,8 @@ def docker(*args: str, timeout: int = 20) -> str:
         raise DockerError(f"Docker {args[0]}: {exc}") from exc
     if process.returncode:
         raise DockerError(f"Docker {args[0]}: {process.stderr.strip()}")
+    if include_stderr:
+        return (process.stdout + process.stderr).strip()
     return process.stdout.strip()
 
 
@@ -162,27 +165,41 @@ else:
     deadline = time.monotonic_ns()
     end = deadline + int(sampling[1]) * 1_000_000_000
     count = 0
+    stop = control / "stop-sampling"
+    stop_reason = "duration_elapsed"
     with (control / "samples.raw.jsonl").open("x", encoding="utf-8") as stream:
-        while time.monotonic_ns() < end and not (control / "stop-sampling").exists():
-            try:
-                if group_for(pid) != group:
-                    break
-            except (FileNotFoundError, ProcessLookupError, StopIteration):
+        while time.monotonic_ns() < end:
+            if stop.exists():
+                stop_reason = "stop_requested"
                 break
-            stream.write(json.dumps(snapshot()) + "\n")
+            try:
+                live = group_for(pid) == group
+            except (FileNotFoundError, ProcessLookupError, StopIteration):
+                live = False
+            if not live:
+                stop_reason = "target_exited"
+                break
+            data = snapshot()
+            if data["files"]["cpu.stat"]["availability"] != "ok":
+                stop_reason = "cpu_stat_unavailable"
+                break
+            stream.write(json.dumps(data) + "\n")
             stream.flush()
             count += 1
             if count == 1:
                 (control / "sampler-ready").touch()
             deadline += interval_ns
-            remaining = deadline - time.monotonic_ns()
-            if remaining < -interval_ns:
+            if deadline < time.monotonic_ns() - interval_ns:
                 deadline = time.monotonic_ns()
-            elif remaining > 0:
-                time.sleep(remaining / 1_000_000_000)
+            while not stop.exists():
+                remaining = min(deadline, end) - time.monotonic_ns()
+                if remaining <= 0:
+                    break
+                time.sleep(min(remaining / 1_000_000_000, 0.25))
     receipt = {
         "samples": count, "collector_cpu_ns": time.process_time_ns(),
         "collector_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+        "stop_reason": stop_reason,
     }
     temporary = control / "sampler-receipt.tmp"
     temporary.write_text(json.dumps(receipt), encoding="utf-8")
@@ -209,10 +226,13 @@ def read_namespace(image: Image, instance: str, pid: int) -> dict[str, Any]:
 def start_sampler(
     image: Image, instance: str, pid: int, control: str, interval_ms: int, duration_s: int, run_id: str,
 ) -> str:
+    # Root without DAC_OVERRIDE cannot write into a bind mount owned by the caller.
+    owner = Path(control).stat()
     return container_id(docker(
         "run", "-d", "--pull", "never", "--pid=host", "--cgroupns=host",
         "--network", "none", "--read-only", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--memory", "64m", "--pids-limit", "16",
+        "--user", f"{owner.st_uid}:{owner.st_gid}",
         "--label", "agent-runtime-toolkits.role=periodic-reader",
         "--label", f"agent-runtime-toolkits.run={run_id}",
         "--mount", f"type=bind,source={control},target=/control",

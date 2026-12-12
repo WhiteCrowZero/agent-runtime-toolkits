@@ -1,4 +1,3 @@
-import hashlib
 import json
 import re
 import unittest
@@ -61,9 +60,8 @@ class WireMockFixtureTests(unittest.TestCase):
 
     def test_provider_timing_preserves_overlapping_request_durations(self):
         fixture = self.fixture()
-        digest = hashlib.sha256(fixture["response"]["body"].encode("utf-8")).hexdigest()
         rows = [
-            {"response_body_sha256": digest, "received_unix_ms": start, "timing": {"totalTime": 20}, "status": 200}
+            {"stub_id": fixture["id"], "received_unix_ms": start, "timing": {"totalTime": 20}, "status": 200}
             for start in (100, 110)
         ]
         provider = _model_service_evidence([fixture], rows, ROUTE, "replay")

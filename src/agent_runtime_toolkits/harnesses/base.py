@@ -3,15 +3,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from agent_runtime_toolkits.harnesses.config import HarnessConfig, ModelProfile
+from agent_runtime_toolkits.harnesses.config import HarnessConfig
+
+
+COLLECTION_READY_FILE = "collection-ready"
 
 
 @dataclass(frozen=True, slots=True)
 class HarnessSource:
     path: Path
     version: str
-    revision: str
-    git_dirty: bool
     default_config: Path
 
 
@@ -25,6 +26,6 @@ class HarnessAdapter(Protocol):
     def build_command(self, source: HarnessSource, *, task: str, model: str,
                       config_path: Path, cost_limit: float) -> tuple[str, ...]: ...
     def build_environment(self, *, base_env: dict[str, str], runtime_dir: Path,
-                          config_path: Path, model_name: str, profile: ModelProfile,
+                          config_path: Path, model_name: str, api_key_env: str,
                           api_key: str) -> dict[str, str]: ...
     def native_artifacts(self, workspace: Path, runtime_dir: Path) -> dict[str, Path]: ...

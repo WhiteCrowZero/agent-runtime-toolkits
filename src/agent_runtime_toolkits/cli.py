@@ -26,7 +26,6 @@ from agent_runtime_toolkits.config import ConfigError, load_config
 from agent_runtime_toolkits.replay.agentsysperf import run_ollama_trial
 from agent_runtime_toolkits.replay.harbor_fixture import run_fixture_trial
 from agent_runtime_toolkits.replay.wiremock import run_wiremock_trial
-from agent_runtime_toolkits.reporting.offline import compare, export
 from agent_runtime_toolkits.runner import run_smoke
 from agent_runtime_toolkits.runtimes.docker import DockerError, docker_info
 
@@ -50,7 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     batch.add_argument("--plan", action="store_true")
     batch.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
     batch.add_argument("--image", default="python:3.12-slim")
-    concurrent = commands.add_parser("harbor-async", help="Measure sealed Harbors alone and concurrently")
+    concurrent = commands.add_parser("harbor-async", help="Run sealed Harbor recordings alone and concurrently")
     concurrent.add_argument("recordings", nargs="+", help="Passing WireMock recording references")
     concurrent.add_argument("--repetitions", type=int, default=2)
     config = commands.add_parser("check-config", help="Validate a local scaffold configuration")
@@ -109,13 +108,6 @@ def _parser() -> argparse.ArgumentParser:
     replay.add_argument("--task-dir", type=Path, help="Use a different task snapshot to test a replay mismatch")
     verify = commands.add_parser("verify", help="Verify a sealed run archive")
     verify.add_argument("reference")
-    comparison = commands.add_parser("compare", help="Compare sealed run archives without executing workloads")
-    comparison.add_argument("experiment")
-    comparison.add_argument("--vary", action="append", default=[])
-    comparison.add_argument("--out", type=Path, required=True)
-    export_cmd = commands.add_parser("export", help="Export the records of a sealed experiment to CSV")
-    export_cmd.add_argument("experiment")
-    export_cmd.add_argument("--out", type=Path, required=True)
     recovery = commands.add_parser("recover", help="Inspect or seal interrupted local runs")
     mode = recovery.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Preview pending recovery (default)")
@@ -147,11 +139,6 @@ def main(argv: list[str] | None = None) -> int:
             _print_json(outcome)
             result = outcome["result"]
             return 0 if result["execution_status"] == "completed" and result["validation_status"] in ("passed", "not_configured") else 1
-        elif args.command == "compare":
-            report = compare(args.data_root, args.experiment, args.vary, args.out)
-            _print_json({"experiment": args.experiment, "groups": len(report["groups"]), "output": str(args.out)})
-        elif args.command == "export":
-            _print_json(export(args.data_root, args.experiment, args.out))
         elif args.command == "recover":
             _print_json({"apply": args.apply, "runs": recover(args.data_root, apply=args.apply)})
         elif args.command == "doctor" and args.probe:

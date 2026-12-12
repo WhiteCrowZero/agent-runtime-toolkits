@@ -1,6 +1,5 @@
 """Stage pinned installed runtimes and launch public smoke tasks with Harbor."""
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -68,8 +67,7 @@ def prepare_installed_image(agents_dir: Path, dockerfile: Path, data_root: Path,
     except DockerError as exc:
         raise ConfigError(str(exc)) from exc
     record = {
-        "image": name, "image_id": image.id, "node_image": node.id, "node_digest": NODE_DIGEST,
-        "package_lock_sha256": hashlib.sha256(lock).hexdigest(),
+        "image": name, "image_id": image.id, "node_image": node.id,
         "versions": {agent: VERSIONS[agent] for agent in ("opencode", "pi")},
     }
     (destination / "manifest.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -87,8 +85,6 @@ def prepare_codex_image(binary: Path, dockerfile: Path, data_root: Path, name: s
             context = Path(folder)
             staged = context / "codex"
             shutil.copyfile(binary, staged)
-            with staged.open("rb") as artifact:
-                digest = hashlib.file_digest(artifact, "sha256").hexdigest()
             shutil.copyfile(dockerfile, context / "Dockerfile")
             shutil.copyfile(dockerfile, destination / "Dockerfile")
             build = subprocess.run(
@@ -101,8 +97,8 @@ def prepare_codex_image(binary: Path, dockerfile: Path, data_root: Path, name: s
         image = resolve_installed_agent("codex", name)
     except (DockerError, subprocess.SubprocessError) as exc:
         raise ConfigError(f"Could not build the Codex runtime. See {destination}") from exc
-    record = {"image": name, "image_id": image.id, "node_image": node.id, "node_digest": NODE_DIGEST,
-              "codex_binary_sha256": digest, "versions": {"codex": VERSIONS["codex"]}}
+    record = {"image": name, "image_id": image.id, "node_image": node.id,
+              "versions": {"codex": VERSIONS["codex"]}}
     (destination / "manifest.json").write_bytes((json.dumps(record, indent=2) + "\n").encode("utf-8"))
     return {**record, "build_evidence": str(destination)}
 
@@ -248,7 +244,7 @@ def run_installed_smoke(agent: str, task_dir: Path, data_root: Path, image_name:
         config={"mode": "ollama_live_smoke", "harness": agent, "harbor_version": "0.28.0", "agent_options": list(options)},
         inputs={"agent": agent, "agent_version": VERSIONS[agent], "model": installed_model(agent),
                 "resolved_image": {"id": image.id},
-                "task_files_sha256": {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}},
+                "task_files": list(files)},
         receipt=None, files=retained,
     )
     outcome = import_harbor(trial, root, experiment_id=f"t08-{agent}-ollama",

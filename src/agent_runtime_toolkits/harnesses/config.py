@@ -61,6 +61,7 @@ def _positive_int(value: Any, name: str, *, allow_zero: bool = False) -> int:
 
 
 def load_harness_config(path: Path) -> HarnessConfig:
+    """加载项目内特定harness config"""
     path = path.resolve()
     try:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -85,6 +86,7 @@ def load_harness_config(path: Path) -> HarnessConfig:
         candidate = Path(value).expanduser()
         return candidate.resolve() if candidate.is_absolute() else (path.parent / candidate).resolve()
 
+    # 加载限制资源配置
     resources = _table(document["resources"], "resources", _RESOURCE_FIELDS)
     resource_values = {
         key: _positive_int(resources[key], f"resources.{key}", allow_zero=(key == "swap_mib"))

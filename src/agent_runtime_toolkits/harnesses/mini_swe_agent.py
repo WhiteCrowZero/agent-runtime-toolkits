@@ -1,12 +1,12 @@
 """Adapter for an external mini-SWE-agent checkout."""
 from pathlib import Path
+import ast
 import json
-import subprocess
 import tomllib
 
 from agent_runtime_toolkits.config import ConfigError
-from agent_runtime_toolkits.harnesses.base import HarnessSource
-from agent_runtime_toolkits.harnesses.config import HarnessConfig, ModelProfile
+from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE, HarnessSource
+from agent_runtime_toolkits.harnesses.config import HarnessConfig
 
 
 class MiniSweAgentAdapter:
@@ -23,35 +23,20 @@ class MiniSweAgentAdapter:
                 f"{path} is not a locked mini-SWE-agent source checkout (expected pyproject.toml, uv.lock, and src/minisweagent/config/mini.yaml)"
             )
         try:
-            project = tomllib.loads(project_file.read_text(encoding="utf-8"))["project"]
-        except (OSError, KeyError, tomllib.TOMLDecodeError) as exc:
-            raise ConfigError(f"Cannot read mini-SWE-agent project metadata: {exc}") from exc
-        if project.get("name") != "mini-swe-agent":
-            raise ConfigError(f"Expected mini-swe-agent source at {path}")
-        command = subprocess.run(
-            ("uv", "run", "--project", str(path), "--locked", "--no-sync", "python", "-c",
-             "import importlib.metadata as m; print(m.version('mini-swe-agent'))"),
-            cwd=path, capture_output=True, text=True, timeout=30, check=False,
-        )
-        if command.returncode:
-            raise ConfigError(
-                "mini-SWE-agent is not ready in its external checkout. Run uv sync --locked there, then retry. "
-                + command.stderr.strip()[-600:]
-            )
-        revision = subprocess.run(
-            ("git", "-C", str(path), "rev-parse", "HEAD"), capture_output=True, text=True, check=False,
-        ).stdout.strip()
-        if not revision:
-            raise ConfigError(f"Cannot identify the mini-SWE-agent Git revision at {path}")
-        worktree = subprocess.run(
-            ("git", "-C", str(path), "diff", "--ignore-space-at-eol", "--quiet"),
-            capture_output=True, check=False,
-        ).returncode != 0
-        staged = subprocess.run(
-            ("git", "-C", str(path), "diff", "--cached", "--ignore-space-at-eol", "--quiet"),
-            capture_output=True, check=False,
-        ).returncode != 0
-        return HarnessSource(path, command.stdout.strip(), revision, worktree or staged, default_config)
+            version_source = (path / "src/minisweagent/__init__.py").read_text(encoding="utf-8")
+            version_module = ast.parse(version_source)
+        except (OSError, UnicodeError, SyntaxError) as exc:
+            raise ConfigError(f"Cannot read mini-SWE-agent source version: {exc}") from exc
+        version = next((
+            node.value.value
+            for node in version_module.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
+            and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+        ), None)
+        if not version:
+            raise ConfigError(f"Cannot determine mini-SWE-agent version from {path}/src/minisweagent/__init__.py")
+        return HarnessSource(path, version, default_config)
 
     def render_config(self, template: Path, *, workspace: Path, runtime_dir: Path, run_id: str,
                       config: HarnessConfig) -> str:
@@ -85,15 +70,24 @@ class MiniSweAgentAdapter:
 
     def build_command(self, source: HarnessSource, *, task: str, model: str,
                       config_path: Path, cost_limit: float) -> tuple[str, ...]:
+        bootstrap = (
+            "import runpy, sys; "
+            f"sys.path[:0] = {json.dumps([str(source.path / 'src'), str(Path(__file__).resolve().parents[2])])}; "
+            "sys.argv[0] = 'mini'; "
+            "runpy.run_module('minisweagent.run.mini', run_name='__main__')"
+        )
         return (
-            "uv", "run", "--project", str(source.path), "--locked", "--no-sync", "mini",
+            "uv", "run", "--project", str(source.path), "--locked", "--no-sync",
+            "python", "-c", bootstrap,
             "--task", task, "--model", model, "--yolo", "--exit-immediately",
             "--cost-limit", str(cost_limit), "--output", str(config_path.parent / "trajectory.json"),
             "--config", str(source.default_config), "--config", str(config_path),
+            "--environment-class", "agent_runtime_toolkits.harnesses.mini_swe_environment.ObservedDockerEnvironment",
+            "--config", f"environment.collection_ready_file={json.dumps(str(config_path.parent / COLLECTION_READY_FILE))}",
         )
 
     def build_environment(self, *, base_env: dict[str, str], runtime_dir: Path,
-                          config_path: Path, model_name: str, profile: ModelProfile,
+                          config_path: Path, model_name: str, api_key_env: str,
                           api_key: str) -> dict[str, str]:
         return {
             **base_env,
@@ -105,7 +99,7 @@ class MiniSweAgentAdapter:
             "MSWEA_GLOBAL_CONFIG_DIR": str(runtime_dir / "global"),
             "MSWEA_MODEL_NAME": model_name,
             "MSWEA_MINI_CONFIG_PATH": str(config_path),
-            profile.litellm_api_key_env: api_key,
+            api_key_env: api_key,
         }
 
     def native_artifacts(self, workspace: Path, runtime_dir: Path) -> dict[str, Path]:

@@ -2,7 +2,6 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,7 +39,7 @@ def _recording_model(name: str = MODEL) -> dict[str, Any]:
         model = next(row for row in _get_json(f"{OLLAMA}/api/tags")["models"] if row["name"] == name)
     except (URLError, TimeoutError, KeyError, StopIteration) as exc:
         raise ConfigError(f"Ollama and {name} must be available on the WSL loopback") from exc
-    return {"name": name, "ollama_version": version, "digest": model["digest"]}
+    return {"name": name, "ollama_version": version}
 
 
 def _offline_evidence() -> dict[str, Any]:
@@ -114,10 +113,9 @@ def _proxy(
                     process.kill()
 
 
-def _task_snapshot(task: Path) -> tuple[dict[str, bytes], dict[str, str]]:
+def _task_snapshot(task: Path) -> dict[str, bytes]:
     validate_id(task.name, "task folder")
-    files = {name: (task / name).read_bytes() for name in TASK_FILES}
-    return files, {name: hashlib.sha256(payload).hexdigest() for name, payload in files.items()}
+    return {name: (task / name).read_bytes() for name in TASK_FILES}
 
 
 def _fixture_rows(raw: bytes) -> list[dict[str, Any]]:
@@ -175,7 +173,7 @@ def run_ollama_trial(
         model = _recording_model()
     if task_dir is None:
         raise ConfigError("A task directory is required for recording")
-    task_files, task_hashes = _task_snapshot(task_dir)
+    task_files = _task_snapshot(task_dir)
     job = f"terminus-2-ollama-{mode}-{uuid4().hex[:12]}"
     output = data_root / "harbor-recordings" / job
     output.mkdir(parents=True, exist_ok=False)
@@ -210,8 +208,7 @@ def run_ollama_trial(
     evidence = HarborReplayEvidence(
         config={"mode": "ollama_" + mode, "model": MODEL, "harbor_version": "0.28.0", "max_turns": 2,
                 "model_options": {"seed": 0, "temperature": 0, "reasoning_effort": "none", "output_limit": OUTPUT_LIMIT}},
-        inputs={"recorded_model": model, "task_folder": task_dir.name, "task_files_sha256": task_hashes,
-                "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(), "recording_reference": record},
+        inputs={"recorded_model": model, "task_folder": task_dir.name, "recording_reference": record},
         receipt=receipt,
         files={
             FIXTURE: fixture_bytes, "replay/proxy.log": proxy_log,

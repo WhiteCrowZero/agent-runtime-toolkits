@@ -3,7 +3,6 @@
 import base64
 from collections import Counter
 from contextlib import contextmanager
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -226,11 +225,11 @@ def _requests(journal: dict, *, recording: bool) -> list[dict]:
         response = event.get("response") or {}
         body = request.get("body", "")
         matched = event.get("wasMatched", False)
+        response_body = base64.b64decode(response.get("bodyAsBase64", "")).decode("utf-8", "replace")
         rows.append({
             "method": request["method"], "url": request["url"], "matched": matched,
             "status": response.get("status"), "stub_id": (event.get("stubMapping") or {}).get("id"),
-            "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-            "response_body_sha256": hashlib.sha256(base64.b64decode(response.get("bodyAsBase64", ""))).hexdigest(),
+            "_response_body": response_body,
             "received_unix_ms": request.get("loggedDate"),
             "timing": event.get("timing"),
             **({"request_body": body} if not recording and not matched else {}),
@@ -239,14 +238,10 @@ def _requests(journal: dict, *, recording: bool) -> list[dict]:
 
 
 def _model_service_evidence(mappings: list[dict], requests: list[dict], route: str, mode: str) -> dict:
-    responses = {
-        hashlib.sha256(mapping["response"]["body"].encode("utf-8")).hexdigest():
-            _response_frames(mapping["response"]["body"], route)
-        for mapping in mappings
-    }
+    responses = {mapping["id"]: _response_frames(mapping["response"]["body"], route) for mapping in mappings}
     attempts, intervals = [], []
     for number, row in enumerate(requests, start=1):
-        raw = responses.get(row["response_body_sha256"], {}).get("usage") or {}
+        raw = responses.get(row["stub_id"], {}).get("usage") or {}
         usage = {
             "prompt_tokens": raw.get("input_tokens", raw.get("prompt_tokens")),
             "completion_tokens": raw.get("output_tokens", raw.get("completion_tokens")),
@@ -294,7 +289,11 @@ def run_wiremock_trial(
             raise ConfigError("The selected archive does not contain a complete WireMock recording")
         agent = inputs["agent"]
         image_name = inputs["resolved_image"]["id"]
-        task_paths = inputs.get("task_files_sha256", dict.fromkeys(TASK_FILES))
+        task_paths = [
+            artifact.removeprefix("task/")
+            for artifact in previous._manifest().get("artifacts", [])
+            if artifact.startswith("task/")
+        ] or list(TASK_FILES)
         files = {name: previous._file(f"task/{name}").read_bytes() for name in task_paths}
         model = inputs["recorded_model"]
     else:
@@ -372,9 +371,9 @@ def run_wiremock_trial(
     expected_ids = Counter(mapping["id"] for mapping in mappings)
     served_ids = Counter(row["stub_id"] for row in requests if row["matched"] and row["status"] == 200)
     misses = len(requests) - served
-    expected_bodies = Counter(hashlib.sha256(mapping["response"]["body"].encode("utf-8")).hexdigest()
-                              for mapping in mappings)
-    sent_bodies = Counter(row["response_body_sha256"] for row in requests if row["matched"] and row["status"] == 200)
+    expected_bodies = Counter((mapping["id"], mapping["response"]["body"]) for mapping in mappings)
+    sent_bodies = Counter((row["stub_id"], row["_response_body"]) for row in requests
+                          if row["matched"] and row["status"] == 200)
     bodies_identical = bool(mappings) and sent_bodies == expected_bodies
     complete = bodies_identical and not misses and served == len(mappings)
     if recording:
@@ -399,10 +398,11 @@ def run_wiremock_trial(
         inputs={"agent": agent, "agent_version": VERSIONS[agent], "model": model["name"], "recorded_model": model,
                 "resolved_image": {"id": image.id}, "recording_reference": recording,
                 **({"public_runtime": json.loads(files["runtime.json"])} if public else {}),
-                "fixture_sha256": hashlib.sha256(fixture).hexdigest(),
-                "task_files_sha256": {name: hashlib.sha256(body).hexdigest() for name, body in files.items()}},
+                "task_files": list(files)},
         receipt=receipt, files={
-            **retained, FIXTURE: fixture, "replay/requests.json": _json(requests),
+            **retained, FIXTURE: fixture,
+            "replay/requests.json": _json([{key: value for key, value in row.items() if key != "_response_body"}
+                                             for row in requests]),
             "provider-usage.json": _json(_model_service_evidence(mappings, requests, route, mode)),
         },
     )

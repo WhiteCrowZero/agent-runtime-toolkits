@@ -19,9 +19,9 @@ The last command runs the configured bounded smoke task. Override it with --task
 
 ~~~bash
 uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-agent.toml \
-  --task "Create RESULT.txt containing exactly MINI_SWE_OK" \
+  --task "Create RESULT.txt containing exactly OK" \
   --workspace workspaces/my-task \
-  --expect-file RESULT.txt --expect-content MINI_SWE_OK
+  --expect-file RESULT.txt --expect-content OK
 ~~~
 
 The default external source path is ../harnesses/mini-swe-agent relative to the project root. Override it when needed:
@@ -31,7 +31,7 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-ag
   --harness-path /path/to/mini-swe-agent
 ~~~
 
-Create the ignored project-root .env from .env.example, then add credentials only there. MODEL_API_KEY_ENV chooses the variable supplying the key. For example, GLM_API_KEY selects the GLM profile; the adapter maps its value to LiteLLM's BIGMODEL_API_KEY and chooses bigmodel/glm-5.3-flash. Switching providers only requires changing the selector and setting that provider's project-local key. The secret is not written to archives. Only the selected provider key reaches the Harness process. Mini-SWE's Docker task container has forward_env empty, no network, a project workspace mount and configured cgroup limits.
+Create the ignored project-root .env from .env.example, then add credentials only there. MODEL_API_KEY_ENV chooses the variable supplying the key. For example, BIGMODEL_API_KEY selects the GLM profile with bigmodel/glm-5.3-flash. Only the selected provider key reaches the Harness process. Mini-SWE's Docker task container has forward_env empty, no network, a project workspace mount and configured cgroup limits.
 
 Each default run gets a unique workspace. The archive is under runs/<experiment_id>/<run_id>. Inspect and verify it with:
 
@@ -41,6 +41,8 @@ uv run --locked agent-runtime-toolkits verify mini-swe-smoke/<run_id>
 ~~~
 
 The smoke task checks connectivity and lifecycle, so measurement_eligible is false. Use a fixed benchmark set and repeated runs before interpreting resource measurements.
+
+The toolkit starts the sampler and checks the initial cgroup limits before releasing Mini-SWE to execute tools. The sampler writes as the owner of the run's control directory and runs outside the measured cgroup. The toolkit takes the terminal snapshot after the Harness exits, then stops the sampler and removes the labeled task container. Mini-SWE archives retain the sampler's raw `control/samples.raw.jsonl`; they do not create `resource-samples.raw.jsonl` copies or normalized `resource-samples.jsonl` streams. Sample coverage and collector overhead remain in `result.json`. If the container disappears early, the archive marks collection as partial and labels any retained last periodic sample with `cgroup_end_source = "last_periodic_sample"`. Check `result.json` for collection status, sample coverage, and sampler errors. The CLI exit code continues to reflect Harness execution and independent task validation.
 
 ## Adding another Harness
 

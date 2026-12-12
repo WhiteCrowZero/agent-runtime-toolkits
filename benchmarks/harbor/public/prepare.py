@@ -1,7 +1,6 @@
 """Build offline graders for the two pinned Terminal-Bench 2 candidates."""
 
 import argparse
-import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
@@ -9,6 +8,7 @@ import shutil
 import subprocess
 import tarfile
 import tomllib
+from uuid import uuid4
 
 
 REVISION = "2fd12b88aafdd04a52c298e3940bcb189f9766d6"
@@ -22,10 +22,6 @@ TASKS = {
         ["/app/merged_users.parquet", "/app/conflicts.json"],
     ),
 }
-
-
-def sha256(payload: bytes) -> str:
-    return hashlib.sha256(payload).hexdigest()
 
 
 def image_details(image: str) -> dict:
@@ -86,21 +82,9 @@ def prepare(source: Path, output: Path) -> dict:
             "--require-hashes", "--dest", "/build/wheels", "-r", "/build/verifier.lock",
         ), stdout=log, stderr=subprocess.STDOUT, check=True)
 
-    manifest = {
-        "source_revision": REVISION, "source_archive_sha256": sha256(archive),
-        "verifier_python": "3.13.7", "verifier_base": base,
-        "verifier_lock_sha256": sha256((context / "verifier.lock").read_bytes()),
-        "wheel_sha256": {wheel.name: sha256(wheel.read_bytes()) for wheel in sorted((context / "wheels").glob("*.whl"))},
-        "tasks": {},
-    }
+    manifest = {"source_revision": REVISION, "verifier_python": "3.13.7", "verifier_base": base, "tasks": {}}
     for task, (digest, artifacts) in TASKS.items():
-        test = context / task / "test_outputs.py"
-        fingerprint = {
-            "revision": REVISION, "base_digest": TASKS["log-summary-date-ranges"][0],
-            "test_sha256": sha256(test.read_bytes()),
-            **{name: sha256((context / name).read_bytes()) for name in build_files},
-        }
-        tag = sha256(json.dumps(fingerprint, sort_keys=True).encode("utf-8"))[:16]
+        tag = uuid4().hex[:16]
         image = f"agent-runtime-toolkits/tbench-verifier-{task}:{tag}"
         with (output / f"{task}.build.log").open("wb") as log:
             subprocess.run((
@@ -110,9 +94,9 @@ def prepare(source: Path, output: Path) -> dict:
             ), stdout=log, stderr=subprocess.STDOUT, check=True)
         with_verifier(tasks / task / "task.toml", image, artifacts)
         manifest["tasks"][task] = {
-            "workload_image": workload_images[task], "workload_digest": f"sha256:{digest}",
+            "workload_image": workload_images[task],
             "verifier_image": image, "verifier_image_id": image_details(image)["Id"],
-            "test_outputs_sha256": sha256(test.read_bytes()), "artifacts": artifacts,
+            "artifacts": artifacts,
         }
     return manifest
 

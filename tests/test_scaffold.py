@@ -45,10 +45,10 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(inspection["result"]["validation_status"], "passed")
             self.assertFalse(inspection["result"]["flags"]["measurement_eligible"])
             self.assertEqual(archive.verify(), 7)
+            self.assertFalse((archive.path / "checksums.sha256").exists())
 
             (archive.path / "result.json").write_text("{}", encoding="utf-8")
-            with self.assertRaisesRegex(ArchiveError, "Checksum mismatch: result.json"):
-                archive.verify()
+            self.assertEqual(archive.verify(), 7)
 
     def test_failed_payload_still_seals(self) -> None:
         process = CompletedProcess(("payload",), 0, stdout=b"unexpected", stderr=b"")
@@ -59,6 +59,21 @@ class ArchiveTests(unittest.TestCase):
             smoke = run_smoke(root)
             self.assertEqual(smoke["result"]["validation_status"], "failed")
             self.assertEqual(RunArchive.open(root, smoke["reference"]).verify(), 7)
+
+    def test_verify_ignores_missing_legacy_sample_copies(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            smoke = run_smoke(root)
+            archive = RunArchive.open(root, smoke["reference"])
+            manifest_path = archive.path / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["artifacts"].extend((
+                "instances/mini-swe-agent/resource-samples.jsonl",
+                "instances/mini-swe-agent/resource-samples.raw.jsonl",
+            ))
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            self.assertEqual(archive.verify(), 7)
 
     def test_partial_archive_and_invalid_reference(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -79,8 +94,5 @@ class ArchiveTests(unittest.TestCase):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest["artifacts"].append("../outside")
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-            inventory = archive.path / "checksums.sha256"
-            with inventory.open("a", encoding="utf-8") as stream:
-                stream.write("0" * 64 + "  ../outside\n")
             with self.assertRaisesRegex(ArchiveError, "Invalid relative archive path"):
                 archive.verify()

@@ -1,24 +1,19 @@
 # Agent Runtime Toolkits
 
-Agent Runtime Toolkits 是一套面向边缘设备的 Harness Runtime 实验工具集。模型在云端，Codex CLI、OpenCode、Pi 等 Harness 在本地。项目用同一种方式启动、观测和比较实验，回答单次任务需要多少本地资源、受限时在哪里阻塞，以及多个实例同机运行时何时开始退化。
+Agent Runtime Toolkits 是一套用于运行和观测 AI Harness 实验的工具。它启动隔离任务、记录 Agent 轨迹与资源数据，并将每次运行封存为可检查的归档。研究问题和具体实验范围由当前任务确定。
 
 ## 从这里开始
 
-[学习笔记](docs/learning-notes/README.md)简要记录重要操作与验证方法。
-
-实施 Agent 先读 [AGENTS.md](AGENTS.md) 和 [当前进度](docs/progress.md)，再按任务卡逐项执行。
+先读 [AGENTS.md](AGENTS.md) 与[当前进度和历史记录](docs/progress.md)。项目不再使用旧版任务卡或固定里程碑安排工作。
 
 | 文档 | 内容 |
 | --- | --- |
-| [需求与交付目标](docs/requirements.md) | 研究问题、范围、优先级和验收条件 |
+| [研究问题与范围](docs/requirements.md) | 研究目标和测量边界 |
 | [实验方法](docs/experiment-method.md) | 测量边界、指标口径、工作负载、Replay 和对照实验 |
-| [执行规划](docs/execution-plan.md) | 技术路线、任务链、依赖、里程碑与当前起点 |
-| [产品形态与实现规格](docs/implementation-spec.md) | 最终 CLI、配置、仓库结构、集成方式和运行生命周期 |
-| [逐项实施任务卡](docs/implementation-tasks.md) | T01–T16 的依赖、实施步骤、文件范围、产物和完成条件 |
-| [验收规范](docs/acceptance.md) | A01–A14 的检查场景、通过判据、证据和里程碑 |
-| [实验数据契约](docs/data-contract.md) | 持久化目录、字段、回放样本、完整性和失败恢复 |
+| [实现说明](docs/implementation-spec.md) | 当前 CLI、配置和运行生命周期概览 |
+| [实验数据契约](docs/data-contract.md) | 持久化目录、字段、回放样本和失败恢复 |
 | [参考材料与复用决策](docs/references.md) | 科研项目、系统工具和各来源对设计的影响 |
-| [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent 首个适配及后续 Harness 接入契约 |
+| [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent 适配和 Harness 接入契约 |
 
 ## 骨架快速开始
 
@@ -34,7 +29,7 @@ uv run --locked agent-runtime-toolkits verify $run.reference
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-`smoke` 执行固定的本地子进程并归档，验证执行、独立验收、归档和读取链路。生成的记录标为 `measurement_eligible = false`。`doctor` 默认不启动工作负载。可在 T01 的 Linux 环境显式运行 `uv run --locked agent-runtime-toolkits doctor --probe --format json`，使用本地镜像验证已生效的 cgroup 限额并封存原始快照。
+`smoke` 执行固定的本地子进程并归档，验证执行、独立验收、归档和读取链路。生成的记录标为 `measurement_eligible = false`。`doctor` 默认不启动工作负载；在 Linux 环境可显式运行 `uv run --locked agent-runtime-toolkits doctor --probe --format json`，使用本地镜像验证已生效的 cgroup 限额并封存原始快照。
 
 ## 外部 Harness 首个实验对象：Mini-SWE-agent
 
@@ -45,7 +40,7 @@ uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/mi
 uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-agent.toml
 ~~~
 
-项目根目录 .env 中由 MODEL_API_KEY_ENV 选择 GLM_API_KEY、DEEPSEEK_API_KEY 或 OPENAI_API_KEY。选择 GLM_API_KEY 时，适配器把它映射为 LiteLLM 所需的 BIGMODEL_API_KEY。密钥不进入运行归档。完整步骤、任务覆盖和后续适配接口见 [外部 Harness 接入指南](docs/harness-integration.md)。
+项目根目录的 .env 由 MODEL_API_KEY_ENV 选择 BIGMODEL_API_KEY、DEEPSEEK_API_KEY 或 OPENAI_API_KEY。密钥只传给 Mini-SWE 进程。完整步骤、任务覆盖和后续适配接口见 [外部 Harness 接入指南](docs/harness-integration.md)。
 
 ## 科研 Harness 小任务
 
@@ -53,7 +48,6 @@ Ubuntu / WSL2 中已准备 Harbor 0.28.0 后，可以用本地固定响应验证
 
 ```bash
 uv run --locked agent-runtime-toolkits harbor-fixture benchmarks/harbor/write-ok
-uv run --locked agent-runtime-toolkits compare harbor-fixture --out runs/reports/harbor-fixture
 ```
 
 固定响应的结果标为合成模型，仅用于验证链路。真实 GLM 执行与合成夹具各自在自己的实验目录归档。
@@ -154,15 +148,15 @@ uv run --project "$project" --offline --locked agent-runtime-toolkits --data-roo
   --dockerfile "$project/benchmarks/harbor/public/Dockerfile.runtime"
 ```
 
-输出目录有两项任务的快照和镜像锁。`harbor-stream-record` 可接收其中任一任务目录，并把 `qwen3:0.6b-ctx8192` 用于本地资格试验。正式横向比较要先分别取得通过独立评分的公开任务录制。
+输出目录有两项任务的快照和镜像锁。`harbor-stream-record` 可接收其中任一任务目录，并把 `qwen3:0.6b-ctx8192` 用于本地资格试验。
 
 矩阵也可用 `recordings` 代替 `configs`，并提供 `experiment_id`。`recordings` 中按顺序写封存录制的 `reference`。`batch --plan` 校验录制并输出固定顺序，执行批次时记录每次使用的录制摘要、预热标记和归档引用。
 
-## 当前状态
+## 当前能力边界
 
-已完成 T01–T05 的 WSL2 基础校准，Docker 固定使用 cgroup v2。Terminus-2 的 GLM 小任务有云端工具动作和独立验证证据。Ollama 对照已完成真实录制、离线复跑和输入失配验收。完整云端性能基线、公开任务跨 Harness 对比与 Linux 真机测量列在实施进度。
+当前 CLI 能执行校准、Harness 任务、批量矩阵、录制/回放和指定的并发实验，并把每次运行的数据写入归档。可用 `inspect` 查看单次归档、用 `verify` 检查封存记录。CLI 不提供通用的离线 `compare` 或 `export` 命令；需要分析时直接读取归档中的原始记录或使用外部分析工具。当前不生成归一化的 `resource-samples.jsonl`。
 
-正式对比默认采用非交互的、任务级批量运行。长期驻留和交互会话作为待验证的运行形态，在主线基线完成后按实测价值决定是否纳入正式实验。默认用 WSL2 开发和做功能验收，边缘性能结论以 Linux 真机实验为依据。
+WSL2 结果用于功能和采集链路验证。涉及边缘设备性能的结论应单独标注并基于对应 Linux 真机证据。历史实验记录见[进度文档](docs/progress.md)，其中曾使用但现已移除的命令不属于当前 CLI。
 
 ## 异步同机监测
 
@@ -173,7 +167,7 @@ uv run --offline --locked agent-runtime-toolkits harbor-async \
   "$opencode_recording" "$pi_recording" --repetitions 2
 ```
 
-每轮先在独立工作区分别单跑，再让两个实例异步启动。各实例的离线服务先就绪，之后一起放行。根据 Harbor 原生时间戳验证 Agent 执行窗口重叠。受测容器的 CPU、内存、线程、进程、网络和轨迹各自封存，批次结果保存在 `runs/harbor-concurrency/batches/<batch_id>/`。这个小任务实验以现有 WSL2 和 cgroup v2 验证监测链路，使用容器自己的资源限制，未设置测试组的共享父 cgroup 预算。
+每轮先在独立工作区分别单跑，再让两个实例异步启动。各实例的离线服务先就绪，之后一起放行。根据 Harbor 原生时间戳记录 Agent 执行窗口是否重叠，并保留每次尝试的执行、验证和 Replay 状态。批次结果保存在 `runs/harbor-concurrency/batches/<batch_id>/`。当前该命令不生成资源汇总报告；原始采样文件仍留在各次运行归档中。
 
 ## CPU 配额与采集档对照
 
@@ -193,4 +187,4 @@ recordings = [
 ]
 ```
 
-采集档 `minimal` 只读一次资源限额并记录轨迹，`basic` 以 200 ms 周期采样，`diagnostic` 以 50 ms 周期采样。归档将容器采集器的 CPU 时间、峰值 RSS 和原始周期样本字节数分别记录。通过 `compare --vary cpu_millis` 可生成 CPU 对照报告。
+采集档 `minimal` 只读一次资源限额并记录轨迹，`basic` 以 200 ms 周期采样，`diagnostic` 以 50 ms 周期采样。归档将容器采集器的 CPU 时间、峰值 RSS 和原始周期样本分别记录。可直接依据封存的运行配置和样本开展后续分析。

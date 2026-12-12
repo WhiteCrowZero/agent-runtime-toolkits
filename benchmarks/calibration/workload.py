@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,11 +25,11 @@ def emit(case: str, phase: str, **fields: int | str) -> None:
 
 def cpu(iterations: int) -> None:
     start = time.process_time_ns()
-    digest = b""
-    for _ in range(iterations):
-        digest = hashlib.sha256(BLOCK).digest()
+    value = 1
+    for _ in range(iterations * 200):
+        value = (value * 1664525 + 1013904223) & 0xFFFFFFFF
     emit("cpu", "finished", iterations=iterations, process_cpu_ns=time.process_time_ns() - start,
-         digest=digest.hex())
+         operations=iterations * 200)
 
 
 def memory(hold_s: float) -> None:
@@ -91,8 +90,8 @@ def io() -> None:
             stream.flush()
             os.fsync(stream.fileno())
         with target.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        emit("io", "finished", written_bytes=FILE_BYTES, read_bytes=FILE_BYTES, digest=digest)
+            read_bytes = sum(len(chunk) for chunk in iter(lambda: stream.read(1024 * 1024), b""))
+        emit("io", "finished", written_bytes=FILE_BYTES, read_bytes=read_bytes)
 
 
 def network_server(host: str, port: int) -> None:
@@ -105,15 +104,13 @@ def network_server(host: str, port: int) -> None:
         with peer:
             peer.settimeout(10)
             received = 0
-            digest = hashlib.sha256()
             while chunk := peer.recv(len(BLOCK)):
                 received += len(chunk)
                 if received > NETWORK_BYTES:
                     raise ValueError("Unexpected calibration payload length")
-                digest.update(chunk)
         if received != NETWORK_BYTES:
             raise ValueError("Unexpected calibration payload length")
-    emit("network-server", "finished", bytes=received, digest=digest.hexdigest())
+    emit("network-server", "finished", bytes=received)
 
 
 def network_client(host: str, port: int) -> None:

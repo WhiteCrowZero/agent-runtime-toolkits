@@ -1,4 +1,4 @@
-# Project-owned run settings merged over Mini-SWE-agent's upstream mini.yaml.
+# Project-owned run settings merged over Mini-SWE-agent's upstream mini-swe-agent.yaml.
 # API credentials are provided to the Mini-SWE process only; DockerEnvironment.forward_env stays empty.
 agent:
   step_limit: __MODEL_STEP_LIMIT__
@@ -9,7 +9,7 @@ environment:
   image: __ENVIRONMENT_IMAGE__
   cwd: /workspace
   timeout: __TASK_TIMEOUT__
-  container_timeout: "2h"
+  container_timeout: "1h"
   forward_env: []
   env:
     PAGER: cat

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -13,7 +12,6 @@ from typing import Any
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.collectors.environment import discover
 from agent_runtime_toolkits.collectors.harbor_runtime import HarborObservation
-from agent_runtime_toolkits.collectors.normalize import normalize_samples
 from agent_runtime_toolkits.config import ConfigError
 
 
@@ -39,7 +37,7 @@ def _identifier(value: Any) -> str | None:
     return value if isinstance(value, str) and 0 < len(value) <= 240 and value.isprintable() else None
 
 
-def _load(path: Path) -> tuple[dict[str, Any], str]:
+def _load(path: Path) -> dict[str, Any]:
     try:
         data = path.read_bytes()
         document = json.loads(data)
@@ -47,7 +45,7 @@ def _load(path: Path) -> tuple[dict[str, Any], str]:
         raise ConfigError(f"Cannot read Harbor JSON: {path.name}") from exc
     if not isinstance(document, dict):
         raise ConfigError(f"Expected a JSON object in {path.name}")
-    return document, hashlib.sha256(data).hexdigest()
+    return document
 
 
 def _utc_timestamp(value: Any) -> str | None:
@@ -80,12 +78,11 @@ def _tokens(fields: dict[str, Any], prefix: str = "") -> dict[str, int]:
 
 
 def _provider_usage(path: Path) -> dict[str, Any]:
-    raw, digest = _load(path)
+    raw = _load(path)
     records = raw.get("attempts")
     if not isinstance(records, list) or not all(isinstance(entry, dict) for entry in records):
         raise ConfigError("Provider usage file must contain an attempts array")
     return {
-        "source_sha256": digest,
         "attempts": [{
             "request": row.get("request") if type(row.get("request")) is int else None,
             "started_utc": _utc_timestamp(row.get("started_utc")),
@@ -99,13 +96,6 @@ def _provider_usage(path: Path) -> dict[str, Any]:
     }
 
 
-def _cpu_quota_millis(quota: str | None) -> float | None:
-    fields = quota.split() if quota else []
-    if len(fields) == 2 and all(field.isdigit() for field in fields) and int(fields[1]) > 0:
-        return int(fields[0]) * 1000 / int(fields[1])
-    return None
-
-
 def _archive_runtime(
     archive: RunArchive, runtime: HarborObservation, instance_id: str,
 ) -> tuple[list[str], dict[str, Any], dict[str, Any]]:
@@ -114,43 +104,24 @@ def _archive_runtime(
         limits = runtime.path / "limits.json"
         if not limits.is_file():
             return [], {"runtime_warnings": runtime.warnings}, {}
-        snapshot, _ = _load(limits)
+        snapshot = _load(limits)
         name = f"instances/{instance_id}/limits.json"
         archive.write_bytes(name, limits.read_bytes())
         identity = runtime.path / "identity.json"
         metadata_path = f"instances/{instance_id}/runtime-observation.json"
         archive.write_json(metadata_path, {
             "job_id": runtime.job_id, "window": "limits_only", "warnings": runtime.warnings,
-            **({"identity.json": _load(identity)[0]} if identity.is_file() else {}),
+            **({"identity.json": _load(identity)} if identity.is_file() else {}),
         })
-        quota = _object(_object(snapshot.get("files")).get("cpu.max")).get("text")
         return [name, metadata_path], {
             "runtime_samples": "limits_only", "runtime_warnings": runtime.warnings,
-        }, {"observed_cpu_millis": _cpu_quota_millis(quota), "sample_data_bytes": 0,
+        }, {"sample_data_bytes": 0,
             "collector_cpu_ns": snapshot.get("collector_cpu_ns"),
             "collector_peak_rss_bytes": snapshot.get("collector_peak_rss_bytes")}
     name = f"instances/{instance_id}/samples.raw.jsonl"
     content = raw_path.read_bytes()
     archive.write_bytes(name, content)
-    stamps = []
-    quotas = set()
-    for line in content.splitlines():
-        try:
-            snapshot = _object(json.loads(line))
-        except (ValueError, UnicodeError):
-            continue
-        when = snapshot.get("t_mono_ns")
-        if type(when) is int:
-            stamps.append(when)
-            quotas.add(_object(_object(snapshot.get("files")).get("cpu.max")).get("text"))
     extra = [name]
-    if not stamps:
-        return extra, {"runtime_warnings": runtime.warnings}, {}
-    coverage, summary = normalize_samples(
-        archive, name, instance_id, min(stamps), max(stamps), runtime.sample_interval_ms,
-        clock_origin="first_container_sample", root_role="container_main",
-    )
-    extra.append(f"instances/{instance_id}/resource-samples.jsonl")
     metadata = {
         "job_id": runtime.job_id, "window": "observed_container_window",
         "warnings": runtime.warnings,
@@ -158,13 +129,15 @@ def _archive_runtime(
     for name in ("identity.json", "sampler-receipt.json"):
         record = runtime.path / name
         if record.is_file():
-            metadata[name] = _load(record)[0]
+            metadata[name] = _load(record)
     metadata_path = f"instances/{instance_id}/runtime-observation.json"
     archive.write_json(metadata_path, metadata)
     extra.append(metadata_path)
-    coverage.update(runtime_samples="sampled_container_window", runtime_warnings=runtime.warnings)
-    if len(quotas) == 1:
-        summary["observed_cpu_millis"] = _cpu_quota_millis(next(iter(quotas)))
+    coverage = {
+        "runtime_samples": "raw_container_samples",
+        "sample_interval_ms": runtime.sample_interval_ms, "runtime_warnings": runtime.warnings,
+    }
+    summary: dict[str, Any] = {}
     receipt = metadata.get("sampler-receipt.json", {})
     for key in ("collector_cpu_ns", "collector_peak_rss_bytes"):
         if type(receipt.get(key)) is int:
@@ -214,13 +187,13 @@ def import_harbor(
     runtime: HarborObservation | None = None,
     replay_evidence: HarborTrialEvidence | None = None,
 ) -> dict[str, Any]:
-    trial, trial_hash = _load(trial_dir / "result.json")
+    trial = _load(trial_dir / "result.json")
     trial_name = _identifier(trial.get("trial_name"))
     if trial_name is None:
         raise ConfigError("Expected a Harbor trial directory with a trial_name in result.json")
     path = trial_dir / "agent" / "trajectory.json"
-    trace, trace_hash = _load(path) if path.is_file() else ({}, None)
-    if trace_hash is not None and (
+    trace = _load(path) if path.is_file() else {}
+    if path.is_file() and (
         not isinstance(trace.get("steps"), list)
         or not all(isinstance(step, dict) for step in trace["steps"])
     ):
@@ -239,7 +212,6 @@ def import_harbor(
     archive.write_json("environment.json", {"source": "harbor_trial", **(discover() if runtime else {})})
     archive.write_json("inputs.json", {
         "trial_name": trial_name, "task_id": _identifier(trial.get("task_name")),
-        "trial_result_sha256": trial_hash, "atif_sha256": trace_hash,
         "atif_schema": _identifier(trace.get("schema_version")),
         "agent": _identifier(agent.get("name")), "agent_version": _identifier(agent.get("version")),
         "model": _identifier(agent.get("model_name")), "session_id": _identifier(trace.get("session_id")),
@@ -303,7 +275,7 @@ def import_harbor(
         execution = "exited_error" if exception else ("completed" if finish else "interrupted")
     validation = "not_run" if reward is None else ("passed" if reward == 1 else "failed")
     coverage = {
-        "trace": "metadata" if trace_hash else "unavailable", "runtime_samples": "unavailable",
+        "trace": "metadata" if path.is_file() else "unavailable", "runtime_samples": "unavailable",
         "token_usage": bool(usage_steps or totals),
     }
     runtime_files, runtime_coverage, runtime_summary = (
@@ -327,12 +299,12 @@ def import_harbor(
             replay_status = evidence.receipt["status"]
             if replay_status == "mismatch" and execution != "timeout":
                 execution = "replay_failed"
-        if trace_hash is not None:
+        if path.is_file():
             coverage["trace"] = "native"
     result = {
         "execution_status": execution, "validation_status": validation,
         "collection_status": "partial" if (
-            runtime_coverage.get("runtime_samples") == "limits_only"
+            runtime_coverage.get("runtime_samples") in ("limits_only", "raw_container_samples")
             or runtime_coverage.get("periodic_sampling") or runtime_coverage.get("host_sample_count")
         ) else "not_started",
         "replay_status": replay_status,
@@ -377,7 +349,7 @@ def import_harbor(
         for name, content in evidence.files.items():
             archive.write_bytes(name, content)
             artifacts.append(name)
-        if trace_hash is not None:
+        if path.is_file():
             name = f"instances/{instance_id}/native-atif.json"
             archive.write_bytes(name, path.read_bytes())
             artifacts.append(name)

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -60,9 +59,7 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
             if len(groups) != 1:
                 raise ConfigError("A matrix with multiple experiment IDs needs its own experiment_id")
             experiment = next(iter(groups))
-        cells = [{
-            "cell": cell, "config": item, "config_sha256": hashlib.sha256(_encode(config.to_dict())).hexdigest(),
-        } for cell, (item, config) in enumerate(zip(items, configs), start=1)]
+        cells = [{"cell": cell, "config": item} for cell, item in enumerate(items, start=1)]
     else:
         if experiment is None:
             raise ConfigError("A replay matrix needs an experiment_id")
@@ -97,7 +94,6 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
             inputs = archive._read_json("inputs.json")
             cells.append({
                 "cell": cell, "recording": ref, "harness": inputs["agent"], "task_id": inputs["task_id"],
-                "recording_manifest_sha256": hashlib.sha256(archive._file("manifest.json").read_bytes()).hexdigest(),
                 **override,
             })
     validate_id(experiment, "experiment_id")
@@ -117,7 +113,7 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
             **cell, "seq": index, "round": round_no, "warmup": round_no <= warmups,
         } for index, (cell, round_no) in enumerate(pairs, start=1)],
     }
-    return Batch({**plan, "plan_sha256": hashlib.sha256(_encode(plan)).hexdigest()}, configs)
+    return Batch(plan, configs)
 
 
 def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -> tuple[dict[str, Any], int]:
@@ -136,7 +132,7 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
     statuses = {"attempted": 0, "passed": 0, "failed": 0, "not_launched": 0}
     with (directory / "attempts.jsonl").open("x", encoding="utf-8") as journal:
         for planned in plan["attempts"]:
-            row = {**planned, "plan_sha256": plan["plan_sha256"]}
+            row = dict(planned)
             if stopped:
                 row.update(status="not_launched", reason=stopped)
                 statuses["not_launched"] += 1
@@ -150,9 +146,6 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                         )
                     else:
                         archive = RunArchive.open(root, planned["recording"])
-                        digest = hashlib.sha256(archive._file("manifest.json").read_bytes()).hexdigest()
-                        if digest != planned["recording_manifest_sha256"]:
-                            raise ConfigError(f"The recording changed since matrix planning: {archive.reference}")
                         outcome = run_wiremock_trial(
                             root, recording=archive.reference, batch_context=context, cpu_millis=planned.get("cpu_millis"),
                             collection_profile=planned.get("collection_profile", "basic"),
@@ -185,7 +178,7 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
             journal.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
             journal.flush()
     result = {
-        "batch_id": batch_id, "path": str(directory), "plan_sha256": plan["plan_sha256"],
+        "batch_id": batch_id, "path": str(directory),
         "exit_code": exit_code, **statuses,
     }
     _replace_bytes(directory / "result.json", _encode(result))

@@ -1,7 +1,6 @@
 """Execute a configured calibration workload in its own Docker cgroup."""
 
 from dataclasses import asdict
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -11,7 +10,6 @@ from typing import Any
 
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.collectors.environment import discover
-from agent_runtime_toolkits.collectors.normalize import normalize_samples
 from agent_runtime_toolkits.config import ConfigError, ExperimentConfig
 from agent_runtime_toolkits.runtimes.docker import (
     DockerError, container_id, container_state, docker, docker_info, local_image, read_namespace, start_sampler,
@@ -201,26 +199,15 @@ def run_calibration(
     archive.write_json("environment.json", {**environment, "docker": engine})
     archive.write_json("inputs.json", {
         "task_id": config.task_id, "case": case, "resolved_image": resolved_image,
-        "sources": {name: hashlib.sha256(contents).hexdigest() for name, contents in scripts.items()},
+        "sources": sorted(scripts),
     })
     archive.write_json(f"instances/{instance_id}/cgroup-start.json", before)
     archive.write_json(f"instances/{instance_id}/cgroup-end.json", after)
-    start_cpu = _stat_value(before, "cpu.stat", "usage_usec")
-    end_cpu = _stat_value(after, "cpu.stat", "usage_usec")
     coverage: dict[str, Any] = {
-        "cgroup_start": bool(before), "cgroup_end": bool(after), "periodic_sampling": False,
+        "cgroup_start": bool(before), "cgroup_end": bool(after),
         "cgroup_sources": {name: row["availability"] for name, row in before.get("files", {}).items()},
     }
     summary = {}
-    if start_cpu is not None and end_cpu is not None and end_cpu >= start_cpu:
-        summary["instance_cpu_usage_usec"] = end_cpu - start_cpu
-    if receipt:
-        sample_coverage, sample_summary = normalize_samples(
-            archive, f"{folder}/samples.raw.jsonl", instance_id,
-            receipt["started_ns"], receipt["finished_ns"], config.collection.interval_ms,
-        )
-        coverage.update(sample_coverage)
-        summary.update(sample_summary)
     if sampler_receipt:
         summary["collector_cpu_ns"] = sampler_receipt["collector_cpu_ns"]
         summary["collector_peak_rss_bytes"] = sampler_receipt["collector_peak_rss_bytes"]

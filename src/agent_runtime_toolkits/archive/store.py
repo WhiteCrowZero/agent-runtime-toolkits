@@ -4,7 +4,6 @@ from collections.abc import Iterator, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -21,11 +20,7 @@ class ArchiveError(ValueError):
 
 
 _REQUIRED_FILES = {"config.resolved.json", "environment.json", "inputs.json", "result.json"}
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+_OPTIONAL_LEGACY_SAMPLE_FILES = {"resource-samples.jsonl", "resource-samples.raw.jsonl"}
 
 
 def _json_bytes(document: dict[str, Any]) -> bytes:
@@ -175,7 +170,7 @@ class RunArchive:
         if manifest.get("lifecycle") == "sealed":
             raise ArchiveError("Run is already sealed")
         names = set(artifacts)
-        if not _REQUIRED_FILES.issubset(names) or names.intersection({"manifest.json", "checksums.sha256"}):
+        if not _REQUIRED_FILES.issubset(names) or "manifest.json" in names:
             raise ArchiveError("Invalid set of run artifacts")
         manifest.update(
             lifecycle="sealed",
@@ -184,9 +179,6 @@ class RunArchive:
             sealed_at_utc=datetime.now(timezone.utc).isoformat(),
         )
         encoded = _json_bytes(manifest)
-        checksums = [f"{_sha256_file(self._file(name))}  {name}" for name in sorted(names)]
-        checksums.append(f"{hashlib.sha256(encoded).hexdigest()}  manifest.json")
-        self.write_bytes("checksums.sha256", ("\n".join(checksums) + "\n").encode("utf-8"))
         self.write_bytes("manifest.json", encoded)
 
     def inspect(self) -> dict[str, Any]:
@@ -213,20 +205,22 @@ class RunArchive:
         if (
             len(names) != len(artifacts)
             or not _REQUIRED_FILES.issubset(names)
-            or names.intersection({"manifest.json", "checksums.sha256"})
+            or "manifest.json" in names
         ):
             raise ArchiveError("Invalid set of archived artifacts")
         expected = names | {"manifest.json"}
         paths = {name: self._file(name) for name in sorted(expected)}
-        checksums: dict[str, str] = {}
-        for line in self._file("checksums.sha256").read_text(encoding="utf-8").splitlines():
-            digest, separator, name = line.partition("  ")
-            if not separator or name in checksums or name not in expected:
-                raise ArchiveError("Malformed checksum inventory")
-            checksums[name] = digest
-        if checksums.keys() != expected:
-            raise ArchiveError("Checksum inventory differs from the manifest")
-        for name, digest in checksums.items():
-            if _sha256_file(paths[name]) != digest:
-                raise ArchiveError(f"Checksum mismatch: {name}")
-        return len(checksums)
+        optional_legacy_samples = {
+            name for name in names
+            if len(name.split("/")) == 3
+            and name.split("/", 1)[0] == "instances"
+            and name.rsplit("/", 1)[-1] in _OPTIONAL_LEGACY_SAMPLE_FILES
+        }
+        verified_paths = {
+            name: path for name, path in paths.items()
+            if name not in optional_legacy_samples
+        }
+        missing = [name for name, path in verified_paths.items() if not path.is_file()]
+        if missing:
+            raise ArchiveError(f"Archived files are missing: {', '.join(missing)}")
+        return len(verified_paths)

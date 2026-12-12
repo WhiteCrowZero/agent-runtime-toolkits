@@ -65,7 +65,7 @@ def _seal_interrupted(archive: RunArchive, manifest: dict[str, Any], reason: str
     artifacts = tuple(
         path.relative_to(archive.path).as_posix()
         for path in archive.path.rglob("*")
-        if path.is_file() and path.relative_to(archive.path).as_posix() not in {"manifest.json", "checksums.sha256"}
+        if path.is_file() and path.relative_to(archive.path).as_posix() != "manifest.json"
     )
     archive.seal(artifacts, {"reason": "interrupted"})
 
