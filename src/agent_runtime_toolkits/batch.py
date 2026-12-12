@@ -1,4 +1,4 @@
-"""Plan and execute reproducible calibration and offline replay matrices."""
+"""Plan and execute reproducible calibration, offline replay and Harness matrices."""
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -14,12 +14,16 @@ from agent_runtime_toolkits.calibration_runner import CASES, run_calibration
 from agent_runtime_toolkits.collectors.harbor_runtime import COLLECTION_INTERVALS
 from agent_runtime_toolkits.config import ConfigError, ExperimentConfig, load_config, validate_id
 from agent_runtime_toolkits.replay.wiremock import run_wiremock_trial
+from agent_runtime_toolkits.harness_runner import run_task
+from agent_runtime_toolkits.harnesses.config import load_harness_config
+from agent_runtime_toolkits.tasks import Task, resolve_task
 
 
 @dataclass(frozen=True, slots=True)
 class Batch:
     plan: dict[str, Any]
     configs: tuple[ExperimentConfig, ...]
+    tasks: tuple[Task, ...] = ()
 
 
 def _encode(value: dict[str, Any]) -> bytes:
@@ -33,9 +37,11 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Cannot read matrix {path}: {exc}") from exc
     fields = {"schema_version", "warmups", "repetitions", "order"}
-    contents = raw.keys() & {"configs", "recordings"}
+    contents = raw.keys() & {"configs", "recordings", "tasks"}
+    if "tasks" in contents:
+        fields.update({"harness_config", "experiment_id"})
     if fields - raw.keys() or raw.keys() - fields - contents - {"experiment_id"} or len(contents) != 1:
-        raise ConfigError("Matrix needs schema_version, warmups, repetitions, order and either configs or recordings")
+        raise ConfigError("Matrix requires schema_version, warmups, repetitions, order and one of configs, recordings or tasks (tasks also require harness_config and experiment_id)")
     if type(raw["schema_version"]) is not int or raw["schema_version"] != 1:
         raise ConfigError("Unsupported matrix schema_version")
     experiment = raw.get("experiment_id")
@@ -44,7 +50,29 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
     if not isinstance(items, list) or not items:
         raise ConfigError(f"Matrix {kind} must be a non-empty list")
     configs = ()
-    if kind == "configs":
+    tasks = []
+    if kind == "tasks":
+        base = path.resolve().parent
+
+        def relative(value: str) -> Path:
+            if not isinstance(value, str) or not value or Path(value).is_absolute():
+                raise ConfigError("Harness and task configs must be relative to the matrix")
+            return base / value
+
+        harness = load_harness_config(relative(raw["harness_config"]))
+        cells = []
+        for cell, item in enumerate(items, 1):
+            if not isinstance(item, dict) or "config" not in item or item.keys() - {"config", "task_id"}:
+                raise ConfigError("Each task requires config and an optional task_id")
+            task = resolve_task(harness, task_config=relative(item["config"]), task_id=item.get("task_id"))
+            tasks.append(task)
+            cells.append({
+                "cell": cell, "harness": harness.harness_id, "harness_config": raw["harness_config"],
+                "task_config": item["config"], "dataset": task.inputs["dataset"], "task_id": task.inputs["task_id"],
+                "model_step_limit": task.config.model_step_limit, "model_cost_limit": task.config.model_cost_limit,
+                "task_timeout_s": task.config.task_timeout_s,
+            })
+    elif kind == "configs":
         if any(not isinstance(item, str) or not item for item in items):
             raise ConfigError("Matrix config entries must be paths")
         base = path.resolve().parent
@@ -113,14 +141,14 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
             **cell, "seq": index, "round": round_no, "warmup": round_no <= warmups,
         } for index, (cell, round_no) in enumerate(pairs, start=1)],
     }
-    return Batch(plan, configs)
+    return Batch(plan, configs, tuple(tasks))
 
 
 def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -> tuple[dict[str, Any], int]:
     root, benchmarks = data_root.resolve(), benchmark_root.resolve()
     plan = batch.plan
     if not batch.configs and sys.platform != "linux":
-        raise ConfigError("Run a Harbor replay matrix in Linux or WSL2")
+        raise ConfigError("Run a Harness or Harbor replay matrix in Linux or WSL2")
     batch_id = f"{datetime.now(timezone.utc):%Y%m%dt%H%M%Sz}-{uuid4().hex}"
     directory = root / plan["experiment_id"] / "batches" / batch_id
     directory.mkdir(parents=True, exist_ok=False)
@@ -140,7 +168,9 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                 statuses["attempted"] += 1
                 try:
                     context = {**row, "batch_id": batch_id, "experiment_id": plan["experiment_id"]}
-                    if batch.configs:
+                    if batch.tasks:
+                        outcome = run_task(batch.tasks[planned["cell"] - 1], root, batch_context=context)
+                    elif batch.configs:
                         outcome = run_calibration(
                             batch.configs[planned["cell"] - 1], root, benchmarks, image, batch_context=context,
                         )
@@ -160,9 +190,14 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                     result = outcome["result"]
                     row.update(reference=outcome["reference"], launched=result["launched"],
                                execution_status=result["execution_status"], validation_status=result["validation_status"])
-                    if not batch.configs:
+                    if batch.tasks:
+                        row.update(reward=result["reward"], collection_status=result["collection_status"],
+                                   measurement_eligible=result["flags"]["measurement_eligible"])
+                    elif not batch.configs:
                         row["replay_status"] = result["replay_status"]
-                    if result["execution_status"] in ("not_started", "launch_error") or not result["flags"].get("cpu_quota_verified", True):
+                    if (result["execution_status"] in ("not_started", "launch_error")
+                            or not result["flags"].get("cpu_quota_verified", True)
+                            or (batch.tasks and result["validation_status"] == "error")):
                         row["status"] = "environment_error"
                         stopped, exit_code = "environment_error", 3
                     elif result["execution_status"] == "completed" and result["validation_status"] == "passed" and not result["errors"]:

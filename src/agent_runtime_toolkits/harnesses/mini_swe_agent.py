@@ -41,16 +41,19 @@ class MiniSweAgentAdapter:
         return HarnessSource(path, version, default_config)
 
     def render_config(self, template: Path, *, workspace: Path, runtime_dir: Path, run_id: str,
-                      config: HarnessConfig) -> str:
+                      config: HarnessConfig, container_cwd: str | None = None) -> str:
         try:
             source = template.read_text(encoding="utf-8")
         except OSError as exc:
             raise ConfigError(f"Cannot read project agent config {template}: {exc}") from exc
+        mount = json.dumps(f"type=bind,source={workspace},target=/workspace")
         values = {
+            "__TASK_CWD__": json.dumps(container_cwd or "/workspace"),
+            "__WORKSPACE_ARGS__": "" if container_cwd else f'- "--mount"\n    - {mount}',
             "__ENVIRONMENT_IMAGE__": json.dumps(config.environment_image),
             "__TRAJECTORY_PATH__": json.dumps(str(runtime_dir / "trajectory.json")),
             "__WORKSPACE_PATH__": json.dumps(str(workspace)),
-            "__DOCKER_MOUNT__": json.dumps(f"type=bind,source={workspace},target=/workspace"),
+            "__DOCKER_MOUNT__": mount,
             "__RUN_ID__": run_id,
             "__CPU_QUOTA__": json.dumps(str(config.resources.cpu_millis * 100)),
             "__MEMORY_BYTES__": json.dumps(str(config.resources.memory_mib * 1024 * 1024)),

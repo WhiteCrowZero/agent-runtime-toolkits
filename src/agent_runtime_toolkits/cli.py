@@ -44,7 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("path", type=Path)
     run.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
     run.add_argument("--image", default="python:3.12-slim", help="Execution image already present locally")
-    batch = commands.add_parser("batch", help="Plan or run a deterministic calibration or offline replay matrix")
+    batch = commands.add_parser("batch", help="Plan or run a calibration, offline replay or Harness task matrix")
     batch.add_argument("path", type=Path)
     batch.add_argument("--plan", action="store_true")
     batch.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
@@ -61,6 +61,9 @@ def _parser() -> argparse.ArgumentParser:
     harness_check.add_argument("path", type=Path)
     harness_run = harness_commands.add_parser("run", help="Run one configured Harness task")
     harness_run.add_argument("path", type=Path)
+    for subcommand in (harness_check, harness_run):
+        subcommand.add_argument("--task-id", help="Select an instance in the configured dataset")
+        subcommand.add_argument("--task-config", type=Path, help="Run a pinned benchmark task instead of smoke")
     harness_run.add_argument("--task", help="Override the configured smoke task")
     harness_run.add_argument("--workspace", type=Path, help="Use this task workspace directory")
     harness_run.add_argument("--harness-path", type=Path, help="Override the external Harness checkout path")
@@ -124,18 +127,21 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "harness" and args.harness_command == "check-config":
             from agent_runtime_toolkits.harnesses.config import load_harness_config
-            config = load_harness_config(args.path)
+            from agent_runtime_toolkits.tasks import resolve_task
+            resolved = resolve_task(load_harness_config(args.path), task_config=args.task_config, task_id=args.task_id)
+            config = resolved.config
             _print_json({"experiment_id": config.experiment_id, "harness_id": config.harness_id,
                          "source_path": str(config.source_path), "agent_config": str(config.agent_config),
                          "workspace_root": str(config.workspace_root), "model_profiles": sorted(config.model_profiles),
-                         "resources": asdict(config.resources)})
+                         "resources": asdict(config.resources), "environment_image": config.environment_image,
+                         **({"task": resolved.inputs, "verifier_image": resolved.verifier_image} if args.task_config else {})})
         elif args.command == "harness":
             if sys.platform != "linux":
                 raise ConfigError("Run external Harnesses in Linux or WSL2")
             from agent_runtime_toolkits.harness_runner import run_harness
             outcome = run_harness(args.path, args.data_root, task=args.task, workspace=args.workspace,
                                   harness_path=args.harness_path, expected_file=args.expect_file,
-                                  expected_content=args.expect_content)
+                                  expected_content=args.expect_content, task_config=args.task_config, task_id=args.task_id)
             _print_json(outcome)
             result = outcome["result"]
             return 0 if result["execution_status"] == "completed" and result["validation_status"] in ("passed", "not_configured") else 1

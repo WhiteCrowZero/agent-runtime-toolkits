@@ -1,0 +1,11 @@
+# Each entry and repetition calls the selected live model.
+schema_version = 1
+experiment_id = "harness-tasks"
+harness_config = "../harnesses/mini-swe-agent.toml"
+order = "round_robin"
+warmups = 0
+repetitions = 1
+tasks = [
+  { config = "../tasks/tb21-log-summary.toml" },
+  { config = "../tasks/swe-lite.toml", task_id = "django__django-11049" },
+]

@@ -44,10 +44,25 @@ runs/<experiment_id>/
 | `manifest.json` | 运行与实例标识、生命周期、时钟锚点、布局版本、文件清单和封存核对用的快照总行数。 |
 | `config.resolved.json` | 解析后的实验参数，含 Harness 路径和版本、模型、工作区、镜像名、采样周期、请求的资源预算及原生配置路径。 |
 | `environment.json` | 实测主机环境、Docker 引擎与本地镜像身份。 |
-| `inputs.json` | 任务文本、独立验收目标文件和期望内容。 |
+| `inputs.json` | 任务文本。文件验收另存目标文件和期望内容，数据集任务另存任务身份与评分方式。 |
 | `result.json` | 执行、验收、采集结论和错误，含运行总耗时、资格标记与唯一的 `coverage`。 |
 
 - 归档引用使用相对于归档根的路径或稳定标识。迁移或外部分析应保留运行 ID 与输入来源，避免把派生数据误认为原始证据。
+
+### Terminal-Bench 2.1 单任务归档
+
+TB2.1 当前只支持 `log-summary-date-ranges`，沿用实例布局 v3。以下是运行根目录中新增的证据。
+
+- `inputs.json` 记录 `dataset`、`task_id`、`task`、`evaluator`、`output` 和 `sha256`。摘要逐项对应 `task/` 下的 `task.toml`、`instruction.md` 和 `tests/test_outputs.py`。
+- `config.resolved.json` 中 `workspace` 为 null，`container_cwd` 为 `/app`，`verifier_image` 为评分镜像名。`environment.json` 的 `local_image`、`reader_image`、`verifier_image` 记录任务、采集、评分镜像的实际身份。
+- `validation/summary.csv` 是从任务容器取出的提交。评分日志为 `validation/pytest.log`，测试明细为 `validation/logs/ctrf.json`。没有有效提交时只记录失败原因。未进入验收或评分器异常时可能缺少部分或全部评分文件。
+- `result.json` 的 `reward` 在 `passed` 时为 1，在 `failed` 时为 0，在 `not_run` 或 `error` 时为 null。评分发生在采样结束后，时间见 `trace/events.jsonl` 的 `validation` 区间，`timing.run_wall_ns` 不包含评分耗时。
+
+### SWE-bench Lite 与混合批次
+
+- Lite 任务沿用实例布局 v3 与上述 `reward` 规则。`inputs.json` 记录题面、实例 ID、仓库、`base_commit`、测试集文件摘要、评分器版本和验收时限。`task/instance.json` 保存所选记录的题面和测试清单，`task/eval.sh` 包含测试补丁和测试命令。两者的摘要在 `inputs.json.sha256` 中。未读取参考补丁。
+- `validation/baseline.json` 记录干净镜像的 Git HEAD，`model.patch` 是相对这个提交的改动。`apply.log` 和 `test-output.log` 分别保存补丁应用与测试日志。`report.json` 给出 `resolved` 和 `tests_status` 中的 `FAIL_TO_PASS`、`PASS_TO_PASS` 明细。空补丁或应用失败时记录原因，未运行的阶段可能没有文件。
+- Harness 任务矩阵使用批次的 `experiment_id` 归档。`config.resolved.json.batch` 提供批次 ID、顺序、轮次、任务与预热标记。`batches/<batch_id>/attempts.jsonl` 通过 `reference` 关联单次归档。预热运行的 `flags.measurement_eligible` 为 false。
 
 ## 2. 记录与状态
 
@@ -68,7 +83,7 @@ runs/<experiment_id>/
 | --- | --- |
 | `lifecycle` | `created` → `preparing` → `running` → `finalizing` → `sealed`。进程中断后的恢复仍追加记录并封存。 |
 | `execution_status` | `not_started`、`completed`、`exited_error`、`launch_error`、`timeout`、`oom_killed`、`cancelled`、`interrupted`、`replay_failed`。明确的取消与超时控制记录优先，随后使用受试退出的 OOM、Replay 失配和普通退出证据。所有次因保留在 `flags` 和原始证据。 |
-| `validation_status` | `not_run`、`passed`、`failed`、`error`。CLI 退出为 0 和任务验证通过各自记录。 |
+| `validation_status` | `not_run`、`not_configured`、`passed`、`failed`、`error`。CLI 退出为 0 和任务验证通过各自记录。 |
 | `collection_status` | `complete`、`partial`、`failed`、`not_started`。各指标另外记覆盖。`complete` 表示配置所需能力及有效期内采样达标。 |
 | `replay_status` | `not_applicable`、`recorded`、`matched`、`mismatch`、`error`。`matched` 代表必需响应序列匹配且已消耗。 |
 | `availability` | `ok`、`unsupported`、`permission_denied`、`missing`、`partial`。观测到的零用数值 0，无数据用 null，最后有效点单列。 |

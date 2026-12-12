@@ -29,6 +29,14 @@
 
 `inspect` 查看归档，`verify` 检查已封存归档，`recover` 检查或处理遗留运行。状态字段的具体语义见 [数据契约](data-contract.md)。
 
+## 外部 Harness 的任务与验收
+
+`harness check-config` 和 `harness run` 可传 `--task-config` 选择 Terminal-Bench 2.1 的 `log-summary-date-ranges` 或 SWE-bench Lite 本地实例，`--task-id` 可以覆盖 Lite 默认实例。解析器校验本地任务快照，再合并 Harness 与任务预算。默认 smoke 和手动 `--task` 继续使用原有入口。
+
+`tasks/` 负责选择题面、容器工作目录和独立验收器。共享 runner 在终态采集和监控停止后调用验收器，随后回收任务容器。文件验收器逐字节比较工作区产物。TB2.1 验收器只取出 CSV，在独立断网容器中运行原题测试，并分别归档提交、日志和测试明细。SWE-bench Lite 验收器在另一份干净实例中应用提交补丁，再用数据集测试脚本和 SWE-bench 评分函数判定结果。
+
+`batch` 支持在矩阵中指定 `harness_config` 和 `tasks`，逐项复用单任务 runner。评分器异常或环境启动失败时停止后续任务，普通答错继续执行。运行步骤见 [README](../README.md)。
+
 ## 外部 Harness 的观测路径
 
 `harness run` 在 `harness_runner.py` 管理主机采样、任务容器、常驻 cgroup 读取器和 `collectors/docker_exec.py` 的事件订阅。共享的 `collectors/boundaries.py` 仅依赖标准库。Mini-SWE 在其自己的 Python 环境中通过环境类和默认 YAML 的模型类调用它，记录工具、模型与上下文边界。插件只在外部 Harness 进程中导入相应的上游依赖。
@@ -43,6 +51,7 @@
 src/agent_runtime_toolkits/
   cli.py                 # 参数解析和命令派发
   harness_runner.py      # 外部 Harness 生命周期和采集
+  tasks/                 # 单任务装载与独立验收
   harnesses/             # Harness 配置与适配器
   adapters/              # Harbor 与已安装 Agent 集成
   replay/                # 录制和回放适配

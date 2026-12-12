@@ -1,0 +1,106 @@
+from hashlib import sha256
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import tomllib
+import unittest
+
+from agent_runtime_toolkits.archive.store import RunArchive
+from agent_runtime_toolkits.config import ConfigError
+from agent_runtime_toolkits.harnesses import get_adapter
+from agent_runtime_toolkits.harnesses.config import load_harness_config
+from agent_runtime_toolkits.runtimes.docker import docker, local_image
+from agent_runtime_toolkits.tasks import resolve_task
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = load_harness_config(ROOT / "configs/harnesses/mini-swe-agent.toml")
+TASK = ROOT / "configs/tasks/tb21-log-summary.toml"
+
+
+class TaskTests(unittest.TestCase):
+    def test_smoke_custom_and_benchmark_options(self):
+        smoke = resolve_task(CONFIG)
+        self.assertTrue(smoke.smoke)
+        self.assertIsNone(resolve_task(CONFIG, task="hello").evaluator)
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            output = workspace / CONFIG.smoke["expected_file"]
+            output.write_text(CONFIG.smoke["expected_content"])
+            self.assertEqual(smoke.evaluator.evaluate(workspace, None, None), "passed")
+            output.write_text("wrong")
+            self.assertEqual(smoke.evaluator.evaluate(workspace, None, None), "failed")
+        for key in ("task", "workspace", "expected_file", "expected_content"):
+            with self.subTest(key=key), self.assertRaises(ConfigError):
+                resolve_task(CONFIG, task_config=TASK, **{key: "override"})
+
+    def test_task_contract_and_drift(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            data = {
+                "task.toml": """[task]
+name = "terminal-bench/log-summary-date-ranges"
+[environment]
+docker_image = "alexgshaw/log-summary-date-ranges:20251031"
+cpus = 1
+memory_mb = 2048
+[agent]
+timeout_sec = 900.0
+[verifier]
+timeout_sec = 900.0
+""",
+                "instruction.md": "public task",
+                "tests/test_outputs.py": "private checks",
+            }
+            spec = TASK.read_text()
+            pinned = tomllib.loads(spec)
+            spec = spec.replace(pinned["task_dir"], ".")
+            for name, content in data.items():
+                (root / name).write_text(content)
+                spec = spec.replace(pinned["sha256"][name], sha256(content.encode()).hexdigest())
+            path = root / "task-config.toml"
+            path.write_text(spec)
+            task = resolve_task(CONFIG, task_config=path)
+            self.assertFalse(task.smoke)
+            self.assertEqual(task.instruction, "public task")
+            self.assertEqual(task.config.resources.memory_mib, 2048)
+            self.assertEqual(task.config.model_cost_limit, CONFIG.model_cost_limit)
+            overlay = get_adapter(CONFIG.harness_id).render_config(
+                CONFIG.agent_config, workspace=root, runtime_dir=root, run_id="test",
+                config=task.config, container_cwd=task.container_cwd)
+            self.assertIn('cwd: "/app"', overlay)
+            self.assertIn("@sha256:", overlay)
+            self.assertNotIn("--mount", overlay)
+            self.assertNotIn("private checks", overlay)
+            (root / "instruction.md").write_text("changed")
+            with self.assertRaisesRegex(ConfigError, "SHA-256"):
+                resolve_task(CONFIG, task_config=path)
+            path.write_text(spec.replace("log-summary-date-ranges", "another-task"))
+            with self.assertRaisesRegex(ConfigError, "Only"):
+                resolve_task(CONFIG, task_config=path)
+
+    @unittest.skipUnless(os.getenv("ART_TEST_TB21_DOCKER") == "1", "requires local TB2.1 files and images")
+    def test_real_verifier(self):
+        task = resolve_task(CONFIG, task_config=TASK)
+        grader = local_image(task.verifier_image)
+        container = docker("run", "-d", "--rm", "--network", "none", "--pull", "never",
+                           task.config.environment_image, "sleep", "120")
+        self.addCleanup(docker, "rm", "-f", container)
+        with TemporaryDirectory() as tmp:
+            def grade():
+                archive = RunArchive.create(Path(tmp), "test", [])
+                for name, data in task.files.items():
+                    archive.write_bytes(f"task/{name}", data)
+                return task.evaluator.evaluate(Path(tmp), container, archive, verifier_id=grader.id)
+
+            self.assertEqual(grade(), "failed")
+            docker("exec", container, "sh", "-c", "echo wrong > /app/summary.csv")
+            self.assertEqual(grade(), "failed")
+            # grep and coreutils are already present. Keep the reference solution offline.
+            source = TASK.parent / tomllib.loads(TASK.read_text())["task_dir"]
+            script = (source / "solution/solve.sh").read_text()
+            script = "\n".join(line for line in script.splitlines() if not line.startswith("apt-get "))
+            subprocess.run(["docker", "exec", "-i", container, "bash"], input=script, text=True,
+                           check=True, timeout=60)
+            self.assertEqual(grade(), "passed")

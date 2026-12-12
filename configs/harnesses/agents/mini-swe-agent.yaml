@@ -9,7 +9,7 @@ agent:
 environment:
   environment_class: docker
   image: __ENVIRONMENT_IMAGE__
-  cwd: /workspace
+  cwd: __TASK_CWD__
   timeout: __TASK_TIMEOUT__
   container_timeout: "1h"
   forward_env: []
@@ -37,5 +37,4 @@ environment:
     - "agent-runtime-toolkits.run=__RUN_ID__"
     - "--label"
     - "agent-runtime-toolkits.role=mini-swe-task"
-    - "--mount"
-    - __DOCKER_MOUNT__
+    __WORKSPACE_ARGS__
