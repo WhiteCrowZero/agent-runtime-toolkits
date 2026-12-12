@@ -9,8 +9,13 @@ from tempfile import TemporaryFile
 from threading import Event, Thread
 from typing import Any
 from uuid import uuid4
+import warnings
+from agent_runtime_toolkits.archive.harness_layout import finalize_resources
 from agent_runtime_toolkits.archive.store import RunArchive
+from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.environment import discover
+from agent_runtime_toolkits.collectors.docker_exec import DockerExecMonitor
+from agent_runtime_toolkits.collectors.harness_trace import collect_trace
 from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses import get_adapter
@@ -70,17 +75,17 @@ def _has_cgroup_snapshot(snapshot: Any) -> bool:
     cpu = files.get("cpu.stat") if isinstance(files, dict) else None
     return isinstance(cpu, dict) and cpu.get("availability") == "ok"
 
-def _last_periodic_snapshot(raw_samples: Path) -> dict[str, Any]:
-    last = {}
+def _last_periodic_line(raw_samples: Path) -> int | None:
+    last = None
     if raw_samples.is_file():
         with raw_samples.open(encoding="utf-8") as stream:
-            for line in stream:
+            for index, line in enumerate(stream, 1):
                 try:
                     candidate = json.loads(line)
                 except ValueError:
                     continue
                 if _has_cgroup_snapshot(candidate):
-                    last = candidate
+                    last = index
     return last
 
 def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, workspace: Path | None = None,
@@ -113,9 +118,16 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
     control.mkdir(parents=True)
     runtime = project_root / ".runtime" / "harnesses" / adapter_id / archive.run_id
     runtime.mkdir(parents=True, exist_ok=False)
+    recorder = Recorder(runtime / "runner.jsonl", "runner")
+    trace_issues = []
+    monitor = None
+    executions = []
+    snapshots = control / "tool-snapshots"
+    if getattr(adapter, "observes_tools", False):
+        (snapshots / "pending").mkdir(parents=True)
     resolved_yaml = adapter.render_config(config.agent_config, workspace=workspace_real, runtime_dir=runtime,
                                          run_id=archive.run_id, config=config)
-    yaml_rel = f"instances/{adapter_id}/agent-config.resolved.yaml"
+    yaml_rel = f"instances/{adapter_id}/native/agent-config.resolved.yaml"
     archive.write_bytes(yaml_rel, resolved_yaml.encode("utf-8"))
     archive.write_json("config.resolved.json", {
         "schema_version": 1, "experiment_id": config.experiment_id, "harness_id": adapter_id,
@@ -126,11 +138,11 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
         "workspace": str(workspace_real), "smoke": is_smoke,
     })
     archive.write_json("inputs.json", {"task": _redact(task_text.encode("utf-8"), secret).decode("utf-8"),
-        "expected_file": expected_file, "expected_content": expected_content,
-        "source_path": str(source.path)})
+        "expected_file": expected_file, "expected_content": expected_content})
 
     process = sampler = task_container = container_image = task_pid = None
-    before: dict[str, Any] = {}
+    start_source = None
+    metadata_path = control / "container.json"
     after: dict[str, Any] = {}
     sampler_receipt: dict[str, Any] = {}
     limits_verified = False
@@ -141,8 +153,10 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
     execution = "launch_error"; validation = "not_run"; exit_code = None; errors: list[str] = []
     started_ns = time.monotonic_ns(); finished_ns = started_ns; launched = False; timed_out = False
     stdout_bytes = stderr_bytes = b""; engine: dict[str, str] = {}
+    since = int(time.time())
     try:
-        engine = docker_info()
+        with recorder.span("docker_info"):
+            engine = docker_info()
         archive.bind_daemon(engine["daemon_id"])
         if engine["cgroup_version"] != "2": raise DockerError("Harness runs require Docker cgroup v2")
         container_image = local_image(config.environment_image)
@@ -155,16 +169,20 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
                 base_env[name] = os.environ[name]
         env = adapter.build_environment(base_env=base_env, runtime_dir=runtime, config_path=runtime / "agent-config.yaml",
                                         model_name=model, api_key_env=api_key_env, api_key=secret)
+        env.update(ART_BOUNDARIES=str(runtime / "observer.jsonl"), ART_TOOL_SNAPSHOTS=str(snapshots))
         command = adapter.build_command(source, task=task_text, model=model,
                                         config_path=runtime / "agent-config.yaml", cost_limit=config.model_cost_limit)
 
-        with TemporaryFile() as out_stream, TemporaryFile() as err_stream:
+        with TemporaryFile() as out_stream, TemporaryFile() as err_stream, recorder.span("harness") as harness:
             # 启动Mini-SWE-Agent
             # 之后agent进程中，Mini 创建任务容器，Mini 通过 docker exec 在容器中执行 Agent 生成的命令
-            process = subprocess.Popen(command, cwd=source.path, env=env, stdout=out_stream, stderr=err_stream)
+            with recorder.span("launch"):
+                process = subprocess.Popen(command, cwd=source.path, env=env, stdout=out_stream, stderr=err_stream)
+            harness["pid"] = process.pid
             launched = True
             # 开启后台采样线程，记录 Mini 进程资源情况
-            host_thread = Thread(target=sample_process_tree, args=(process.pid, process_samples, host_stop, config.collection_interval_ms), daemon=True)
+            host_thread = Thread(target=sample_process_tree, args=(process.pid, process_samples, host_stop, config.collection_interval_ms),
+                                 kwargs={"instance_id": adapter_id}, daemon=True)
             host_thread.start()
             deadline = time.monotonic() + config.task_timeout_s; next_check = 0.0
             while process.poll() is None:
@@ -184,37 +202,50 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
                             if type(pid) is int and pid > 0:
                                 task_pid = pid
                                 try:
-                                    sampler = start_sampler(container_image, task_container, task_pid, str(control),
-                                                            config.collection_interval_ms, config.task_timeout_s + 20, archive.run_id)
-                                    _wait_for_sampler(sampler, control / "sampler-ready")
+                                    monitor = DockerExecMonitor(task_container, since)
+                                except OSError:
+                                    trace_issues.append("docker_events_unavailable")
+                                try:
+                                    with recorder.span("sampler_start"):
+                                        sampler = start_sampler(container_image, task_container, task_pid, str(control),
+                                                                config.collection_interval_ms, config.task_timeout_s + 20, archive.run_id,
+                                                                fixed_limits=True)
+                                        _wait_for_sampler(sampler, control / "sampler-ready")
                                     with raw_samples.open(encoding="utf-8") as stream:
                                         initial = json.loads(stream.readline())
                                     if not _has_cgroup_snapshot(initial):
                                         raise DockerError("Sampler did not record valid initial cgroup counters")
+                                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                                    start_source = "first_periodic_sample"
                                 except (DockerError, OSError, ValueError) as exc:
                                     errors.append(f"Periodic sampler failed to start: {exc}")
-                                    initial = read_namespace(container_image, task_container, task_pid)
-                                if not _has_cgroup_snapshot(initial):
-                                    raise DockerError("Initial cgroup counters are unavailable")
-                                before = initial
+                                    initial = read_namespace(container_image, task_container, task_pid, harness_boundary="start")
+                                    metadata = initial.pop("container")
+                                    archive.write_json(f"instances/{adapter_id}/control/container.json", metadata)
+                                    if not _has_cgroup_snapshot(initial):
+                                        raise DockerError("Initial cgroup counters are unavailable")
+                                    archive.write_json(f"instances/{adapter_id}/resources/cgroup-start.json", initial)
+                                    start_source = "on_demand"
                                 baseline_seen_ns = time.monotonic_ns()
                                 expected = {"cpu.max": f"{config.resources.cpu_millis * 100} 100000",
                                     "memory.max": str(config.resources.memory_mib * 1024 * 1024),
                                     "memory.swap.max": str(config.resources.swap_mib * 1024 * 1024),
                                     "pids.max": str(config.resources.pids_max)}
                                 for key, value in expected.items():
-                                    if before["files"].get(key, {}).get("text") != value:
+                                    if metadata["limits"].get(key, {}).get("text") != value:
                                         raise DockerError(f"Effective cgroup limit differs for {key}")
                                 limits_verified = True
                     except DockerError as exc:
                         errors.append(str(exc))
                     if task_pid is not None and time.monotonic() < deadline:
                         archive.transition("running")
-                        (runtime / COLLECTION_READY_FILE).touch()
+                        with recorder.span("release"):
+                            (runtime / COLLECTION_READY_FILE).touch()
                     next_check = now + 0.15
                 time.sleep(0.05)
             exit_code = process.wait(); execution = "timeout" if timed_out else ("completed" if exit_code == 0 else "exited_error")
             finished_ns = time.monotonic_ns()
+            harness.update(status=execution, exit_code=exit_code, end_ns=finished_ns)
             out_stream.seek(0); err_stream.seek(0)
             stdout_bytes, stderr_bytes = _redact(out_stream.read(), secret), _redact(err_stream.read(), secret)
     except (OSError, DockerError, ConfigError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -236,7 +267,8 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
             try:
                 if container_state(task_container).get("Pid") != task_pid:
                     raise DockerError("Task container no longer has its initial daemon PID")
-                final = read_namespace(container_image, task_container, task_pid)
+                with recorder.span("terminal_snapshot"):
+                    final = read_namespace(container_image, task_container, task_pid, harness_boundary="end")
                 if not _has_cgroup_snapshot(final):
                     raise DockerError("Final cgroup counters are unavailable")
                 after = final
@@ -257,34 +289,44 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
                 errors.append(f"Periodic sampler did not finish cleanly: {exc}")
             try: docker("container", "rm", "-f", sampler)
             except DockerError as exc: errors.append(str(exc))
+        if monitor is not None:
+            try:
+                executions = monitor.stop()
+                trace_issues.extend(monitor.issues)
+            except OSError:
+                trace_issues.append("docker_events_incomplete")
         try:
-            for owned in _run_labels(archive.run_id, adapter.task_container_role): docker("container", "rm", "-f", container_id(owned))
+            with recorder.span("container_cleanup"):
+                for owned in _run_labels(archive.run_id, adapter.task_container_role):
+                    docker("container", "rm", "-f", container_id(owned))
         except DockerError as exc: errors.append(str(exc))
 
     archive.transition("finalizing")
-    archive.write_bytes(f"instances/{adapter_id}/stdout.log", stdout_bytes); archive.write_bytes(f"instances/{adapter_id}/stderr.log", stderr_bytes)
+    archive.write_bytes(f"instances/{adapter_id}/native/stdout.log", stdout_bytes); archive.write_bytes(f"instances/{adapter_id}/native/stderr.log", stderr_bytes)
+    staging = [runtime / name for name in ("runner.jsonl", "observer.jsonl", "agent-config.yaml", COLLECTION_READY_FILE)]
     for artifact_name, artifact_path in adapter.native_artifacts(workspace_real, runtime).items():
         if artifact_path.is_file():
-            archive.write_bytes(f"instances/{adapter_id}/{artifact_name}", _redact(artifact_path.read_bytes(), secret))
+            archive.write_bytes(f"instances/{adapter_id}/native/{artifact_name}", _redact(artifact_path.read_bytes(), secret))
+            if artifact_path.parent == runtime:
+                staging.append(artifact_path)
     if execution == "completed" and expected_file is not None and expected_content is not None:
-        try: validation = "passed" if (workspace_real / expected_file).read_bytes() == expected_content.encode("utf-8") else "failed"
-        except OSError: validation = "failed"
+        with recorder.span("validation") as check:
+            try: validation = "passed" if (workspace_real / expected_file).read_bytes() == expected_content.encode("utf-8") else "failed"
+            except OSError: validation = "failed"
+            check["status"] = validation
     elif execution == "completed": validation = "not_configured"
-    archive.write_json("environment.json", {**discover(), "docker": engine})
-    end_source = "on_demand" if after else None
-    if not after:
-        after = _last_periodic_snapshot(raw_samples)
-        if after:
-            end_source = after["snapshot_source"] = "last_periodic_sample"
-    archive.write_json(f"instances/{adapter_id}/cgroup-start.json", before); archive.write_json(f"instances/{adapter_id}/cgroup-end.json", after)
+    archive.write_json("environment.json", {**discover(), "docker": engine,
+        "local_image": asdict(container_image) if container_image else None})
+    end_line = None if after else _last_periodic_line(raw_samples)
+    if after:
+        archive.write_json(f"instances/{adapter_id}/resources/cgroup-end.json", after)
     coverage: dict[str, Any] = {
-        "container_observed": task_container is not None,
-        "limits_verified": limits_verified, "cgroup_start": bool(before), "cgroup_end": end_source == "on_demand",
-        "periodic_sampling": False, "sample_count": 0, "host_process_sampling": process_samples.is_file(),
-        "cgroup_end_source": end_source, "sampler_stop_reason": sampler_receipt.get("stop_reason"),
+        "container_observed": task_container is not None, "limits_verified": limits_verified,
+        "cgroup_start_source": start_source, "cgroup_start_line": 1 if start_source == "first_periodic_sample" else None,
+        "cgroup_end_source": "on_demand" if after else "last_periodic_sample" if end_line else None,
+        "cgroup_end_line": end_line,
+        "periodic_sampling": False, "host_process_sampling": False,
     }
-    summary: dict[str, Any] = {}
-    if sampler_receipt: summary.update({k: sampler_receipt[k] for k in ("collector_cpu_ns", "collector_peak_rss_bytes") if k in sampler_receipt})
     sample_total = sampler_receipt.get("samples", 0)
     if type(sample_total) is int and sample_total > 0 and baseline_seen_ns is not None:
         expected_samples = max(
@@ -292,15 +334,32 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
         )
         coverage.update({
             "periodic_sampling": True,
-            "sample_count": sample_total,
             "expected_sample_count": expected_samples,
             "sample_coverage": min(1.0, sample_total / expected_samples),
-            "sample_interval_ms": config.collection_interval_ms,
         })
+    try:
+        trace = collect_trace(archive, adapter_id, runtime, secret, executions, trace_issues, task_pid)
+        coverage["trace"] = trace
+        coverage["host_process_sampling"] = trace["host_process_observations"] > 0
+        if launched and getattr(adapter, "observes_model", False) and not trace["model_turn_count"]:
+            trace["issues"].append("no_model_events")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        coverage["trace"] = {"issues": ["trace_unavailable"]}
+        errors.append(f"Trace collection failed: {type(exc).__name__}")
+    # All writers must be stopped before changing the live control directory.
+    if (host_thread and host_thread.is_alive()) or (sampler and not sampler_receipt) or "trace_unavailable" in coverage["trace"]["issues"]:
+        coverage["trace"]["issues"].append("layout_retained_live_files")
+    else:
+        try:
+            finalize_resources(archive, adapter_id)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            coverage["trace"]["issues"].append("layout_organization_failed")
+            errors.append(f"Harness archive layout failed: {type(exc).__name__}")
     collection_complete = (
-        limits_verified and coverage["cgroup_end"] and coverage["host_process_sampling"]
-        and coverage["sampler_stop_reason"] == "stop_requested" and coverage["periodic_sampling"]
+        limits_verified and start_source == "first_periodic_sample" and bool(after) and coverage["host_process_sampling"]
+        and sampler_receipt.get("stop_reason") == "stop_requested" and coverage["periodic_sampling"]
         and coverage["sample_coverage"] >= 0.95
+        and not coverage["trace"]["issues"]
     )
     result = {"schema_version": 1, "execution_status": execution, "validation_status": validation,
         "collection_status": "complete" if collection_complete else ("partial" if launched else "not_started"),
@@ -308,10 +367,17 @@ def run_harness(config_path: Path, data_root: Path, *, task: str | None = None, 
         "signal": -exit_code if exit_code is not None and exit_code < 0 else None,
         "flags": {"measurement_eligible": not is_smoke and execution == "completed" and validation == "passed" and collection_complete,
                   "smoke": is_smoke},
-        "timing": {"run_wall_ns": max(0, finished_ns-started_ns)}, "summary": summary, "coverage": coverage,
+        "timing": {"run_wall_ns": max(0, finished_ns-started_ns)}, "coverage": coverage,
         "errors": [_redact(error.encode("utf-8"), secret).decode("utf-8") for error in errors]}
     archive.write_json("result.json", result)
     artifacts = tuple(p.relative_to(archive.path).as_posix() for p in archive.path.rglob("*")
-                      if p.is_file() and p.name != "manifest.json")
-    archive.seal(artifacts, coverage)
+                      if p.is_file() and p != archive.path / "manifest.json")
+    archive.seal(artifacts)
+    # Only discard this run's known temporary inputs after both streams and native files are sealed.
+    if collection_complete and execution == "completed":
+        for path in staging:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                warnings.warn(f"Retained Harness staging file {path.name}: {exc}")
     return {"reference": archive.reference, "archive": str(archive.path), "result": result}

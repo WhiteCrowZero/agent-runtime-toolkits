@@ -29,6 +29,14 @@
 
 `inspect` 查看归档，`verify` 检查已封存归档，`recover` 检查或处理遗留运行。状态字段的具体语义见 [数据契约](data-contract.md)。
 
+## 外部 Harness 的观测路径
+
+`harness run` 在 `harness_runner.py` 管理主机采样、任务容器、常驻 cgroup 读取器和 `collectors/docker_exec.py` 的事件订阅。共享的 `collectors/boundaries.py` 仅依赖标准库。Mini-SWE 在其自己的 Python 环境中通过环境类和默认 YAML 的模型类调用它，记录工具、模型与上下文边界。插件只在外部 Harness 进程中导入相应的上游依赖。
+
+外部 Harness 启用固定预算模式。常驻采集器在启动时将容器身份和四项限额写入 `container.json`，从周期、工具边界和终态读取列表移除限额。正常起点引用首条周期样本，终态使用独立采样。
+
+结束时 `collectors/harness_trace.py` 合并区间、关联时间窗和快照 ID，将时间线与模型、上下文、工具明细按 `event_id` 分表。采集器停止后，`archive/harness_layout.py` 将周期文件原样移入 `resources/`，合并并逐条核对工具快照。原生轨迹、配置和日志放在 `native/`。封存前检查明细关联。采集质量写入 `result.json` 的 `coverage`，采集器开销留在回执中。执行成功、采集完整且封存成功后，清理本次运行的临时配置、轨迹、边界日志和同步标记。Harbor 实验沿用其原有采集入口和主机进程范围。字段与缺失口径见[数据契约](data-contract.md#3-当前采集数据)。
+
 ## 当前代码区域
 
 ```text

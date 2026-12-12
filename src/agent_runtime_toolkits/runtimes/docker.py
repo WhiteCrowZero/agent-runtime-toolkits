@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from typing import Any
+from typing import Any, Literal
 
 
 class DockerError(RuntimeError):
@@ -92,6 +92,7 @@ import sys
 import time
 
 instance, pid_text, *sampling = sys.argv[1:]
+mode = sampling.pop() if sampling and sampling[-1] in ("start", "end", "fixed") else None
 pid = int(pid_text)
 proc = Path(os.sep) / "proc"
 root = Path(os.sep) / "sys" / "fs" / "cgroup"
@@ -119,6 +120,9 @@ sources = {
     )
 }
 sources["proc_net_dev"] = proc / str(pid) / "net" / "dev"
+identity = {"pid": pid, "group": group, "collector_group": collector_group}
+if mode:
+    limits = {key: sources.pop(key) for key in ("cpu.max", "memory.max", "memory.swap.max", "pids.max")}
 clock_ticks = os.sysconf("SC_CLK_TCK")
 page_size = os.sysconf("SC_PAGESIZE")
 
@@ -140,28 +144,64 @@ def processes(files):
             continue
     return stats
 
-def snapshot():
+def read_files(paths):
     files = {}
-    for name, path in sources.items():
+    for name, path in paths.items():
         try:
             files[name] = {"availability": "ok", "text": path.read_text(encoding="ascii").strip()}
         except FileNotFoundError:
             files[name] = {"availability": "unsupported", "reason": "file_absent"}
         except PermissionError:
             files[name] = {"availability": "permission_denied", "reason": "permission_denied"}
+    return files
+
+def container_metadata():
+    return {"container_id": instance, **identity, "limits": read_files(limits)}
+
+def snapshot():
+    started = time.monotonic_ns()
+    files = read_files(sources)
     return {
-        "pid": pid, "group": group, "collector_group": collector_group,
-        "t_mono_ns": time.monotonic_ns(), "t_utc_ns": time.time_ns(), "files": files, "processes": processes(files),
+        **(identity if not mode else {}),
+        "read_start_mono_ns": started, "t_mono_ns": time.monotonic_ns(), "t_utc_ns": time.time_ns(),
+        "files": files, "processes": processes(files),
     }
+
+def service_requests(directory):
+    # Only the toolkit creates requests. Never derive a resource path from their contents.
+    for request in (directory / "pending").glob("*.request"):
+        if len(request.stem) != 32 or any(c not in "0123456789abcdef" for c in request.stem):
+            continue
+        try:
+            if group_for(pid) != group:
+                return
+            data = snapshot()
+            temporary = request.with_suffix(".tmp")
+            temporary.write_text(json.dumps(data), encoding="utf-8")
+            temporary.replace(directory / request.with_suffix(".json").name)
+            request.unlink(missing_ok=True)
+        except (OSError, StopIteration):
+            return
 
 if not sampling:
     data = snapshot()
+    if mode == "start":
+        data["container"] = container_metadata()
+    elif mode == "end":
+        # The independent terminal reader has its own cgroup.
+        data["collector_group"] = collector_group
     data["collector_cpu_ns"] = time.process_time_ns()
     data["collector_peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     print(json.dumps(data))
 else:
     interval_ns = int(sampling[0]) * 1_000_000
     control = Path(os.sep) / "control"
+    if mode == "fixed":
+        temporary = control / "container.tmp"
+        temporary.write_text(json.dumps(container_metadata()), encoding="utf-8")
+        temporary.replace(control / "container.json")
+    requests = control / "tool-snapshots"
+    triggered = (requests / "pending").is_dir()
     deadline = time.monotonic_ns()
     end = deadline + int(sampling[1]) * 1_000_000_000
     count = 0
@@ -192,10 +232,12 @@ else:
             if deadline < time.monotonic_ns() - interval_ns:
                 deadline = time.monotonic_ns()
             while not stop.exists():
+                if triggered:
+                    service_requests(requests)
                 remaining = min(deadline, end) - time.monotonic_ns()
                 if remaining <= 0:
                     break
-                time.sleep(min(remaining / 1_000_000_000, 0.25))
+                time.sleep(min(remaining / 1_000_000_000, 0.005 if triggered else 0.25))
     receipt = {
         "samples": count, "collector_cpu_ns": time.process_time_ns(),
         "collector_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
@@ -206,13 +248,15 @@ else:
     temporary.replace(control / "sampler-receipt.json")
 """
 
-def read_namespace(image: Image, instance: str, pid: int) -> dict[str, Any]:
+def read_namespace(image: Image, instance: str, pid: int, *,
+                   harness_boundary: Literal["start", "end"] | None = None) -> dict[str, Any]:
     raw = docker(
         "run", "--rm", "--pull", "never", "--pid=host", "--cgroupns=host",
         "--network", "none", "--read-only", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--memory", "64m", "--pids-limit", "16",
         "--label", "agent-runtime-toolkits.role=cgroup-reader",
         image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid),
+        *([harness_boundary] if harness_boundary else []),
     )
     try:
         snapshot = json.loads(raw)
@@ -225,6 +269,7 @@ def read_namespace(image: Image, instance: str, pid: int) -> dict[str, Any]:
 
 def start_sampler(
     image: Image, instance: str, pid: int, control: str, interval_ms: int, duration_s: int, run_id: str,
+    *, fixed_limits: bool = False,
 ) -> str:
     # Root without DAC_OVERRIDE cannot write into a bind mount owned by the caller.
     owner = Path(control).stat()
@@ -237,5 +282,5 @@ def start_sampler(
         "--label", f"agent-runtime-toolkits.run={run_id}",
         "--mount", f"type=bind,source={control},target=/control",
         image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid),
-        str(interval_ms), str(duration_s),
+        str(interval_ms), str(duration_s), *(["fixed"] if fixed_limits else []),
     ))

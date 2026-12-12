@@ -1,0 +1,165 @@
+"""Package stopped external Harness collectors, without changing their live protocol."""
+
+import json
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+
+from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.config import validate_id
+
+
+VERSION = 3
+_FILES = {
+    "container.json": "container.json",
+    "host-samples.jsonl": "host-samples.jsonl",
+    "samples.raw.jsonl": "container-samples.jsonl",
+    "sampler-receipt.json": "sampler-receipt.json",
+}
+_SNAPSHOT = re.compile(r"([0-9a-f]{32})\.json")
+_CALLS = "trace/tool-calls.jsonl"
+_SNAPSHOTS = "resources/tool-snapshots.jsonl"
+_UNBOUND = dict(boundary=None, tool_event_id=None, tool_call_id=None, turn_id=None, request_id=None)
+_DETAILS = {
+    "model-requests.jsonl": "model_request",
+    "context-snapshots.jsonl": "context_measure",
+    "tool-calls.jsonl": "tool_execute",
+}
+
+
+def _rows(path):
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ArchiveError(f"Invalid JSONL object in {path.name}")
+            yield row
+
+
+def _write(stream, row):
+    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n")
+
+
+def verify_trace(folder: Path) -> None:
+    """Each measured interval must have exactly one matching detail row."""
+    trace = folder / "trace"
+    events = {}
+    for row in _rows(trace / "events.jsonl"):
+        key = row["event_id"]
+        if key in events:
+            raise ArchiveError("Duplicate timeline event ID")
+        events[key] = row
+    for name, phase in _DETAILS.items():
+        expected = {key for key, row in events.items() if row["phase"] == phase}
+        for detail in _rows(trace / name):
+            key = detail["event_id"]
+            if key not in expected or any(detail.get(k) != events[key].get(k)
+                                          for k in ("run_id", "instance_id", "turn_id", "request_id", "tool_call_id")):
+                raise ArchiveError(f"Invalid timeline reference in {name}")
+            expected.remove(key)
+            for field, target in (("dispatch_event_id", "tool_dispatch"), ("docker_exec_id", "docker_exec"),
+                                  ("observation_event_id", "format_observations")):
+                if field in detail and events.get(detail[field], {}).get("phase") != target:
+                    raise ArchiveError(f"Invalid {field} in {name}")
+        if expected:
+            raise ArchiveError(f"Missing detail rows in {name}")
+
+
+def _links(calls):
+    links = {}
+    if calls.is_file():
+        for call in _rows(calls):
+            for side in ("before", "after"):
+                key = call.get(f"{side}_snapshot_id")
+                if key is None:
+                    continue
+                if key in links:
+                    raise ArchiveError("Duplicate tool snapshot reference")
+                links[key] = dict(boundary=side, tool_event_id=call["event_id"], tool_call_id=call.get("tool_call_id"),
+                                  turn_id=call.get("turn_id"), request_id=call.get("request_id"))
+    return links
+
+
+def verify_snapshots(folder: Path, run_id: str, originals: Path | None = None,
+                     staged: Path | None = None) -> int:
+    """Check the joins. During finalization also compare each complete raw payload."""
+    links = _links(folder / _CALLS)
+    seen = set()
+    previous = None
+    for seq, row in enumerate(_rows(staged or folder / _SNAPSHOTS), 1):
+        key = row.get("snapshot_id")
+        if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key) or key in seen:
+            raise ArchiveError("Invalid or duplicate tool snapshot ID")
+        seen.add(key)
+        expected = links.pop(key, _UNBOUND)
+        snapshot = row.get("snapshot")
+        if not isinstance(snapshot, dict) or type(snapshot.get("t_mono_ns")) is not int:
+            raise ArchiveError("Invalid tool snapshot payload")
+        stamp = (snapshot["t_mono_ns"], key)
+        if previous and stamp < previous:
+            raise ArchiveError("Tool snapshots out of order")
+        previous = stamp
+        if (row.get("seq") != seq or row.get("run_id") != run_id or row.get("instance_id") != folder.name
+                or any(row.get(k) != v for k, v in expected.items())):
+            raise ArchiveError("Tool snapshot metadata does not match its call")
+        if originals is not None:
+            original = json.loads((originals / f"{key}.json").read_bytes())
+            if row["snapshot"] != original:
+                raise ArchiveError("Tool snapshot payload changed while packing")
+    if links or (originals is not None and seen != {p.stem for p in originals.glob("*.json")}):
+        raise ArchiveError("Missing tool snapshots")
+    return len(seen)
+
+
+def finalize_resources(archive: RunArchive, instance: str) -> None:
+    """Run only after collectors stop. Keep raw replies until their packed stream verifies."""
+    manifest = archive._manifest()
+    if manifest["lifecycle"] != "finalizing" or "harness_layout_version" in manifest:
+        raise ArchiveError("Expected an unsealed Harness run in finalization")
+    folder = archive._file(f"instances/{validate_id(instance, 'instance_id')}")
+    verify_trace(folder)
+    control = folder / "control"
+    originals = control / "tool-snapshots"
+    resources = folder / "resources"
+    resources.mkdir(exist_ok=True)
+    for name, dest in _FILES.items():
+        path = control / name
+        if path.is_file():
+            path.rename(resources / dest)
+
+    links = _links(folder / _CALLS)
+    snapshots = []
+    for path in originals.glob("*.json"):
+        if path.is_symlink() or not _SNAPSHOT.fullmatch(path.name):
+            raise ArchiveError("Invalid tool snapshot filename")
+        snapshot = json.loads(path.read_bytes())
+        if not isinstance(snapshot, dict) or type(snapshot.get("t_mono_ns")) is not int:
+            raise ArchiveError("Invalid tool snapshot")
+        snapshots.append((snapshot["t_mono_ns"], path.stem))
+
+    with TemporaryDirectory(dir=resources) as temp:
+        staged = Path(temp) / "tool-snapshots.jsonl"
+        with staged.open("x", encoding="utf-8") as stream:
+            for seq, (_, key) in enumerate(sorted(snapshots), 1):
+                snapshot = json.loads((originals / f"{key}.json").read_bytes())
+                # A late reply can outlive the caller's wait. Do not infer its owner by proximity.
+                _write(stream, {
+                    "schema_version": 1, "run_id": archive.run_id, "instance_id": instance, "seq": seq,
+                    "snapshot_id": key, **links.get(key, _UNBOUND), "snapshot": snapshot,
+                })
+        count = verify_snapshots(folder, archive.run_id, originals, staged)
+        staged.rename(folder / _SNAPSHOTS)
+    archive.write_json("manifest.json", {
+        **manifest, "harness_layout_version": VERSION, "tool_snapshot_count": count,
+    })
+
+    for _, key in snapshots:
+        (originals / f"{key}.json").unlink()
+    for marker in ("sampler-ready", "stop-sampling"):
+        path = control / marker
+        if path.is_file() and not path.stat().st_size:
+            path.unlink()
+    # Preserve unexpected or interrupted writes for diagnosis.
+    for directory in (originals / "pending", originals, control):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()

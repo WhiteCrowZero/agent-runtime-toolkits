@@ -165,7 +165,7 @@ class RunArchive:
             raise ArchiveError("Invalid manifest lifecycle")
         return manifest
 
-    def seal(self, artifacts: tuple[str, ...], coverage: dict[str, Any]) -> None:
+    def seal(self, artifacts: tuple[str, ...], coverage: dict[str, Any] | None = None) -> None:
         manifest = self._manifest()
         if manifest.get("lifecycle") == "sealed":
             raise ArchiveError("Run is already sealed")
@@ -175,9 +175,12 @@ class RunArchive:
         manifest.update(
             lifecycle="sealed",
             artifacts=sorted(names),
-            coverage=coverage,
             sealed_at_utc=datetime.now(timezone.utc).isoformat(),
         )
+        if coverage is None:
+            manifest.pop("coverage", None)
+        else:
+            manifest["coverage"] = coverage
         encoded = _json_bytes(manifest)
         self.write_bytes("manifest.json", encoded)
 
@@ -223,4 +226,19 @@ class RunArchive:
         missing = [name for name, path in verified_paths.items() if not path.is_file()]
         if missing:
             raise ArchiveError(f"Archived files are missing: {', '.join(missing)}")
+        if manifest.get("harness_layout_version") in (2, 3):
+            from agent_runtime_toolkits.archive.harness_layout import verify_snapshots, verify_trace
+            try:
+                count = 0
+                for entry in manifest["instances"]:
+                    prefix = f"instances/{entry['instance_id']}"
+                    if f"{prefix}/resources/tool-snapshots.jsonl" not in names:
+                        raise ArchiveError("Missing snapshot stream in manifest")
+                    if manifest["harness_layout_version"] == 3:
+                        verify_trace(self._file(prefix))
+                    count += verify_snapshots(self._file(prefix), self.run_id)
+                if count != manifest["tool_snapshot_count"]:
+                    raise ArchiveError("Unexpected tool snapshot count")
+            except (ValueError, TypeError, KeyError, OSError) as exc:
+                raise ArchiveError(f"Invalid Harness archive: {exc}") from exc
         return len(verified_paths)

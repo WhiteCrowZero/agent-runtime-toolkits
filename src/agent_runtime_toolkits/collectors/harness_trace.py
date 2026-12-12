@@ -1,0 +1,228 @@
+"""Join external observation and optional plugin intervals for a single Harness process."""
+
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+
+from agent_runtime_toolkits.archive.store import RunArchive
+
+
+def _read_spans(path: Path, secret: str, issues: list) -> list[dict]:
+    rows = {}
+    if not path.is_file():
+        return []
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                item = json.loads(line)
+                key = item["event_id"]
+                if "start_ns" in item:
+                    rows[key] = {**item, "end_ns": None, "status": "incomplete"}
+                else:
+                    rows[key].update(item)
+            except (KeyError, TypeError, ValueError):
+                issues.append("invalid_boundary")
+    # Redact after decoding, including JSON-escaped secrets.
+    def clean(value):
+        if isinstance(value, str):
+            return value.replace(secret, "[REDACTED]") if secret else value
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items()}
+        return value
+    return [clean(row) for row in rows.values()]
+
+
+def _host_coverage(path: Path) -> dict:
+    samples = processes = full = skipped = 0
+    if path.is_file():
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                samples += 1
+                skipped += row["skipped_processes"]
+                for p in row["processes"]:
+                    processes += 1
+                    full += all(p.get(k) is not None for k in
+                                ("pss_bytes", "uss_bytes", "rss_anon_bytes", "rss_file_bytes", "swap_bytes"))
+    return {"host_sample_count": samples, "host_process_observations": processes,
+            "host_full_memory_observations": full, "host_skipped_processes": skipped}
+
+
+def _normalize(row: dict, anchor: dict, utc_ns: int) -> dict:
+    external = row["source"] == "docker_events"
+    start = row.pop("start_utc_ns" if external else "start_ns")
+    end = row.pop("end_utc_ns" if external else "end_ns")
+    offset = utc_ns if external else anchor["t_mono_ns"]
+    duration = end - start if start is not None and end is not None and end >= start else None
+    return {
+        **row, "kind": "interval", "parent_event_id": row.get("parent_event_id"), "turn_id": row.get("turn_id"),
+        "request_id": row.get("request_id"), "tool_call_id": row.get("tool_call_id"),
+        "origin_t": {"clock": "daemon_utc" if external else "host_monotonic", "start_ns": start, "end_ns": end},
+        "timing_quality": "utc_mapped" if external else "monotonic",
+        "t_mono_ns": (start if start is not None else end) - offset,
+        "start_mono_ns": start - offset if start is not None else None,
+        "end_mono_ns": end - offset if end is not None else None, "duration_ns": duration,
+    }
+
+
+def _inside(inner, outer):
+    return (inner["duration_ns"] is not None and outer["duration_ns"] is not None and
+            outer["start_mono_ns"] <= inner["start_mono_ns"] <= inner["end_mono_ns"] <= outer["end_mono_ns"])
+
+
+def _snapshot_id(control, name):
+    if isinstance(name, str) and re.fullmatch(r"[0-9a-f]{32}\.json", name):
+        path = control / "tool-snapshots" / name
+        if path.is_file():
+            return path.stem
+    return None
+
+
+_INTERVAL_FIELDS = {
+    "kind", "phase", "source", "parent_event_id", "status", "error_type", "origin_t", "timing_quality",
+    "t_mono_ns", "start_mono_ns", "end_mono_ns", "duration_ns",
+}
+_JOIN_KEYS = {"event_id", "turn_id", "request_id", "tool_call_id"}
+
+
+def _take_details(event):
+    """Move measurements to their detail stream. Keep only interval metadata and join keys."""
+    detail = {key: event[key] for key in ("event_id", "turn_id", "request_id")}
+    if event["phase"] == "tool_execute":
+        detail["tool_call_id"] = event["tool_call_id"]
+    for key in list(event):
+        if key in _INTERVAL_FIELDS or key in _JOIN_KEYS:
+            continue
+        detail[key] = event.pop(key)
+    return detail
+
+
+def _tool_rows(groups, control):
+    """Keep each actual invocation separate, including repeated IDs and missing results."""
+    observations = defaultdict(list)
+    for row in groups["format_observations"]:
+        for item in row.pop("observations", []):
+            observations[row["turn_id"], item["tool_call_id"]].append((item, row))
+    for row in groups["tool_dispatch"] + groups["tool_execute"]:
+        for side in ("before", "after"):
+            if side in row:
+                row[f"{side}_snapshot_id"] = _snapshot_id(control, row.pop(side))
+    dispatches = {row["event_id"]: row for row in groups["tool_dispatch"]}
+    calls = []
+    for event in groups["tool_execute"]:
+        call = _take_details(event)
+        dispatch = dispatches.get(event["parent_event_id"], {})
+        if dispatch:
+            call["dispatch_event_id"] = dispatch["event_id"]
+            # A killed dispatch may only have recorded its before ID on the child.
+            for key in ("before_snapshot_id", "after_snapshot_id", "before_wait_ns", "after_wait_ns"):
+                if key in dispatch:
+                    call[key] = dispatch.pop(key)
+            dispatch.pop("tool", None)
+        call.setdefault("before_snapshot_id", None)
+        call.setdefault("after_snapshot_id", None)
+        key = (event["turn_id"], event["tool_call_id"])
+        if observations[key]:
+            item, formatted = observations[key].pop(0)
+            call.update(item, observation_event_id=formatted["event_id"])
+        # Only a unique interval fully nested in a single call supports temporal association.
+        matches = [exe for exe in groups["docker_exec"] if _inside(exe, event)]
+        if len(matches) == 1 and sum(_inside(matches[0], tool) for tool in groups["tool_execute"]) == 1:
+            execution = matches[0]
+            execution.update(parent_event_id=event["event_id"], tool_call_id=event["tool_call_id"],
+                             turn_id=event["turn_id"], request_id=event["request_id"])
+            call.update(docker_exec_id=execution["event_id"], docker_match="unique_time_window")
+        calls.append(call)
+    for remaining in observations.values():
+        for item, formatted in remaining:
+            formatted.setdefault("unmatched_observations", []).append(item)
+    return calls
+
+
+def _link_samples(calls, events, path: Path, utc_ns: int, issues: list[str], task_pid: int | None):
+    """Link to raw line numbers by UTC without treating a sampled PID as a tool identity."""
+    if not calls or not path.is_file():
+        return
+    times = []
+    lines = []
+    extra_process = []
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for index, line in enumerate(stream, 1):
+            try:
+                sample = json.loads(line)
+                stamp = sample["t_utc_ns"] - utc_ns
+                if times and stamp < times[-1]:
+                    issues.append("container_clock_regression")
+                    return
+                extra_process.append(any(p["pid"] != task_pid for p in sample["processes"]))
+                times.append(stamp)
+                lines.append(index)
+            except (TypeError, KeyError, ValueError):
+                issues.append("invalid_periodic_record")
+    for call, event in zip(calls, events, strict=True):
+        if event["duration_ns"] is None:
+            continue
+        lo = bisect_left(times, event["start_mono_ns"])
+        hi = bisect_right(times, event["end_mono_ns"])
+        call.update(periodic_sample_lines=lines[lo:hi], sample_alignment="utc_mapped",
+                    samples_with_extra_process=sum(extra_process[lo:hi]) if task_pid is not None else None)
+
+
+def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str,
+                  executions: list[dict], issues: list[str], task_pid: int | None = None) -> dict:
+    """Seal content-free, run-relative event streams. Raw resource snapshots stay independent."""
+    anchor = archive.inspect()["manifest"]["clock_anchor"]
+    utc = datetime.fromisoformat(anchor["utc"])
+    utc_ns = int(utc.timestamp()) * 10**9 + utc.microsecond * 1000
+    prefix = f"instances/{instance}"
+    control = archive.path / prefix / "control"
+    rows = _read_spans(runtime / "runner.jsonl", secret, issues)
+    rows += _read_spans(runtime / "observer.jsonl", secret, issues)
+    events = [_normalize(row, anchor, utc_ns) for row in rows + executions]
+    events.sort(key=lambda row: row["t_mono_ns"])
+    groups = defaultdict(list)
+    for event in events:
+        groups[event["phase"]].append(event)
+    requests = [_take_details(row) for row in groups["model_request"]]
+    contexts = [_take_details(row) for row in groups["context_measure"]]
+    calls = _tool_rows(groups, control)
+    _link_samples(calls, groups["tool_execute"], control / "samples.raw.jsonl", utc_ns, issues, task_pid)
+    for name, records in (("events", events), ("tool-calls", calls),
+                          ("model-requests", requests), ("context-snapshots", contexts)):
+        with archive.jsonl(f"{prefix}/trace/{name}.jsonl") as append:
+            for row in records:
+                append({"schema_version": 1, "run_id": archive.run_id, "instance_id": instance, **row})
+    proposed = Counter((r["turn_id"], key) for r in groups["parse_actions"] for key in r.get("tool_call_ids", []))
+    observed = Counter((r["turn_id"], r["tool_call_id"]) for r in calls)
+    memory = _host_coverage(control / "host-samples.jsonl")
+    if memory["host_process_observations"] and not memory["host_full_memory_observations"]:
+        issues.append("host_memory_unavailable")
+    if any(event["duration_ns"] is None for event in events):
+        issues.append("incomplete_interval")
+    if any(not call["before_snapshot_id"] or not call["after_snapshot_id"] for call in calls):
+        issues.append("missing_tool_snapshots")
+    if any("docker_exec_id" not in call for call in calls):
+        issues.append("unmatched_docker_exec")
+    if any(c.get("observation_event_id") is None for c in calls):
+        issues.append("missing_tool_observation")
+    measured = {c["request_id"] for c in contexts if "message_count" in c}
+    if {r["request_id"] for r in requests} - measured:
+        issues.append("missing_context")
+    return {
+        **memory,
+        "runtime_event_count": len(events), "open_intervals": sum(r["duration_ns"] is None for r in events),
+        "model_turn_count": len(groups["model_turn"]), "model_request_count": len(groups["model_request"]),
+        "context_snapshot_count": sum(c.get("message_count") is not None for c in contexts),
+        "tool_proposed_count": proposed.total(), "tool_execution_count": len(calls),
+        "tool_proposed_matched": (proposed & observed).total(),
+        "tools_with_periodic_samples": sum(bool(c.get("periodic_sample_lines")) for c in calls),
+        "tools_with_extra_process_sampled": sum(bool(c.get("samples_with_extra_process")) for c in calls),
+        "tool_snapshot_pairs": sum(bool(c["before_snapshot_id"] and c["after_snapshot_id"]) for c in calls),
+        "docker_exec_count": len(executions), "docker_exec_matched": sum("docker_exec_id" in c for c in calls),
+        "issues": sorted(set(issues)),
+    }

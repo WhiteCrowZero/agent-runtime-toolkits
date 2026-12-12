@@ -42,6 +42,14 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-ag
 
 项目根目录的 .env 由 MODEL_API_KEY_ENV 选择 BIGMODEL_API_KEY、DEEPSEEK_API_KEY 或 OPENAI_API_KEY。密钥只传给 Mini-SWE 进程。完整步骤、任务覆盖和后续适配接口见 [外部 Harness 接入指南](docs/harness-integration.md)。
 
+默认 Mini-SWE 配置会同时采集主机进程树的 PSS、USS、RSS 构成与 swap，监听任务容器 Docker exec 事件，并在每次工具调用前后另取 cgroup 快照。新运行的 `instances/<instance_id>/` 按用途分组。
+
+- `trace/` 中，`events.jsonl` 统一保存时间、状态和错误。模型、上下文和工具明细各存一处。分析工具时，从 `tool-calls.jsonl` 按 `event_id` 关联执行区间。
+- `resources/` 的 `container.json` 一次记录启动时读到的容器限额。周期样本、终态和工具快照只采动态指标。用调用行的 `before_snapshot_id` 和 `after_snapshot_id` 对应快照行的 `snapshot_id`。
+- `native/` 保存 Harness 原生轨迹、配置和日志。
+
+采集质量只看 `result.json` 的 `coverage`，周期采集器的样本数、开销和停止原因看 `resources/sampler-receipt.json`。采集来源、时间窗口与开销见[数据契约](docs/data-contract.md#3-当前采集数据)。外部 Mini-SWE checkout 无需修改。
+
 ## 科研 Harness 小任务
 
 Ubuntu / WSL2 中已准备 Harbor 0.28.0 后，可以用本地固定响应验证 Terminus-2、容器采集和独立验收：

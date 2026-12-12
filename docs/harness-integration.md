@@ -42,19 +42,45 @@ uv run --locked agent-runtime-toolkits verify mini-swe-smoke/<run_id>
 
 The smoke task checks connectivity and lifecycle, so measurement_eligible is false. Use a fixed benchmark set and repeated runs before interpreting resource measurements.
 
-The toolkit starts the sampler and checks the initial cgroup limits before releasing Mini-SWE to execute tools. The sampler writes as the owner of the run's control directory and runs outside the measured cgroup. The toolkit takes the terminal snapshot after the Harness exits, then stops the sampler and removes the labeled task container. Mini-SWE archives retain the sampler's raw `control/samples.raw.jsonl`; they do not create `resource-samples.raw.jsonl` copies or normalized `resource-samples.jsonl` streams. Sample coverage and collector overhead remain in `result.json`. If the container disappears early, the archive marks collection as partial and labels any retained last periodic sample with `cgroup_end_source = "last_periodic_sample"`. Check `result.json` for collection status, sample coverage, and sampler errors. The CLI exit code continues to reflect Harness execution and independent task validation.
+The toolkit starts the sampler and checks the initial cgroup limits before releasing Mini-SWE to execute tools. The sampler writes as the owner of the run's control directory and runs outside the measured cgroup. The toolkit takes the terminal snapshot after the Harness exits, then stops the sampler and removes the labeled task container. The live `control/` directory is private to collection. After the writers stop, periodic samples move unchanged to `resources/container-samples.jsonl` and `resources/host-samples.jsonl`. Requested limits live in `config.resolved.json`. The sampler reads the effective limits once into `resources/container.json`. This assumes fixed limits throughout the run. The first periodic line usually serves as the baseline. A separate terminal read goes to `resources/cgroup-end.json`. If that read fails, collection is partial and `coverage.cgroup_end_line` references the last valid periodic line when available. The sampler reports its count, overhead and stop reason in `resources/sampler-receipt.json`. Check `result.json` for collection status, sample coverage, and sampler errors. The CLI exit code continues to reflect Harness execution and independent task validation.
+
+## Reading new runs
+
+Inside `instances/<instance_id>/`, start with `trace/tool-calls.jsonl`. Join `before_snapshot_id` and `after_snapshot_id` to `snapshot_id` in `resources/tool-snapshots.jsonl`. Each row contains the complete raw `snapshot`, its `boundary` and the execution's `tool_event_id`. Retain rows with null links as unassigned evidence. The `periodic_sample_lines` values index `resources/container-samples.jsonl` from 1. Read duration, status and errors from `trace/events.jsonl` by `event_id`. Use `dispatch_event_id` for the enclosing dispatch and `docker_exec_id` for the Docker interval and exit code. Join usage from `model-requests.jsonl` to message sizes from `context-snapshots.jsonl` by `request_id`. Config, logs and original artifacts live under `native/`.
+
+Tool completion still uses atomic per-request replies. The runner packs these replies only during finalization, checks every payload and link, and publishes the stream before removing individual replies. An incomplete run may retain raw data in `control/`. Inspect `result.json` at `coverage.trace.issues` before analysis. Successful, fully collected runs discard their temporary boundary logs, copied native artifacts, overlay and ready marker after sealing.
+
+## Runtime observations
+
+The default Mini overlay loads the toolkit's `ObservedLiteLLMModel` through Mini's model class setting. The existing `ObservedDockerEnvironment` delegates commands and completion handling to upstream Mini. Both run in the Harness process. They record metadata without changing upstream source, requests, commands, retry policy or network routing. The integration has been exercised with Mini 2.4.6. If you replace the model or change Mini's preparation and request methods, verify the attempt and context counts again.
+
+The external sampler handles the host process tree, periodic cgroup records and separate per-call snapshots. A second external Docker CLI process subscribes to this container's exec start and exit events. Look at `coverage.trace` for actual counts. See the [data contract](data-contract.md#3-当前采集数据) for stream names, timing and overhead. The configured memory limit applies to the task container only.
+
+To test the default integration without a cloud key, use a prepared Mini virtualenv, Docker with cgroup v2 and the local task image. The test drives Mini with a loopback fixture, uses a temporary configuration and cleans up its temporary archive.
+
+~~~bash
+ART_TEST_MINI_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_harness_observation.py -v
+~~~
 
 ## Adding another Harness
 
 Implement an adapter in src/agent_runtime_toolkits/harnesses/<name>.py that satisfies HarnessAdapter in harnesses/base.py:
 
-1. inspect_source validates the external checkout and records its version and revision without copying or modifying it.
+1. inspect_source validates the external checkout and records its version without copying or modifying it.
 2. render_config overlays project-owned settings and inserts run-specific labels, workspace and limits.
 3. build_command creates the external Harness command.
 4. build_environment receives only the selected model profile/key and minimal base environment.
 5. task_container_role identifies the labeled workload container for shared Docker/cgroup sampling.
-6. native_artifacts maps native outputs into the common archive.
+6. native_artifacts maps native outputs to paths relative to the instance’s `native/` directory.
 
 Register it in harnesses/__init__.py and add an experiment TOML under configs/harnesses/. Keep Harness-specific overlays in the toolkit project. The common runner handles model-key selection, unique run/workspace IDs, timeout, Docker identity and limit checks, host and container sampling, secret redaction, validation, status and archive sealing.
 
 The first shared runner assumes one labeled Docker workload container per run. A Harness using host-local tools or several containers needs an explicit adapter and collection-scope extension before its measurements can be compared.
+
+
+Within that boundary, new adapters inherit host memory, runner intervals, periodic cgroup counters and Docker exec observation without any plugin. Changing the task requires no observation changes. Docker events cannot reveal message history, model attempts or the logical tool ID. These streams may be empty for an adapter without semantic events.
+
+For semantic events, pass through the runner's `ART_BOUNDARIES` path, or translate native events into this file in the adapter. Use the shared `Recorder` with `source="harness_plugin"` and the runner host's monotonic clock. Set `turn` and a per-attempt `request_id` before recording context and request spans. Report counts and sizes only. Avoid forwarding these paths and secrets to the task container. The supplied Mini observer assumes serial turns. A concurrent adapter must keep per-call state independent and supply stable IDs.
+
+- An adapter with `observes_model = True` should emit `model_turn`, `context_measure`, `model_request` and `parse_actions` as in `mini_swe_model.py`.
+- An adapter with `observes_tools = True` enables the sampler request directory. Use the shared `request_snapshot()` before and after a nested `tool_execute` interval inside `tool_dispatch`. Record `tool_call_id` on both, plus `format_observations` for the results. See `mini_swe_environment.py`. Only enable this mode for tools in the observed container.

@@ -12,6 +12,8 @@ from agent_runtime_toolkits.harnesses.config import HarnessConfig
 class MiniSweAgentAdapter:
     harness_id = "mini-swe-agent"
     task_container_role = "mini-swe-task"
+    observes_model = True
+    observes_tools = True
 
     def inspect_source(self, path: Path) -> HarnessSource:
         path = path.resolve()

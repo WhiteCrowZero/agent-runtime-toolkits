@@ -6,12 +6,10 @@ WireMock 的 `provider-usage.json` 保存每次请求的响应状态、末帧用
 
 ## 1. 路径、标识与持久化
 
+实例部分以默认 Mini-SWE 的新运行举例。归档布局版本 `manifest.harness_layout_version = 3` 独立于各数据流的 `schema_version`。其他运行入口按各自契约写入。
+
 ```text
 runs/<experiment_id>/
-  experiment.json
-  batches/<batch_id>/
-    plan.json
-    attempts.jsonl
   <run_id>/
     manifest.json
     config.resolved.json
@@ -19,33 +17,50 @@ runs/<experiment_id>/
     inputs.json
     result.json
     instances/<instance_id>/
-      native-events.jsonl
-      stderr.log
-      events.jsonl
-      control/samples.raw.jsonl
-      cgroup-start.json
-      cgroup-end.json
-      model-usage.jsonl
-      diagnostics/
-    validation/
-    replay/
+      native/
+        agent-config.resolved.yaml
+        trajectory.json
+        stdout.log
+        stderr.log
+      trace/
+        events.jsonl
+        model-requests.jsonl
+        context-snapshots.jsonl
+        tool-calls.jsonl
+      resources/
+        container.json
+        host-samples.jsonl
+        container-samples.jsonl
+        tool-snapshots.jsonl
+        cgroup-end.json
+        sampler-receipt.json
 ```
 
 - 一个 `experiment_id` 是一个实验组。一次尝试生成独立 `run_id`。实例的标识在运行内唯一。原生会话 ID、容器 ID、PID、进程启动时间和 cgroup 的定位通过实例记录关联。运行 ID 不注入可见的任务输入。复跑可用 `retry_of`、配置、任务和样本引用回查。
-- `manifest.json` 保存版本、运行 ID、生命周期、阶段时间和文件角色。`config.resolved.json` 保存解析后的配置。`environment.json` 保存硬件、版本、路径类型和能力矩阵。`inputs.json` 保存任务、目录快照、镜像、验证器和 Replay 的稳定引用。
-- 当前归档保存采集器产生的原始样本、终态快照和运行元数据；不生成归一化的 `resource-samples.jsonl`，也不在归档流程中计算资源样本的派生汇总。`validation/` 保存判定和证据。`replay/` 保存样本清单、回放兼容性、命中与失配记录。
+- 新的外部 Harness 归档中，各运行级文件按下表分工。批次计划、独立验证目录和回放资料仅在相应实验中出现。
+
+| 根目录文件 | 职责 |
+| --- | --- |
+| `manifest.json` | 运行与实例标识、生命周期、时钟锚点、布局版本、文件清单和封存核对用的快照总行数。 |
+| `config.resolved.json` | 解析后的实验参数，含 Harness 路径和版本、模型、工作区、镜像名、采样周期、请求的资源预算及原生配置路径。 |
+| `environment.json` | 实测主机环境、Docker 引擎与本地镜像身份。 |
+| `inputs.json` | 任务文本、独立验收目标文件和期望内容。 |
+| `result.json` | 执行、验收、采集结论和错误，含运行总耗时、资格标记与唯一的 `coverage`。 |
+
 - 归档引用使用相对于归档根的路径或稳定标识。迁移或外部分析应保留运行 ID 与输入来源，避免把派生数据误认为原始证据。
 
 ## 2. 记录与状态
 
+下表描述通用字段。外部 Harness 的流和文件分工以第 3 节为准。
+
 | 记录 | 最小字段 |
 | --- | --- |
-| Manifest | `schema_version`, `experiment_id`, `run_id`, `lifecycle`, `created_at_utc`, `clock_anchor`, `instances`, `artifacts`, `coverage`。 |
+| Manifest | `schema_version`, `experiment_id`, `run_id`, `lifecycle`, `created_at_utc`, `clock_anchor`, `instances`, `artifacts`。部分其他入口也写入 `coverage`。 |
 | Record envelope | 流内 `seq` 从 1 开始单调递增，含 `schema_version`, `run_id`, `instance_id`, `t_mono_ns`, `source`, `source_ref`。整机和父组记录的 `instance_id` 为 null，来源记录设备或组。UTC 对应关系通过 `clock_anchor` 保留。 |
 | Event | `event_id`, `kind`, `phase`, `session_id`, `request_id`, `tool_call_id`, `parent_event_id`, `origin_t`, `timing_quality`, `attributes`。只归一化可确定的字段，原生事件始终可回查。 |
 | Raw sample | 由采集器按原始格式保存，并与 `result.json`、`runtime-observation.json` 等来源元数据关联。当前不转换为统一的 Resource sample 行。 |
 | Usage | `mode`, `model`, `grain`, `request_id` 或 `turn_id`, `raw_usage`, `normalized_usage`, `normalization_version`。请求、轮次和实时增量保留原始粒度。 |
-| Result | `execution_status`, `validation_status`, `collection_status`, `replay_status`, `launched`, `exit_code`, `signal`, `flags`, `timing`, `coverage`, `summary`, `errors`。并发时含每实例结果，运行级结论保留其来源。 |
+| Result | `execution_status`, `validation_status`, `collection_status`, `replay_status`, `launched`, `exit_code`, `signal`, `flags`, `timing`, `coverage`, `errors`。部分其他入口含 `summary`。并发时含每实例结果，运行级结论保留其来源。 |
 
 `t_mono_ns` 为相对本次运行锚点的整数纳秒。`origin_t` 保留来源的原始时间、时钟域和精度。事件对齐使用已证明可映射的时钟，否则退到接收时间且标作 `received`。未知的起止值留空。所有数值存储标准整数单位，比例另注明无量纲。
 
@@ -60,11 +75,62 @@ runs/<experiment_id>/
 
 `launched` 以受试启动握手为准。环境不合格而未启动的尝试单独计数。已启动测量尝试后来失败仍计入任务成功率分母。
 
-Mini-SWE 的周期数据以原始 `control/samples.raw.jsonl` 保存；运行器也保留 cgroup 起止快照和采集器回执。当前不会把周期快照转换为统一指标行，也不会据此生成资源汇总文件。
-
 ## 3. 当前采集数据
 
-运行器目前只保存采集器原始输出、运行状态、时间、覆盖信息及已有来源明确提供的摘要字段。采样点的计数器差值、峰值、跨实例资源对齐和统计汇总不在当前归档流程中计算；需要这些指标时，可在外部分析原始归档，并保留来源运行引用。
+### 外部 Harness
+
+以下约定适用于新生成的 `harness run` 归档。表中路径均相对于 `instances/<instance_id>/`。Harbor 的原生与回放文件继续采用各自的契约。
+
+| 数据 | 来源与范围 |
+| --- | --- |
+| `native/agent-config.resolved.yaml` | 实际交给 Mini 的项目配置覆盖文件，保留 Docker 参数等原生写法。 |
+| `native/trajectory.json` | Harness 生成的轨迹，供回看消息、命令及原生结果。 |
+| `native/stdout.log`、`native/stderr.log` | 进程的标准输出和错误输出，供诊断。原生文件可能包含相交内容，分析时不将其另计为调用。 |
+| `resources/container.json` | 容器 ID、初始 PID、目标与采集器 cgroup 路径和一次实读的 `limits`。 |
+| `resources/host-samples.jsonl` | psutil 从启动进程向下遍历当时仍能观察到的后代。外部 Harness 使用 `scope=harness_host_process_tree`，按 `pid` 和 `create_time_s` 识别进程。Mini 的样本包含 uv、Python 和可见的 Docker CLI 子进程。 |
+| `resources/container-samples.jsonl` | 任务容器 cgroup 周期样本，采集器在组外。默认 200 ms。原始计数器、可用性和可见进程保留。 |
+| `resources/tool-snapshots.jsonl` | 同一常驻采集器按请求另取的原始快照。引用由工具记录给出，独立于周期样本计数。 |
+| `resources/cgroup-end.json` | Harness 退出后、清理任务容器前独立读取的动态终态。读不到时不生成。 |
+| `resources/cgroup-start.json` | 仅在周期启动失败、按需补采起点成功时生成。 |
+| `resources/sampler-receipt.json` | 常驻采集器的实际样本数 `samples`、停止原因 `stop_reason`、CPU 时间和峰值 RSS。 |
+| `trace/events.jsonl` | 运行器、项目侧观测插件和 Docker 实际执行区间，统一记录时间、状态和错误，按起点排序。只有终点时使用终点排序。 |
+| `trace/model-requests.jsonl` | 每次进入模型客户端的尝试，记录模型、尝试序号、响应标识和可用的 Token 用量，保留失败尝试。 |
+| `trace/context-snapshots.jsonl` | 每次请求前已准备好的消息列表的大小、角色构成和当时轨迹大小。用量通过请求 ID 查询。 |
+| `trace/tool-calls.jsonl` | 每次进入工具执行接口的调用，记录命令和结果大小、环境返回码、格式化回执、截断、快照等待及关联键。 |
+
+**固定预算。** `config.resolved.json.resources` 记录请求值。启动时在任务容器的 cgroup 读取一次 `cpu.max`、`memory.max`、`memory.swap.max`、`pids.max`，把内核原文与可用性写入 `resources/container.json` 的 `limits`，核对结果放在 `result.json` 的 `coverage.limits_verified`。之后的周期、工具和结束采样均跳过这四项。运行中外部调整限额不会被跟踪。`memory.peak`、`pids.peak` 等动态高水位仍按时间采集。
+
+**起止引用。** 查看 `result.json` 中的 `coverage`。通常 `cgroup_start_source=first_periodic_sample`，`cgroup_start_line=1`。独立补采的起点或独立采到的终态标为 `on_demand`。终态不可读时，`cgroup_end_source=last_periodic_sample` 和 `cgroup_end_line` 引用最后一条有效周期记录，采集标为部分完成。无可用读数时来源与行号留空。引用均指向 `resources/container-samples.jsonl`，不复制样本。数值相等的独立读数仍各自保留。
+
+**快速关联。** 多个运行一起分析时，先按 `run_id` 和 `instance_id` 分组，再按下列键关联。工具 ID 可重复，同一次执行的稳定标识为 `event_id`。
+
+| 从工具调用行出发 | 对应数据 |
+| --- | --- |
+| `event_id` | `trace/events.jsonl` 的 `event_id` 和工具快照的 `tool_event_id` |
+| `dispatch_event_id`、`docker_exec_id`、`observation_event_id` | 分别关联 `trace/events.jsonl` 的调度、Docker 执行和回执格式化区间。关联失败时可缺失 |
+| `request_id` | 同一次模型请求及其上下文，可进一步按 `turn_id` 组合重试 |
+| `before_snapshot_id`、`after_snapshot_id` | `resources/tool-snapshots.jsonl` 的 `snapshot_id`，分别对应 `boundary=before`、`after` |
+| `periodic_sample_lines` | `resources/container-samples.jsonl` 中从 1 起算的行号 |
+
+**工具快照流。** 一行对应一次快照，外层含 `seq`、运行和实例 ID、快照 ID、关联的工具事件、调用、轮次、请求和边界。完整原始对象保留在 `snapshot`，例如 `snapshot.files["memory.current"].text`。按 `snapshot.t_mono_ns` 及快照 ID 排序。以关联键为准，行的相邻关系不能证明配对。无工具时该流为空。未收到回执的调用对应 ID 为 null，迟到且无法关联的快照保留原值，关联字段为 null。
+
+运行中的 `control/` 用于采集同步。每次请求仍通过单文件原子发布确认。停止采集后，周期文件仅移动并更名，内容和行序不变。封存前核对快照集合、原始内容、关联键与顺序，再发布 JSONL 并清理已经核对的临时文件。快照核对失败时保留单文件，标记采集不完整。异常中断时检查 `control/` 以及 `coverage.trace.issues`。正常封存的 `manifest.tool_snapshot_count` 含未关联记录。封存前和 CLI `verify` 均检查明细与时间线的对应关系、快照行数、顺序和工具引用，原始内容的逐条比对只在封存前执行。
+
+**主机内存。** 所有值以字节保存。保留 `rss_bytes`，从 Linux `/proc/<pid>/status` 取 `rss_anon_bytes`、`rss_file_bytes`、`rss_shmem_bytes`。从 `smaps_rollup` 取 `pss_bytes`，以 Private_Clean、Private_Dirty 和可用的 Private_Hugetlb 之和计算 `uss_bytes`。`swap_bytes` 优先取 rollup 的 Swap，缺少时使用 status 的 VmSwap，`swap_source` 区分口径。无法读取的项为 null，`memory_availability` 按来源标明原因。进程退出或权限不足时保留可读项。读取并非原子操作，`read_duration_ns` 记录遍历时间。RSS 包含共享页，容器限制仅约束任务容器，主机和容器分别分析。
+
+**时钟与层级。** 四条 trace 流的 `seq` 各自从 1 开始。三张明细表的 `event_id` 分别对应时间线中的 `model_request`、`context_measure`、`tool_execute`，各自一一对应。仅 `events.jsonl` 中的区间使用 `phase`、`status`、`start_mono_ns`、`end_mono_ns`、`duration_ns`，字段直接放在行内。时间相对 manifest 的时钟锚点，`origin_t` 保留原始时钟与时间。`parent_event_id` 表示嵌套调用或唯一匹配的 Docker 执行，其他关联使用 `turn_id`、`request_id`、`tool_call_id`。主机和插件采用主机单调时钟。Docker 事件使用守护端 UTC 与锚点之差，标为 `utc_mapped`。时钟偏差可能造成错配或漏配，关联只能作为时间证据。原始样本的 `t_mono_ns` 保持各自时钟域的原值，跨域比较用 `t_utc_ns`。未闭合区间的未知端点和耗时留空。嵌套区间有重叠，不能直接相加。
+
+**模型与上下文。** 默认 Mini 配置记录 `model_init`、`container_start`、`wait_for_sampler`、`model_turn`、`context_prepare`、`context_measure`、`model_request`、`parse_actions`、`tool_dispatch`、`tool_execute` 与 `format_observations`。运行器还记录进程启动、采集器启动、放行、终态快照、容器清理与独立验收等区间。`model_turn` 包含 Mini 的重试退避和解析，`request_id` 为轮次和尝试序号组合，`attempt` 从 1 开始。`model_request` 计量 LiteLLM 调用的端侧耗时。SDK 内部重试、网络首字节、首 Token 和服务端推理时间没有独立观测。可用时保留服务方请求 ID、响应 ID、输入、输出、总量、缓存及推理 Token。费用在成功的模型轮次上记录。
+
+`context_bytes` 为传给客户端的 messages 按紧凑 UTF-8 JSON 计算的字节数，包含列表括号及分隔符。`message_count_by_role` 和 `message_bytes_by_role` 分角色统计消息数与消息对象字节数，后者不含列表开销。不含客户端额外的工具定义和 HTTP 头。请求 Token 用量来自响应，两种度量独立。`trajectory_bytes_at_request` 为当时已落盘的轨迹文件大小。上下文测量本身单独计时，`context_measure` 包含为计量所做的序列化，不能当成模型客户端的序列化耗时。
+
+**工具。** `tool_dispatch` 包含同步请求前后快照的等待时间，`before_wait_ns` 和 `after_wait_ns` 单列。常驻采集器在两次周期采样间约每 5 ms 检查请求，插件每次最多轮询约 100 ms，失败留空并继续任务。`tool_execute` 包含 Docker CLI 和 Mini 的环境调用，排除上述快照等待。`docker_exec` 来自隔离容器的 exec_start / exec_die 实时订阅，只在时间窗唯一包含且无歧义时关联。Bash 中的多个子命令共用一次 exec。各项耗时包含对应观察边界内的开销。
+
+- `returncode` 是环境执行结果，Docker 的返回码取关联的 `docker_exec` 事件的 `returncode`，`observation_returncode` 为消息占位或回执。Mini 正常提交标为 `submitted`，其观察占位值 -1 单独保留。失败、超时与提交分开计算。只有模型提出的动作可在 `parse_actions.tool_call_ids` 中核对，未进入执行接口的动作不产生虚构的执行区间。无法关联到调用的格式化回执保留在 `format_observations.unmatched_observations`。
+- `command_bytes`、`combined_output_bytes` 和 `observation_bytes` 分别衡量命令、合并标准输出与错误后的文本、格式化回执的 UTF-8 大小。仅在模板提供证据时记录 `elided_chars`，且首尾与原文匹配后才记录 `elided_bytes`。新事件流不复制命令、提示词和输出正文。
+- 通过 `before_snapshot_id`、`after_snapshot_id` 取到的原始快照可用于离线计算容器窗口内的 CPU、I/O 等计数差。期间如有其他工作也会计入。`memory.peak` 为容器累计高水位，不可用两次峰值之差代表单个工具的峰值。`periodic_sample_lines` 以 1 为首行，按 UTC 关联落在执行区间的周期点。`samples_with_extra_process` 统计看到容器初始 PID 以外进程的样本数，无法证明该进程属于指定命令。
+
+**质量。** `result.json` 的 `coverage.trace` 分开报告主机样本、完整内存记录与跳过数、模型轮次与请求、上下文、解析动作与执行次数、快照对数、周期命中、Docker exec 及匹配数。`issues` 记录不完整区间、采集失败等问题，存在问题时整体采集标为 partial。周期覆盖率仍仅描述周期采样。成功退出、独立验收和采集质量各自记录。原有采集器回执只统计常驻 cgroup 采集进程，不含观察插件、主机采样线程或 Docker 订阅的全部成本。当前没有通用资源汇总或跨实例对齐报告。
 
 ## 4. 封存与隐私
 

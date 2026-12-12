@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_runtime_toolkits.harness_runner import _dotenv, _last_periodic_snapshot, _wait_for_sampler
+from agent_runtime_toolkits.harness_runner import _dotenv, _last_periodic_line, _wait_for_sampler
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.config import load_harness_config
@@ -81,7 +81,7 @@ class HarnessIntegrationTests(unittest.TestCase):
                 _wait_for_sampler("b" * 64, Path(directory) / "sampler-ready")
             self.assertTrue(docker.call_args.kwargs["include_stderr"])
 
-    def test_last_periodic_snapshot_skips_unavailable_counters_and_incomplete_lines(self):
+    def test_last_periodic_line_skips_unavailable_counters_and_incomplete_lines(self):
         with tempfile.TemporaryDirectory() as directory:
             raw = Path(directory) / "samples.raw.jsonl"
             raw.write_text(
@@ -90,7 +90,7 @@ class HarnessIntegrationTests(unittest.TestCase):
                 '{"t_mono_ns": ',
                 encoding="utf-8",
             )
-            self.assertEqual(_last_periodic_snapshot(raw)["t_mono_ns"], 1)
+            self.assertEqual(_last_periodic_line(raw), 1)
 
 
 if __name__ == "__main__":
