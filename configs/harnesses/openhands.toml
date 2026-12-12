@@ -1,0 +1,34 @@
+schema_version = 1
+experiment_id = "openhands-smoke"
+harness_id = "openhands"
+source_path = "../../../harnesses/openhands"
+agent_config = "agents/openhands.json"
+workspace_root = "../../workspaces/openhands"
+environment_image = "python:3.12-slim"
+task_timeout_s = 120
+collection_interval_ms = 200
+model_cost_limit = 0.05
+model_step_limit = 4
+
+[resources]
+cpu_millis = 1000
+memory_mib = 1024
+swap_mib = 0
+pids_max = 128
+
+[model_profiles.BIGMODEL_API_KEY]
+model_name = "bigmodel/glm-5.3-flash"
+api_key_env = "BIGMODEL_API_KEY"
+
+[model_profiles.DEEPSEEK_API_KEY]
+model_name = "deepseek/deepseek-flash"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[model_profiles.OPENAI_API_KEY]
+model_name = "openai/gpt-4o"
+api_key_env = "OPENAI_API_KEY"
+
+[smoke]
+task = "Create RESULT.txt in the current directory containing exactly two bytes, OK, without a trailing newline. Verify the file has two bytes and contains OK, then finish."
+expected_file = "RESULT.txt"
+expected_content = "OK"

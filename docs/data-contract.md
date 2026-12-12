@@ -95,8 +95,9 @@ runs/<experiment_id>/
 | --- | --- |
 | `native/agent-config.resolved.yaml` | 实际交给 Mini 的项目配置覆盖文件，保留 Docker 参数等原生写法。 |
 | `native/trajectory.json` | Mini 的原生轨迹。 |
-| `native/agent-config.resolved.json` | Pi 的模型配置、容器参数、工作目录和轮次限制。 |
+| `native/agent-config.resolved.json` | Pi 或 OpenHands 的模型配置、容器参数、工作目录和轮次限制。 |
 | `native/session.jsonl`、`native/exit.json` | Pi 原生会话，以及适配器记录的状态、原生停止原因、模型轮数和预估费用。异常中断时可能缺失。 |
+| `native/events.jsonl`、`native/exit.json` | OpenHands SDK 事件流及退出记录。后者含适配器状态 `status`、SDK 停止原因 `reason`、模型轮数 `turns` 和可用时的累计费用 `cost`（美元）。SDK 的 `finish` 不产生容器工具快照。 |
 | `native/stdout.log`、`native/stderr.log` | 进程的标准输出和错误输出，供诊断。原生文件可能包含相交内容，分析时不将其另计为调用。 |
 | `resources/container.json` | 容器 ID、初始 PID、目标与采集器 cgroup 路径和一次实读的 `limits`。 |
 | `resources/host-samples.jsonl` | psutil 从启动进程向下遍历当时仍能观察到的后代。外部 Harness 使用 `scope=harness_host_process_tree`，按 `pid` 和 `create_time_s` 识别进程。Mini 的样本包含 uv、Python 和可见的 Docker CLI 子进程。 |

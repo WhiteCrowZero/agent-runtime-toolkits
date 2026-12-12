@@ -13,7 +13,7 @@ Agent Runtime Toolkits 是一套用于运行和观测 AI Harness 实验的工具
 | [实现说明](docs/implementation-spec.md) | 当前 CLI、配置和运行生命周期概览 |
 | [实验数据契约](docs/data-contract.md) | 持久化目录、字段、回放样本和失败恢复 |
 | [参考材料与复用决策](docs/references.md) | 科研项目、系统工具和各来源对设计的影响 |
-| [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent、Pi Coding Agent 和 Harness 接入契约 |
+| [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent、Pi Coding Agent、OpenHands SDK 和 Harness 接入契约 |
 
 ## 骨架快速开始
 
@@ -33,7 +33,7 @@ uv run --locked python -m unittest discover -s tests -v
 
 ## 外部 Harness
 
-在 WSL Ubuntu 中从本项目根目录运行。项目管理实验 TOML、模型选择、工作区、采样和归档。Mini-SWE-agent 和 Pi 的源码留在外部 checkout。
+在 WSL Ubuntu 中从本项目根目录运行。项目管理实验 TOML、模型选择、工作区、采样和归档。Mini-SWE-agent、Pi 和 OpenHands 的源码留在外部 checkout。
 
 ~~~bash
 uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/mini-swe-agent.toml
@@ -46,6 +46,13 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-ag
 uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/pi.toml
 uv run --locked agent-runtime-toolkits harness run configs/harnesses/pi.toml
 ~~~
+
+OpenHands 使用 [openhands.toml](configs/harnesses/openhands.toml)。需要在 `../harnesses/openhands` 的 `.venv` 中安装该仓库的 OpenHands SDK。主机运行 SDK，shell 命令在单个断网容器里执行。下面第一条命令检查配置，第二条会调用所选模型。无需线上额度的[离线验收](docs/harness-integration.md#openhands-sdk)使用本地模拟响应。
+
+```bash
+uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/openhands.toml
+uv run --locked agent-runtime-toolkits harness run configs/harnesses/openhands.toml
+```
 
 项目根目录的 `.env` 由 `MODEL_API_KEY_ENV` 选择 BIGMODEL_API_KEY、DEEPSEEK_API_KEY 或 OPENAI_API_KEY。只有主机上的 Harness 获得所选密钥。Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `exit.json`。工具、运行限制及验证说明见[接入指南](docs/harness-integration.md#pi-coding-agent)。
 
@@ -70,7 +77,7 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/pi.toml
 
 ```bash
 agent=configs/harnesses/mini-swe-agent.toml
-# 切换到 Pi 时改为 agent=configs/harnesses/pi.toml
+# 切换时使用 agent=configs/harnesses/pi.toml 或 agent=configs/harnesses/openhands.toml
 uv run --locked agent-runtime-toolkits harness run "$agent" --task-config configs/tasks/tb21.toml --task-id regex-log
 uv run --locked agent-runtime-toolkits harness run "$agent" --task-config configs/tasks/swe-lite.toml --task-id django__django-11049
 ```
@@ -79,7 +86,7 @@ uv run --locked agent-runtime-toolkits harness run "$agent" --task-config config
 
 ### 批量运行
 
-矩阵默认使用 Mini-SWE。将矩阵里的 `harness_config` 改为 `"../harnesses/pi.toml"` 即可切换到 Pi，任务列表和评分脚本保持不变。
+矩阵默认使用 Mini-SWE。将矩阵里的 `harness_config` 改为 `"../harnesses/pi.toml"` 或 `"../harnesses/openhands.toml"` 即可切换到 Pi 或 OpenHands，任务列表和评分脚本保持不变。
 
 - [harness-tasks.toml](configs/matrices/harness-tasks.toml) 显式列出两题，可增删条目。
 - [first-batch.toml](configs/matrices/first-batch.toml) 直接使用两个数据集的 `first-batch/tasks.txt`。每行一个任务 ID，忽略空行和以 `#` 开头的行。保留顺序及重复项。只跑一个数据集时，删除矩阵里另一个数据集的条目。

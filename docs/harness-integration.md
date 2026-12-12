@@ -63,6 +63,19 @@ Pi uses the same project key selector as Mini. The provider entries in [pi.json]
 
 The SDK keeps the model and session on the host. The adapter redirects Pi's read, write, edit and bash operations to the single disconnected task container. File tools target text and read at most 32 MiB per file. Tools run sequentially for unambiguous resource attribution. User extensions, skills, host context files, automatic retries, and compaction are disabled. The host uses Pi's CLI HTTP dispatcher for proxy settings. Model credentials and control paths stay out of Docker. The runner preserves the original submission and scoring flow.
 
+## OpenHands SDK
+
+Use the SDK workspace at `../harnesses/openhands` with its own `.venv/bin/python` and the local SDK installed there. The adapter was tested with SDK 1.68.0 and Python 3.13. The host runs an SDK Agent and Conversation. The only task tool is `shell`, which runs each command in a fresh `sh` in the same disconnected container. It reports the first 32 KiB of combined output, the omitted byte count and the exit code. Files persist between commands. The SDK's `finish` action completes the conversation without a Docker exec.
+
+~~~bash
+uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/openhands.toml
+ART_TEST_OPENHANDS_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_openhands.py -v
+~~~
+
+The test uses a loopback Chat Completions fixture, Docker with cgroup v2 and the local `python:3.12-slim` image. It covers successful completion, iteration and cost limits, file validation, snapshots and archive integrity. For a live smoke task, replace `check-config` with `run`. Add either dataset configuration below or use `harness_config = "../harnesses/openhands.toml"` in a matrix.
+
+The project selector supplies one key. [openhands.json](../configs/harnesses/agents/openhands.json) maps the profile's full model name to a Chat Completions endpoint and estimated USD per input and output token. The SDK receives the model ID without the project provider prefix through its OpenAI-compatible transport. Calls are non-streaming with SDK retries disabled. The SDK checks the budget after a step, so one call can overshoot. If the SDK records no charge, the adapter uses token counts and the configured rates. Missing usage in that case stops the run. Check `native/exit.json` for `Completed`, `LimitsExceeded` or `Error` and the SDK reason. The adapter observes the synchronous SDK transport, so rerun the fixture when changing SDK versions.
+
 ## Benchmark tasks and submission capture
 
 Use `--task-config configs/tasks/tb21.toml` or `--task-config configs/tasks/swe-lite.toml` with `harness check-config` or `harness run`. Override the default instance with `--task-id`. The task config owns the instruction, working directory and budget. The CLI rejects combinations with `--task`, `--workspace` or `--expect-*`. The runner requires a local task image pinned in `first-batch/pulled-images.tsv` and uses the separate `python:3.12-slim` image for collection.

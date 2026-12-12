@@ -2,9 +2,10 @@
 
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses.mini_swe_agent import MiniSweAgentAdapter
+from agent_runtime_toolkits.harnesses.openhands_adapter import OpenHandsAdapter
 from agent_runtime_toolkits.harnesses.pi import PiAdapter
 
-ADAPTERS = {"mini-swe-agent": MiniSweAgentAdapter(), "pi": PiAdapter()}
+ADAPTERS = {"mini-swe-agent": MiniSweAgentAdapter(), "pi": PiAdapter(), "openhands": OpenHandsAdapter()}
 
 
 def get_adapter(harness_id: str):

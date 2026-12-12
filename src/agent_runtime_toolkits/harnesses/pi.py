@@ -5,7 +5,8 @@ from pathlib import Path
 import shutil
 
 from agent_runtime_toolkits.config import ConfigError
-from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE, HarnessSource
+from agent_runtime_toolkits.harnesses.base import HarnessSource
+from agent_runtime_toolkits.harnesses.docker_task import docker_task
 from agent_runtime_toolkits.harnesses.config import HarnessConfig
 
 
@@ -49,23 +50,8 @@ class PiAdapter:
             entry = models["providers"].get(provider)
             if entry is not None and (not isinstance(entry, dict) or entry.get("apiKey") != "$" + profile.api_key_env):
                 raise ConfigError(f"Pi provider {provider} must reference ${profile.api_key_env}")
-        resources = config.resources
-        args = [
-            "--pull=never", "--network=none", "--cpu-period", "100000",
-            "--cpu-quota", str(resources.cpu_millis * 100),
-            "--memory", f"{resources.memory_mib}m",
-            "--memory-swap", f"{resources.memory_mib + resources.swap_mib}m",
-            "--pids-limit", str(resources.pids_max),
-            "--label", f"agent-runtime-toolkits.run={run_id}",
-            "--label", f"agent-runtime-toolkits.role={self.task_container_role}",
-        ]
-        if not container_cwd:
-            args.extend(["--mount", f"type=bind,source={workspace},target=/workspace"])
-        return json.dumps({
-            "providers": models["providers"], "image": config.environment_image, "dockerArgs": args,
-            "cwd": container_cwd or "/workspace", "ready": str(runtime_dir / COLLECTION_READY_FILE),
-            "stepLimit": config.model_step_limit, "timeout": config.task_timeout_s,
-        }, indent=2)
+        task = docker_task(config, workspace, runtime_dir, run_id, self.task_container_role, container_cwd)
+        return json.dumps({"providers": models["providers"], **task}, indent=2)
 
     def build_command(self, source: HarnessSource, *, task: str, model: str,
                       config_path: Path, cost_limit: float) -> tuple[str, ...]:
