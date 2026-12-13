@@ -1,6 +1,6 @@
 # Each entry and repetition calls the selected live model.
 schema_version = 1
-experiment_id = "harness-tasks"
+experiment_id = "single-tasks"
 harness_config = "../harnesses/mini-swe-agent.toml"
 order = "round_robin"
 warmups = 0

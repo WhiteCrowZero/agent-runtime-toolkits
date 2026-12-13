@@ -19,6 +19,7 @@ class HarnessSource:
 
 class HarnessAdapter(Protocol):
     harness_id: str
+    config_suffix: str
     task_container_role: str
 
     def inspect_source(self, path: Path) -> HarnessSource: ...

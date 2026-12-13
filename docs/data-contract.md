@@ -93,7 +93,7 @@ runs/<experiment_id>/
 
 | 数据 | 来源与范围 |
 | --- | --- |
-| `native/agent-config.resolved.yaml` | 实际交给 Mini 的项目配置覆盖文件，保留 Docker 参数等原生写法。 |
+| `native/agent-config.resolved.yaml` | Mini 适配器按运行生成的覆盖配置，含观测类、模型参数、预算和容器设置。Mini 先加载外部源码的 `mini.yaml`，再加载此文件。该文件仅保存项目生成的部分。 |
 | `native/trajectory.json` | Mini 的原生轨迹。 |
 | `native/agent-config.resolved.json` | Pi 或 OpenHands 的模型配置、容器参数、工作目录和轮次限制。 |
 | `native/session.jsonl`、`native/exit.json` | Pi 原生会话，以及适配器记录的状态、原生停止原因、模型轮数和预估费用。异常中断时可能缺失。 |

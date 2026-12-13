@@ -12,7 +12,7 @@
 - 运行时准备：`harbor-prepare-agents`、`harbor-prepare-codex`、`harbor-prepare-public`
 - 归档操作：`inspect`、`verify`、`recover`
 
-运行 `uv run --locked agent-runtime-toolkits --help` 或子命令的 `--help` 查看当前参数。`run` 执行本地校准配置；外部 Harness 使用 `harness run`。批量执行和各 Harbor 命令分别接受各自的配置与录制输入，不是通用的所有 Harness 比较接口。
+运行 `uv run --locked agent-runtime-toolkits --help` 或子命令的 `--help` 查看当前参数。`run` 仍可执行用户提供的本地校准配置，仓库不再附带校准 TOML 示例。外部 Harness 使用 `harness run`。批量执行和各 Harbor 命令分别接受各自的配置与录制输入。
 
 当前 CLI **没有通用的 `compare` 或 `export` 命令**。归档保留运行原始记录；当前不生成归一化的 `resource-samples.jsonl` 或资源分析报告。历史运行记录中生成的比较报告和 CSV 是当时的产物，不表示当前 CLI 仍实现这些功能。
 
@@ -41,9 +41,9 @@ OpenHands 通过 `harnesses/openhands_adapter.py` 启动外部 SDK 环境中的 
 
 Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机调用模型，将四种工具转发到任务容器。工具串行执行，禁用自动重试和上下文压缩。`pi-observer.mjs` 在请求发送前及 Agent 事件中记录边界，沿用共享的快照协议。预算在工具轮结束时检查，单次调用可能超过预估费用上限。
 
-`harnesses/model.py` 从项目根目录 `.env` 解析模型 ID、协议、网关和估算单价，将密钥与可归档配置分开返回。`harness check-config` 与单题、批量执行共享该解析逻辑。未指定网关时由协议选择官方地址，见[统一模型配置](../README.md#统一模型配置)。Mini 使用 YAML 模板，Pi 和 OpenHands 按运行生成 JSON，各 Harness 的 TOML 只保留执行设置和预算。
+`harnesses/model.py` 从项目根目录 `.env` 解析模型 ID、协议、网关和估算单价，将密钥与可归档配置分开返回。`harness check-config` 与单题、批量执行共享该解析逻辑。未指定网关时由协议选择官方地址，见[统一模型配置](../README.md#统一模型配置)。三个适配器按运行生成配置，共用 `harnesses/docker_task.py` 生成容器参数。Mini 的加载器要求 `.yaml` 后缀，适配器用兼容 YAML 的 JSON 语法生成覆盖配置。Pi 和 OpenHands 直接使用 `.json`。`harness check-config` 只检查输入，输出中的 `agent_config` 为 null。
 
-`harness run` 在 `harness_runner.py` 管理主机采样、任务容器、常驻 cgroup 读取器和 `collectors/docker_exec.py` 的事件订阅。共享的 `collectors/boundaries.py` 仅依赖标准库。Mini-SWE 在其自己的 Python 环境中通过环境类和默认 YAML 的模型类调用它，记录工具、模型与上下文边界。插件只在外部 Harness 进程中导入相应的上游依赖。
+`harness run` 在 `harness_runner.py` 管理主机采样、任务容器、常驻 cgroup 读取器和 `collectors/docker_exec.py` 的事件订阅。共享的 `collectors/boundaries.py` 仅依赖标准库。Mini-SWE 在自己的 Python 环境中通过动态配置指定的环境类和模型类调用它，记录工具、模型与上下文边界。插件只在外部 Harness 进程中导入相应的上游依赖。
 
 外部 Harness 启用固定预算模式。常驻采集器在启动时将容器身份和四项限额写入 `container.json`，从周期、工具边界和终态读取列表移除限额。正常起点引用首条周期样本，终态使用独立采样。
 

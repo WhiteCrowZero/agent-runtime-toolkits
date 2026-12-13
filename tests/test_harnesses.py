@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -24,13 +25,25 @@ class HarnessIntegrationTests(unittest.TestCase):
             MODEL, workspace=Path("/tmp/task workspace"), runtime_dir=Path("/tmp/runtime"),
             run_id="run-test", config=config,
         )
-        self.assertIn('api_base: "https://gateway.example/v1"', rendered)
-        self.assertIn('image: "python:3.12-slim"', rendered)
-        self.assertIn('output_path: "/tmp/runtime/trajectory.json"', rendered)
-        self.assertIn('- "100000"', rendered)
-        self.assertIn('- "type=bind,source=/tmp/task workspace,target=/workspace"', rendered)
-        self.assertIn("forward_env: []", rendered)
-        self.assertNotIn("__", rendered)
+        settings = json.loads(rendered)
+        self.assertEqual(settings["model"]["model_kwargs"]["api_base"], MODEL.base_url)
+        self.assertEqual(settings["model"]["token_prices"], MODEL.token_prices)
+        self.assertEqual(settings["agent"]["output_path"], "/tmp/runtime/trajectory.json")
+        self.assertEqual(settings["agent"]["step_limit"], config.model_step_limit)
+        self.assertEqual(settings["agent"]["cost_limit"], config.model_cost_limit)
+        env = settings["environment"]
+        self.assertEqual(env["image"], "python:3.12-slim")
+        self.assertEqual(env["forward_env"], [])
+        self.assertEqual(env["environment_class"],
+                         "agent_runtime_toolkits.harnesses.mini_swe_environment.ObservedDockerEnvironment")
+        self.assertEqual(env["collection_ready_file"], "/tmp/runtime/collection-ready")
+        args = env["run_args"]
+        self.assertTrue(all(isinstance(arg, str) for arg in args))
+        self.assertIn("--network=none", args)
+        self.assertIn("--pull=never", args)
+        self.assertIn("agent-runtime-toolkits.run=run-test", args)
+        self.assertEqual(args[args.index("--cpu-quota") + 1], "100000")
+        self.assertEqual(args[args.index("--mount") + 1], "type=bind,source=/tmp/task workspace,target=/workspace")
 
     def test_command_uses_upstream_default_and_project_overlay(self):
         config = load_harness_config(MINI_CONFIG)
@@ -38,19 +51,14 @@ class HarnessIntegrationTests(unittest.TestCase):
         source = HarnessSource(config.source_path, "2.4.6", config.source_path / "src/minisweagent/config/mini.yaml")
         command = adapter.build_command(
             source, task="test", model=MODEL.name,
-            config_path=Path("/tmp/mini-swe-agent.yaml"), cost_limit=config.model_cost_limit,
+            config_path=Path("/tmp/agent-config.yaml"), cost_limit=config.model_cost_limit,
         )
         self.assertEqual(command[command.index("--model") + 1], "openai/team/alias")
-        self.assertIn(str(source.default_config), command)
+        self.assertEqual([command[i + 1] for i, arg in enumerate(command) if arg == "--config"],
+                         [str(source.default_config), "/tmp/agent-config.yaml"])
         self.assertIn("minisweagent.run.mini", command[command.index("-c") + 1])
-        self.assertIn("/tmp/mini-swe-agent.yaml", command)
         self.assertIn("--exit-immediately", command)
         self.assertIn("/tmp/trajectory.json", command)
-        self.assertEqual(
-            command[command.index("--environment-class") + 1],
-            "agent_runtime_toolkits.harnesses.mini_swe_environment.ObservedDockerEnvironment",
-        )
-        self.assertIn('environment.collection_ready_file="/tmp/collection-ready"', command)
 
     def test_sampler_uses_control_directory_owner_without_capabilities(self):
         image = Image("sha256:" + "a" * 64, "linux", "amd64", ())

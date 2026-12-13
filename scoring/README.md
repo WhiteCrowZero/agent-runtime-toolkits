@@ -1,6 +1,6 @@
 # 单独评分
 
-在仓库根目录把 `run` 设为已封存的单次运行目录，例如 `run=runs/first-batch/<run_id>`。可从批次的 `attempts.jsonl` 获取引用。以下脚本只读取归档，在 `runs/scores/<experiment_id>/<run_id>/<score_id>/` 写入报告和日志。正常评分会生成带 `reward` 的 `report.json`，脚本异常时检查日志，不把异常当成零分。
+在仓库根目录把 `run` 设为已封存的单次运行目录，例如 `run=runs/batch-task/<run_id>`。可从批次的 `attempts.jsonl` 获取引用。以下脚本只读取归档，在 `runs/scores/<experiment_id>/<run_id>/<score_id>/` 写入报告和日志。正常评分会生成带 `reward` 的 `report.json`，脚本异常时检查日志，不把异常当成零分。
 
 ## TB2.1 日志题
 

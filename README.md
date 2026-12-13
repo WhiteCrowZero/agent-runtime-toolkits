@@ -22,7 +22,6 @@ Agent Runtime Toolkits 是一套用于运行和观测 AI Harness 实验的工具
 ```powershell
 uv sync --locked
 uv run --locked agent-runtime-toolkits doctor --format json
-uv run --locked agent-runtime-toolkits check-config configs/calibration/cpu.toml
 $run = uv run --locked agent-runtime-toolkits smoke | ConvertFrom-Json
 uv run --locked agent-runtime-toolkits inspect $run.reference --format json
 uv run --locked agent-runtime-toolkits verify $run.reference
@@ -37,7 +36,7 @@ uv run --locked python -m unittest discover -s tests -v
 
 ### 统一模型配置
 
-Mini-SWE-agent、Pi 和 OpenHands 的单题与批量任务共用根目录 `.env`。首次使用可执行 `cp -n .env.example .env`，在本机填入密钥。已有文件请直接编辑，删除自定义 Harness TOML 中的旧 `[model_profiles.*]`。Pi 和 OpenHands 也要删除 TOML 的 `agent_config`，Mini 保留新版 YAML 模板。
+Mini-SWE-agent、Pi 和 OpenHands 的单题与批量任务共用根目录 `.env`。首次使用可执行 `cp -n .env.example .env`，在本机填入密钥。已有文件请直接编辑，删除自定义 Harness TOML 中的旧 `[model_profiles.*]` 和 `agent_config`。三个适配器都会在每次运行时生成配置。
 
 下面是 OpenAI Chat Completions 兼容网关的示例。密钥变量可自行命名，`MODEL_NAME` 填网关实际接受的完整模型 ID，支持 `team/model` 等带斜杠的名称。
 
@@ -90,7 +89,7 @@ Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `ex
 
 - `trace/` 中，`events.jsonl` 统一保存时间、状态和错误。模型、上下文和工具明细各存一处。分析工具时，从 `tool-calls.jsonl` 按 `event_id` 关联执行区间。
 - `resources/` 的 `container.json` 一次记录启动时读到的容器限额。周期样本、终态和工具快照只采动态指标。用调用行的 `before_snapshot_id` 和 `after_snapshot_id` 对应快照行的 `snapshot_id`。
-- `native/` 保存 Harness 原生轨迹、配置和日志。
+- `native/` 保存 Harness 原生轨迹、配置和日志。运行根目录 `config.resolved.json` 的 `agent_config` 字段指向本次生成的配置。Mini 保存叠加到上游 `mini.yaml` 的 `agent-config.resolved.yaml`，Pi 和 OpenHands 保存 `agent-config.resolved.json`。
 
 采集质量只看 `result.json` 的 `coverage`，周期采集器的样本数、开销和停止原因看 `resources/sampler-receipt.json`。采集来源、时间窗口与开销见[数据契约](docs/data-contract.md#3-当前采集数据)。外部 Mini-SWE checkout 无需修改。
 
@@ -112,22 +111,24 @@ uv run --locked agent-runtime-toolkits harness run "$agent" --task-config config
 uv run --locked agent-runtime-toolkits harness run "$agent" --task-config configs/tasks/swe-lite.toml --task-id django__django-11049
 ```
 
-需要本地 `python:3.12-slim`、任务镜像以及各数据集 `dataset_root` 中的 `first-batch/pulled-images.tsv`。TB2.1 从 `../workloads/terminal-bench-2.1/terminal-bench-2-1/<task_id>/` 读取任务。Lite 使用 `../workloads/swe-bench-lite/.venv-lite/bin/python` 中的 PyArrow 读取本地测试集 Parquet。原有 [tb21-log-summary.toml](configs/tasks/tb21-log-summary.toml) 仍可单独运行固定的日志题。
+需要本地 `python:3.12-slim`、任务镜像以及各数据集 `dataset_root` 中的 `first-batch/pulled-images.tsv`。TB2.1 从 `../workloads/terminal-bench-2.1/terminal-bench-2-1/<task_id>/` 读取任务。Lite 使用 `../workloads/swe-bench-lite/.venv-lite/bin/python` 中的 PyArrow 读取本地测试集 Parquet。默认按项目固定的 SHA-256 校验该文件，自定义 Lite 任务配置可用 `test_sha256` 指定其他版本的摘要。
 
 ### 批量运行
 
 矩阵默认使用 Mini-SWE。将矩阵里的 `harness_config` 改为 `"../harnesses/pi.toml"` 或 `"../harnesses/openhands.toml"` 即可切换到 Pi 或 OpenHands，任务列表和评分脚本保持不变。
 
-- [harness-tasks.toml](configs/matrices/harness-tasks.toml) 显式列出两题，可增删条目。
-- [first-batch.toml](configs/matrices/first-batch.toml) 直接使用两个数据集的 `first-batch/tasks.txt`。每行一个任务 ID，忽略空行和以 `#` 开头的行。保留顺序及重复项。只跑一个数据集时，删除矩阵里另一个数据集的条目。
+- [single-task.toml](configs/matrices/single-task.toml) 逐条指定 `task_id`，当前每个数据集各一题，共两题，`experiment_id` 为 `single-tasks`。
+- [batch-task.toml](configs/matrices/batch-task.toml) 通过 `task_list` 读取两个数据集的 `first-batch/tasks.txt`，`experiment_id` 为 `batch-task`。每行一个任务 ID，忽略空行和以 `#` 开头的行。保留顺序及重复项。只跑一个数据集时，删除矩阵里另一个数据集的条目。
 
-以下命令会**实际调用模型**。当前两份清单共 50 题，默认串行各跑一次，无预热。每个任务的预算单独计算。
+加 `--plan` 可预览任务和加载错误。去掉该参数会**实际调用模型**。当前两份清单共 50 题，默认串行各跑一次，无预热。每个任务的预算单独计算。
 
 ```bash
-uv run --locked agent-runtime-toolkits batch configs/matrices/first-batch.toml
+uv run --locked agent-runtime-toolkits batch configs/matrices/single-task.toml --plan
+uv run --locked agent-runtime-toolkits batch configs/matrices/batch-task.toml --plan
+uv run --locked agent-runtime-toolkits batch configs/matrices/batch-task.toml
 ```
 
-查看 `runs/first-batch/batches/<batch_id>/attempts.jsonl`，通过 `reference` 找到每题的运行目录。先看 `execution_status`、`harness_exit_status`、`collection_status` 和 `submission_status`。`completed` 只表示进程正常退出并保存了产物，答案是否正确留给[独立评分脚本](scoring/README.md)判定。批量命令不会启动评分。再次运行同一矩阵会创建新批次，重新执行列表中的任务。
+查看 `runs/<experiment_id>/batches/<batch_id>/attempts.jsonl`，通过 `reference` 找到每题的运行目录。先看 `execution_status`、`harness_exit_status`、`collection_status` 和 `submission_status`。`completed` 只表示进程正常退出并保存了产物，答案是否正确留给[独立评分脚本](scoring/README.md)判定。批量命令不会启动评分。再次运行同一矩阵会创建新批次，重新执行列表中的任务。
 
 ## 科研 Harness 小任务
 
@@ -166,16 +167,6 @@ uv run --project "$project" --offline --locked agent-runtime-toolkits \
 ```
 
 录制使用两轮非流式调用，保存任务快照、原生 ATIF、模型版本与摘要、响应、用量和采样。回放从封存记录读取任务快照。发起回放的 Linux 网络命名空间只有回环接口，任务容器使用 `network_mode: none`。当前时序策略即时应答，匹配采用 AgentSysPerf 的首条用户消息规范化摘要与轮次。该小任务用于功能验证，报告分别列出 Harbor 进程树与受试容器的指标。 [AgentSysPerf](https://github.com/intel/agentsysperf)
-
-### 批量执行校准
-
-```bash
-uv run --project "$project" --offline --locked agent-runtime-toolkits batch "$project/configs/matrices/calibration.toml" --plan
-uv run --project "$project" --offline --locked agent-runtime-toolkits --data-root "$project/runs" \
-  batch "$project/configs/matrices/calibration.toml" --benchmark-root "$project/benchmarks"
-```
-
-矩阵可按轮交替或逐配置执行。计划摘要、各配置快照、预热和正式尝试、运行引用与批次状态保存在 `runs/<experiment_id>/batches/<batch_id>/`。
 
 ### OpenCode 和 Pi 的本地小任务
 

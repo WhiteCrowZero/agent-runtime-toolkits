@@ -10,20 +10,31 @@ from agent_runtime_toolkits.config import ConfigError, load_config
 from agent_runtime_toolkits.runner import run_smoke
 
 
-CALIBRATION_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "calibration" / "cpu.toml"
+CALIBRATION_CONFIG = """\
+schema_version = 1
+experiment_id = "test"
+task_id = "cpu-fixed"
+mode = "local"
+timeout_s = 30
+collection = { profile = "basic", interval_ms = 200, content = "metadata" }
+resources = { cpu_millis = 1000, memory_mib = 256, swap_mib = 0, pids_max = 128 }
+instances = [{ id = "workload", harness = "calibration" }]
+"""
 
 
 class ConfigTests(unittest.TestCase):
-    def test_example_config(self) -> None:
-        config = load_config(CALIBRATION_CONFIG)
+    def test_calibration_config(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "test.toml"
+            path.write_text(CALIBRATION_CONFIG, encoding="utf-8")
+            config = load_config(path)
         self.assertEqual(config.instances[0].harness, "calibration")
         self.assertEqual(config.resources.cpu_millis, 1000)
 
     def test_unknown_fields_and_boolean_integer_are_rejected(self) -> None:
-        valid = CALIBRATION_CONFIG.read_text(encoding="utf-8")
         bad_configs = (
-            "unexpected = 1\n" + valid,
-            valid.replace("cpu_millis = 1000", "cpu_millis = true"),
+            "unexpected = 1\n" + CALIBRATION_CONFIG,
+            CALIBRATION_CONFIG.replace("cpu_millis = 1000", "cpu_millis = true"),
         )
         with TemporaryDirectory() as temporary:
             config_file = Path(temporary) / "invalid.toml"

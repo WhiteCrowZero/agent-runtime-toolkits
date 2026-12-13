@@ -13,6 +13,7 @@ from agent_runtime_toolkits.harnesses.model import ModelConfig
 
 class PiAdapter:
     harness_id = "pi"
+    config_suffix = ".json"
     task_container_role = "pi-task"
     observes_model = True
     observes_tools = True

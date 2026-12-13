@@ -18,7 +18,7 @@ from agent_runtime_toolkits.tasks import resolve_task
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ModelConfig("team/alias", "openai", "https://gateway.example/v1", 1, 2, "env")
 CONFIG = load_harness_config(ROOT / "configs/harnesses/mini-swe-agent.toml")
-TASK = ROOT / "configs/tasks/tb21-log-summary.toml"
+TASK = ROOT / "configs/tasks/tb21.toml"
 
 
 class TaskTests(unittest.TestCase):
@@ -56,12 +56,20 @@ timeout_sec = 900.0
                 "instruction.md": "public task",
 
             }
-            spec = TASK.read_text()
-            pinned = tomllib.loads(spec)
-            spec = spec.replace(pinned["task_dir"], ".")
+            spec = f"""\
+schema_version = 1
+experiment_id = "test"
+dataset = "terminal-bench-2.1"
+task_id = "log-summary-date-ranges"
+task_dir = "."
+image_digest = "sha256:{'1' * 64}"
+task_timeout_s = 300
+model_step_limit = 12
+[sha256]
+"""
             for name, content in data.items():
                 (root / name).write_text(content)
-                spec = spec.replace(pinned["sha256"][name], sha256(content.encode()).hexdigest())
+                spec += f'"{name}" = "{sha256(content.encode()).hexdigest()}"\n'
             path = root / "task-config.toml"
             path.write_text(spec)
             task = resolve_task(CONFIG, task_config=path)
@@ -72,9 +80,10 @@ timeout_sec = 900.0
             overlay = get_adapter(CONFIG.harness_id).render_config(
                 MODEL, workspace=root, runtime_dir=root, run_id="test",
                 config=task.config, container_cwd=task.container_cwd)
-            self.assertIn('cwd: "/app"', overlay)
-            self.assertIn("@sha256:", overlay)
-            self.assertNotIn("--mount", overlay)
+            environment = json.loads(overlay)["environment"]
+            self.assertEqual(environment["cwd"], "/app")
+            self.assertIn("@sha256:", environment["image"])
+            self.assertNotIn("--mount", environment["run_args"])
             self.assertEqual(set(task.files), {"instruction.md", "task.toml"})
             self.assertIsNotNone(task.save_submission)
             (root / "instruction.md").write_text("changed")
@@ -87,7 +96,7 @@ timeout_sec = 900.0
     @unittest.skipUnless(os.getenv("ART_TEST_TB21_DOCKER") == "1", "requires local TB2.1 files and images")
     def test_real_verifier(self):
         task = resolve_task(CONFIG, task_config=TASK)
-        source = TASK.parent / tomllib.loads(TASK.read_text())["task_dir"]
+        source = TASK.parent / tomllib.loads(TASK.read_text())["dataset_root"] / "terminal-bench-2-1" / task.inputs["task_id"]
         container = docker("run", "-d", "--rm", "--network", "none", "--pull", "never",
                            task.config.environment_image, "sleep", "120")
         self.addCleanup(docker, "rm", "-f", container)

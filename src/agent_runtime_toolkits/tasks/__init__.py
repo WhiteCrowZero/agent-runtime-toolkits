@@ -56,6 +56,8 @@ def load_spec(path: Path) -> dict:
     if spec.get("dataset") == "terminal-bench-2.1":
         fields.update({"task_dir", "image_digest", "sha256"} if "task_dir" in spec else {"dataset_root"})
     elif spec.get("dataset") == "swe-bench-lite":
+        from .swe_lite import TEST_SHA256
+        spec.setdefault("test_sha256", TEST_SHA256)
         fields.update({"dataset_root", "test_sha256"})
     else:
         raise ConfigError(f"Unknown dataset in {path}")

@@ -57,9 +57,6 @@ class RealHarnessTests(unittest.TestCase):
             cfg = root / "configs/harnesses/mini-swe-agent.toml"
             cfg.parent.mkdir(parents=True)
             cfg.write_text(CONFIG.read_text().replace("../../../harnesses/mini-swe-agent", str(SOURCE)))
-            overlay = cfg.parent / "agents/mini-swe-agent.yaml"
-            overlay.parent.mkdir()
-            overlay.write_text((CONFIG.parent / "agents/mini-swe-agent.yaml").read_text())
             (root / ".env").write_text(
                 "MODEL_API_KEY_ENV=MY_KEY\nMY_KEY=fake-local-fixture-key\nMODEL_PROTOCOL=openai\n"
                 f"MODEL_NAME=team/alias\nMODEL_BASE_URL=http://127.0.0.1:{server.server_port}/v1\n")
@@ -156,7 +153,10 @@ class RealHarnessTests(unittest.TestCase):
             for name in ("trajectory.json", "runner.jsonl", "observer.jsonl", "agent-config.yaml", "collection-ready"):
                 self.assertFalse((runtime / name).exists(), name)
             config = json.loads((archive.path / "config.resolved.json").read_text())
-            self.assertTrue((archive.path / config["agent_config"]).is_file())
+            self.assertEqual(config["agent_config"], "instances/mini-swe-agent/native/agent-config.resolved.yaml")
+            settings = json.loads((archive.path / config["agent_config"]).read_bytes())
+            self.assertEqual(settings["model"]["model_kwargs"]["api_base"], config["model"]["base_url"])
+            self.assertIn(f"agent-runtime-toolkits.run={archive.run_id}", settings["environment"]["run_args"])
             self.assertEqual(len((instance / "resources/host-samples.jsonl").read_text().splitlines()),
                              coverage["host_sample_count"])
             samples = (instance / "resources/container-samples.jsonl").read_text().splitlines()

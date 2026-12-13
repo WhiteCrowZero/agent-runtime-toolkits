@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             config = resolved.config
             model, _ = load_model(config.project_root / ".env")
             _print_json({"experiment_id": config.experiment_id, "harness_id": config.harness_id,
-                         "source_path": str(config.source_path), "agent_config": str(config.agent_config) if config.agent_config else None,
+                         "source_path": str(config.source_path), "agent_config": None,
                          "workspace_root": str(config.workspace_root), "model": asdict(model),
                          "resources": asdict(config.resources), "environment_image": config.environment_image,
                          **({"task": resolved.inputs} if args.task_config else {})})

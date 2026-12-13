@@ -8,7 +8,7 @@ from typing import Any
 from agent_runtime_toolkits.config import ConfigError, Resources, validate_id
 
 _ROOT_FIELDS = {
-    "schema_version", "experiment_id", "harness_id", "source_path", "agent_config",
+    "schema_version", "experiment_id", "harness_id", "source_path",
     "workspace_root", "environment_image", "task_timeout_s", "collection_interval_ms",
     "model_cost_limit", "model_step_limit", "resources", "smoke",
 }
@@ -21,7 +21,6 @@ class HarnessConfig:
     experiment_id: str
     harness_id: str
     source_path: Path
-    agent_config: Path | None
     workspace_root: Path
     environment_image: str
     task_timeout_s: int
@@ -62,9 +61,8 @@ def load_harness_config(path: Path) -> HarnessConfig:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Cannot read Harness config {path}: {exc}") from exc
-    fields = _ROOT_FIELDS if document.get("harness_id") == "mini-swe-agent" else _ROOT_FIELDS - {"agent_config"}
-    unknown = document.keys() - fields
-    missing = fields - document.keys()
+    unknown = document.keys() - _ROOT_FIELDS
+    missing = _ROOT_FIELDS - document.keys()
     if missing:
         raise ConfigError(f"Harness config missing fields: {', '.join(sorted(missing))}")
     if unknown:
@@ -100,7 +98,6 @@ def load_harness_config(path: Path) -> HarnessConfig:
     return HarnessConfig(
         path=path, experiment_id=experiment_id, harness_id=harness_id,
         source_path=resolve(document["source_path"], "source_path"),
-        agent_config=resolve(document["agent_config"], "agent_config") if "agent_config" in document else None,
         workspace_root=resolve(document["workspace_root"], "workspace_root"),
         environment_image=image,
         task_timeout_s=_positive_int(document["task_timeout_s"], "task_timeout_s"),

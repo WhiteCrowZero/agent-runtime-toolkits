@@ -4,20 +4,21 @@
 
 ## 组合矩阵
 
-每格估算 **Harness 已有基本接入后**，第一次支持这一类任务的增量工作。★ 表示论文或上游采用该 Harness。它影响代码复用机会，不代表移植成本为零。TB 一列按 2.0、2.1 排列，TerminalWorld 仅指 CLI 版。
+每格估算 **Harness 已有基本接入后**，首次支持该类任务的增量工作。★ 表示论文或官方基准采用过该 Harness。星标和难度都不表示本项目已接入。
 
-| Harness | EC²-Bench | AgBench | SWE-bench Lite | TB 2.0 / 2.1 | TerminalWorld | AgentBench-OS v0.2 | OSWorld | WebArena |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Mini-SWE-agent | 较难 | 中等 | 已接入 | 容易 / 已接入 | 容易¹ | 中等 | 很难 | 很难 |
-| Pi Coding | 较难 | 中等 ★ | 已接入² | 容易 / 已接入 | 容易¹ | 中等 | 很难 | 很难 |
-| OpenHands | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 较难 |
-| DeepSeek Harness | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 很难 |
-| AgentScope | 较难 | 中等 | 容易 | 容易 | 容易¹ | 中等 | 很难 | 很难 |
-| OpenClaw | 中等 ★ | 中等 | 中等 | 容易 | 容易¹ | 中等 | 很难 | 较难 |
+| Harness | EC²-Bench | AgBench | MCPAgentBench | SWE-bench Lite/Verified | TB 2.0/2.1 | TUA-Bench | TerminalWorld | AgentBench-OS v0.2 | OSWorld | WebArena | ALE-CLI | ScienceAgentBench | AppWorld |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Mini-SWE-agent | 🟠 较难 | 🟡 中等 | 🟠 较难 | 🟢 容易 | 🟢 容易 | 🟢 容易 | 🟢 容易 | 🟡 中等 | 🔴 很难 | 🔴 很难 | 🔴 很难 | 🟡 中等 | 🟠 较难 |
+| SWE-agent | 🟠 较难 | 🟡 中等 | 🟠 较难 | 🟢 容易 | 🟢 容易 | 🟢 容易 | 🟢 容易 | 🟡 中等 | 🔴 很难 | 🔴 很难 | 🔴 很难 | 🟡 中等 | 🟠 较难 |
+| Pi Coding | 🟠 较难 | 🟡 中等 ★ | 🟡 中等 | 🟢 容易 | 🟢 容易 | 🟢 容易 ★ | 🟢 容易 | 🟡 中等 | 🔴 很难 | 🔴 很难 | 🟠 较难 ★ | 🟡 中等 | 🟠 较难 |
+| OpenHands | 🟠 较难 | 🟡 中等 | 🟡 中等 | 🟢 容易 | 🟢 容易 | 🟢 容易 ★ | 🟢 容易 | 🟡 中等 | 🔴 很难 | 🟠 较难 | 🟠 较难 ★ | 🟡 中等 ★ | 🟠 较难 |
+| DeepSeek Harness | 🟠 较难 | 🟡 中等 | 🟡 中等 | 🟢 容易 | 🟢 容易 | 🟢 容易 ★ | 🟢 容易 | 🟡 中等 | 🔴 很难 | 🔴 很难 | 🟠 较难 ★ | 🟡 中等 | 🟠 较难 |
+| AgentScope | 🟠 较难 | 🟡 中等 | 🟡 中等 | 🟢 容易 | 🟢 容易 | 🟢 容易 | 🟢 容易 | 🟡 中等 | 🔴 很难 | 🔴 很难 | 🟠 较难 | 🟡 中等 | 🟠 较难 |
+| OpenClaw | 🟡 中等 ★ | 🟡 中等 | 🟡 中等 | 🟡 中等 | 🟢 容易 | 🟢 容易 | 🟢 容易 | 🟡 中等 | 🔴 很难 | 🟠 较难 | 🟠 较难 | 🟡 中等 | 🟠 较难 |
 
-¹ 单容器 CLI 任务。需要 Docker Compose 的多服务任务升为**较难**，涉及服务启动、就绪、隔离和资源归属。已接入仅指项目有运行路径，不保证覆盖全量题型。AgentScope 按选定并固定一套有 Shell 和文件工具的 Agent 估算。
+**估算范围**　TerminalWorld 仅指单容器 CLI 任务。需要 Docker Compose 的多服务任务升为**较难**，涉及服务启动、就绪、隔离和资源归属。AgentScope 按选定并固定一套有 Shell 和文件工具的 Agent 估算。
 
-² Pi 的 TB 2.1 日志题已实跑并独立评分。SWE-bench Lite 已复用任务加载和提交路径，仅检查了配置，尚未用 Pi 实跑。
+**当前支持**　Mini-SWE-agent、Pi Coding 和 OpenHands SDK 可使用 [SWE-bench Lite](../configs/tasks/swe-lite.toml) 和 [TB 2.1](../configs/tasks/tb21.toml) 的运行路径。Pi 的 TB 2.1 日志题已实跑并独立评分，Lite 此前仅检查了配置。合并列中的 Verified 和 TB 2.0 仍是接入估算。各题评分覆盖见[评分说明](../scoring/README.md)。
 
 | 档位 | 一人增量工时 | 典型工作 |
 | --- | --- | --- |
@@ -36,7 +37,7 @@
 | --- | --- | --- |
 | Mini-SWE-agent | 已有 | 现有工具事件、任务容器和归档路径可以复用 |
 | Pi Coding | 已有 | [Pi SDK 接入](harness-integration.md#pi-coding-agent)覆盖容器文件操作和 Shell，按工具串行采集 |
-| OpenHands | 4–7 人日 | [SDK 与 Agent Server](https://github.com/OpenHands/software-agent-sdk) 提供工作区和事件，需要对齐服务生命周期和资源边界 |
+| OpenHands | 已有 | [OpenHands SDK 接入](harness-integration.md#openhands-sdk)在主机上运行 SDK，使用断网容器执行 Shell 工具 |
 | DeepSeek Harness | 4–7 人日 | 有[无交互入口](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md)和 [Harbor 适配器](https://github.com/harbor-framework/harbor/blob/main/src/harbor/agents/installed/deepseek_harness.py)，仍要处理隔离、插件版本和工具事件 |
 | AgentScope | 4–8 人日 | [框架](https://github.com/agentscope-ai/agentscope)提供工具和沙箱，需要固定 Agent 实现、工具集合、停止规则和日志 |
 | OpenClaw | 5–10 人日 | [Docker 沙箱](https://docs.openclaw.ai/install/docker/sandbox-and-troubleshooting)与[容器内本地执行](https://github.com/harbor-framework/harbor/blob/main/src/harbor/agents/installed/openclaw.py)的资源归属不同，需选定运行模式并关联会话 |
@@ -44,7 +45,9 @@
 ## 为什么这样分级
 
 - **SWE-bench Lite** 的提交是补丁。已有[补丁提取逻辑](../src/agent_runtime_toolkits/tasks/swe_lite.py)，能在指定仓库工作的新 Harness 大多可以共用。OpenClaw 需额外隔离会话和工作区引导文件，避免混入提交。[SWE-bench 官方说明](https://github.com/SWE-bench/SWE-bench)
-- **TB 与 TerminalWorld** 都有 Harbor 路径。[Harbor](https://github.com/harbor-framework/harbor/blob/main/src/harbor/models/agent/name.py) 已列出表中除 AgentScope 外的五种 Harness。其执行实现可供参考，项目仍需保留自己的采集边界。[TB 2.1](https://www.tbench.ai/news/terminal-bench-2-1) 是 2.0 的修订版，当前[加载器](../src/agent_runtime_toolkits/tasks/tb21.py)绑定了 2.1 的目录、任务名和部分输出路径。[TerminalWorld](https://github.com/terminalworld/TerminalWorld) 还需处理镜像构建及多服务题型。
+- **TB 与 TerminalWorld** 都有 Harbor 路径。[Harbor](https://github.com/harbor-framework/harbor/blob/main/src/harbor/models/agent/name.py) 提供多种 Harness 的适配器。其执行实现可供参考，项目仍需保留自己的采集边界。[TB 2.1](https://www.tbench.ai/news/terminal-bench-2-1) 是 2.0 的修订版，当前[加载器](../src/agent_runtime_toolkits/tasks/tb21.py)绑定了 2.1 的目录、任务名和部分输出路径。[TerminalWorld](https://github.com/terminalworld/TerminalWorld) 还需处理镜像构建及多服务题型。
+- **ScienceAgentBench** 各行按中等估算。选用可离线执行的 CPU 数据分析题，复用 Shell 和文件工具，按题准备数据和 Python 依赖，归档独立程序供[官方评分流程](https://github.com/OSU-NLP-Group/ScienceAgentBench#evaluation-of-generated-code)使用。[论文实验](https://arxiv.org/html/2410.05080v1#S3)采用 OpenHands CodeAct，故标 ★。本项目使用 OpenHands SDK，仍需适配任务环境和提交提取。
+- **AppWorld** 各行按较难估算。[官方环境](https://github.com/StonyBrookNLP/appworld)支持 Python、HTTP API 和 MCP，按数据库终态判分。各 Harness 都需要按题重置数据库与模拟时间、保持跨轮状态、区分应用服务和 Harness 的资源开销，并在回收前保存可复评的状态。仅支持 MCP 不计为官方采用。
 - **AgentBench-OS v0.2** 的[原始实现](https://github.com/THUDM/AgentBench/blob/v0.2/src/server/tasks/os_interaction/task.py)包含初始化脚本、持久 Bash、结束和回答动作。有些题要保留系统状态。只抽取提示词会丢掉会话语义。
 - **AgBench** 按[个人设备基准论文第 3 节](https://arxiv.org/html/2609.38652v1#S3)评估。论文用 Pi 实现循环，任务由指令、隔离环境和验证器构成。60 题涉及文件、检索、多媒体等，联网工具和环境状态是额外成本。只选本地文件题可降为容易。论文关联的匿名仓库未能打开，这一列置信度较低。
 - **EC²-Bench** 的[官方实现](https://github.com/OpenBMB/EC2-Bench)将 OpenClaw、技能、模拟服务和会话组织在一起。[运行入口](https://github.com/OpenBMB/EC2-Bench/blob/main/eval/run_batch.py)还负责任务评分及清理。沿用 OpenClaw 要拆开运行和评分，其他 Harness 还需复现工具和服务交互。只抽取文件处理题可降为容易，但结论仅适用于该子集。

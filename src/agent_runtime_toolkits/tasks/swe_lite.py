@@ -15,6 +15,9 @@ from agent_runtime_toolkits.runtimes.docker import DockerError, container_id, do
 from . import Task, pinned_image
 
 
+TEST_SHA256 = "7a21f37b8bc179c7db5beeb14e88ac538ba283455c776e6b2535bbfb6e3551b4"
+
+
 _READ_ROWS = """
 import json, sys
 import pyarrow.parquet as pq

@@ -14,6 +14,7 @@ from agent_runtime_toolkits.harnesses.docker_task import docker_task
 
 class OpenHandsAdapter:
     harness_id = "openhands"
+    config_suffix = ".json"
     task_container_role = "openhands-task"
     observes_model = True
     observes_tools = True

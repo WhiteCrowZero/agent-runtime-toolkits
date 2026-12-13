@@ -103,7 +103,7 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
         (snapshots / "pending").mkdir(parents=True)
     rendered = adapter.render_config(model, workspace=workspace_real, runtime_dir=runtime,
                                      run_id=archive.run_id, config=config, container_cwd=resolved.container_cwd)
-    suffix = config.agent_config.suffix if config.agent_config else ".json"
+    suffix = adapter.config_suffix
     agent_config = runtime / f"agent-config{suffix}"
     config_rel = f"instances/{adapter_id}/native/agent-config.resolved{suffix}"
     archive.write_bytes(config_rel, rendered.encode("utf-8"))

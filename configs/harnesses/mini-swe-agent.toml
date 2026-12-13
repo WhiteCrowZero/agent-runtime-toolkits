@@ -2,7 +2,6 @@ schema_version = 1
 experiment_id = "mini-swe-smoke"
 harness_id = "mini-swe-agent"
 source_path = "../../../harnesses/mini-swe-agent"
-agent_config = "agents/mini-swe-agent.yaml"
 workspace_root = "../../workspaces/mini-swe-agent"
 environment_image = "python:3.12-slim"
 task_timeout_s = 120
