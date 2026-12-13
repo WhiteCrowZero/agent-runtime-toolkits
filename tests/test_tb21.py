@@ -11,10 +11,12 @@ from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.config import load_harness_config
+from agent_runtime_toolkits.harnesses.model import ModelConfig
 from agent_runtime_toolkits.runtimes.docker import docker
 from agent_runtime_toolkits.tasks import resolve_task
 
 ROOT = Path(__file__).resolve().parents[1]
+MODEL = ModelConfig("team/alias", "openai", "https://gateway.example/v1", 1, 2, "env")
 CONFIG = load_harness_config(ROOT / "configs/harnesses/mini-swe-agent.toml")
 TASK = ROOT / "configs/tasks/tb21-log-summary.toml"
 
@@ -68,7 +70,7 @@ timeout_sec = 900.0
             self.assertEqual(task.config.resources.memory_mib, 2048)
             self.assertEqual(task.config.model_cost_limit, CONFIG.model_cost_limit)
             overlay = get_adapter(CONFIG.harness_id).render_config(
-                CONFIG.agent_config, workspace=root, runtime_dir=root, run_id="test",
+                MODEL, workspace=root, runtime_dir=root, run_id="test",
                 config=task.config, container_cwd=task.container_cwd)
             self.assertIn('cwd: "/app"', overlay)
             self.assertIn("@sha256:", overlay)

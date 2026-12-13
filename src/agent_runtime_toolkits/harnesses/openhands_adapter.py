@@ -1,7 +1,6 @@
 """Launch the OpenHands SDK with the Python environment from its checkout."""
 
 import json
-import math
 import os
 from pathlib import Path
 import tomllib
@@ -9,6 +8,7 @@ import tomllib
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.config import HarnessConfig
+from agent_runtime_toolkits.harnesses.model import ModelConfig
 from agent_runtime_toolkits.harnesses.docker_task import docker_task
 
 
@@ -35,25 +35,11 @@ class OpenHandsAdapter:
             raise ConfigError(f"Missing OpenHands SDK source at {path}")
         return HarnessSource(path, version, metadata)
 
-    def render_config(self, template: Path, *, workspace: Path, runtime_dir: Path, run_id: str,
+    def render_config(self, model: ModelConfig, *, workspace: Path, runtime_dir: Path, run_id: str,
                       config: HarnessConfig, container_cwd: str | None = None) -> str:
-        prices = {"input_cost_per_token", "output_cost_per_token"}
-        try:
-            models = json.loads(template.read_bytes())
-            for profile in config.model_profiles.values():
-                entry = models[profile.model_name]
-                if not isinstance(entry, dict) or set(entry) != prices | {"base_url"}:
-                    raise ValueError("expected base_url and input/output token prices")
-                if not isinstance(entry["base_url"], str) or not entry["base_url"].startswith(("http://", "https://")):
-                    raise ValueError("invalid model endpoint")
-                if any(type(entry[k]) not in (float, int) or not math.isfinite(entry[k]) or entry[k] <= 0
-                       for k in prices):
-                    raise ValueError("invalid token price")
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            raise ConfigError(f"Invalid OpenHands model configuration at {template}: {exc}") from exc
+        settings = {"base_url": model.base_url, **model.token_prices}
         task = docker_task(config, workspace, runtime_dir, run_id, self.task_container_role, container_cwd)
-        return json.dumps({"models": {p.model_name: models[p.model_name] for p in config.model_profiles.values()},
-                           **task}, indent=2)
+        return json.dumps({"llm": settings, **task}, indent=2)
 
     def build_command(self, source: HarnessSource, *, task: str, model: str,
                       config_path: Path, cost_limit: float) -> tuple[str, ...]:
@@ -61,7 +47,7 @@ class OpenHandsAdapter:
                 "agent_runtime_toolkits.harnesses.openhands_bridge", str(config_path), model, str(cost_limit), task)
 
     def build_environment(self, *, base_env: dict[str, str], runtime_dir: Path, config_path: Path,
-                          model_name: str, api_key_env: str, api_key: str) -> dict[str, str]:
+                          model_name: str, api_key: str) -> dict[str, str]:
         return {
             **base_env, "HOME": str(runtime_dir), "TMPDIR": str(runtime_dir),
             "PYTHONPATH": str(Path(__file__).resolve().parents[2]), "PYTHONDONTWRITEBYTECODE": "1",

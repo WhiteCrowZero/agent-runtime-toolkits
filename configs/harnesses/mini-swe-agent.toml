@@ -16,20 +16,6 @@ memory_mib = 1024
 swap_mib = 0
 pids_max = 128
 
-# MODEL_API_KEY_ENV in the project .env selects one of these profiles.
-# The selected source key is mapped to the canonical environment name LiteLLM expects.
-[model_profiles.BIGMODEL_API_KEY]
-model_name = "bigmodel/glm-5.3-flash"
-litellm_api_key_env = "BIGMODEL_API_KEY"
-
-[model_profiles.DEEPSEEK_API_KEY]
-model_name = "deepseek/deepseek-flash"
-litellm_api_key_env = "DEEPSEEK_API_KEY"
-
-[model_profiles.OPENAI_API_KEY]
-model_name = "openai/gpt-4o"
-litellm_api_key_env = "OPENAI_API_KEY"
-
 [smoke]
 task = "Create RESULT.txt in the current directory containing exactly two bytes, OK, without a trailing newline. Use printf '%s' OK > RESULT.txt, verify the file has two bytes and contains OK, then finish with the required completion command."
 expected_file = "RESULT.txt"

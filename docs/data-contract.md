@@ -42,7 +42,7 @@ runs/<experiment_id>/
 | 根目录文件 | 职责 |
 | --- | --- |
 | `manifest.json` | 运行与实例标识、生命周期、时钟锚点、布局版本、文件清单和封存核对用的快照总行数。 |
-| `config.resolved.json` | 解析后的实验参数，含 Harness 路径和版本、模型、工作区、镜像名、采样周期、请求的资源预算及原生配置路径。 |
+| `config.resolved.json` | 解析后的实验参数，含 Harness 路径和版本、模型、工作区、镜像名、采样周期、请求的资源预算及原生配置路径。新外部 Harness 运行的 `model_name` 为原始模型 ID，`model` 保存 `name`、`protocol`、`base_url`、每百万 token 的美元估价 `input_per_million` 和 `output_per_million`，以及 `price_source`（`env`、`estimate` 或 `fallback_estimate`）。不保存密钥值。 |
 | `environment.json` | 实测主机环境、Docker 引擎与本地镜像身份。 |
 | `inputs.json` | 任务文本。文件验收另存目标文件和期望内容，数据集任务另存任务身份与输入摘要。 |
 | `result.json` | 执行、验收、采集结论和错误，含运行总耗时、资格标记与唯一的 `coverage`。 |

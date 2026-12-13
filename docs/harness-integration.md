@@ -2,6 +2,12 @@
 
 The shared CLI owns the experiment lifecycle; each adapter owns its external Harness details.
 
+## Shared model settings
+
+Create the ignored root `.env` from [the template](../.env.example) and set the key locally. See the [routing examples](../README.md#统一模型配置). All three adapters use OpenAI-compatible Chat Completions with tool calls. `MODEL_API_KEY_ENV` names any credential variable in this file. The runner reads the exact `MODEL_NAME` and uses `MODEL_BASE_URL` when set. A bare origin gets `/v1`. An empty or absent URL selects the official endpoint for `MODEL_PROTOCOL` (`openai`, `deepseek` or `bigmodel`). Update protocol, model and key together when switching services. A failed request never triggers a change of endpoint.
+
+Use `harness check-config` to inspect the effective model, URL and price estimates locally. The endpoint and model are archived, so keep credentials only in the selected key variable. Remove old TOML model profiles and the Pi/OpenHands `agent_config` paths. Each run generates SDK settings from the single selection. Cost estimates can be overridden with two positive USD rates per million tokens, `MODEL_INPUT_USD_PER_MILLION` and `MODEL_OUTPUT_USD_PER_MILLION`. For unknown IDs the shared fallback is 2.5 input and 10 output. Set actual gateway rates before comparing budgets.
+
 ## Mini-SWE-agent
 
 The external source stays in its own checkout. The toolkit project owns the experiment TOML, Mini-SWE YAML overlay, .env credentials, task workspace, run command and archive.
@@ -31,7 +37,7 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-ag
   --harness-path /path/to/mini-swe-agent
 ~~~
 
-Create the ignored project-root .env from .env.example, then add credentials only there. MODEL_API_KEY_ENV chooses the variable supplying the key. For example, BIGMODEL_API_KEY selects the GLM profile with bigmodel/glm-5.3-flash. Only the selected provider key reaches the Harness process. Mini-SWE's Docker task container has forward_env empty, no network, a project workspace mount and configured cgroup limits.
+The adapter supplies LiteLLM's OpenAI-compatible transport prefix, the resolved API base, and the selected key as `OPENAI_API_KEY` in the host process. Mini estimates cost from returned input and output token counts using the shared rates. Missing usage stops the run. Mini-SWE's Docker task container has forward_env empty, no network, a project workspace mount and configured cgroup limits.
 
 Each default run gets a unique workspace. The archive is under runs/<experiment_id>/<run_id>. Inspect and verify it with:
 
@@ -59,7 +65,7 @@ Select `configs/tasks/swe-lite.toml` for Lite. Omit the task config for a two-by
 ART_TEST_PI_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_pi.py -v
 ~~~
 
-Pi uses the same project key selector as Mini. The provider entries in [pi.json](../configs/harnesses/agents/pi.json) use environment references. BigModel and DeepSeek token prices are fixed estimates in USD per million tokens from the local LiteLLM price table. Pi's built-in catalog supplies GPT-4o. Budget checks use Pi's reported token usage after each turn. A single request can exceed the cost target. A tool turn reaching the step or cost limit ends with `LimitsExceeded`. See `native/exit.json` and `native/session.jsonl`.
+The runner generates a single Pi provider with a reference to the host's `ART_PI_KEY` and the exact model ID. Pi requires streaming tool support. Budget checks use Pi's reported token usage after each turn. A single request can exceed the cost target. A tool turn reaching the step or cost limit ends with `LimitsExceeded`. See `native/exit.json` and `native/session.jsonl`.
 
 The SDK keeps the model and session on the host. The adapter redirects Pi's read, write, edit and bash operations to the single disconnected task container. File tools target text and read at most 32 MiB per file. Tools run sequentially for unambiguous resource attribution. User extensions, skills, host context files, automatic retries, and compaction are disabled. The host uses Pi's CLI HTTP dispatcher for proxy settings. Model credentials and control paths stay out of Docker. The runner preserves the original submission and scoring flow.
 
@@ -74,7 +80,7 @@ ART_TEST_OPENHANDS_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p te
 
 The test uses a loopback Chat Completions fixture, Docker with cgroup v2 and the local `python:3.12-slim` image. It covers successful completion, iteration and cost limits, file validation, snapshots and archive integrity. For a live smoke task, replace `check-config` with `run`. Add either dataset configuration below or use `harness_config = "../harnesses/openhands.toml"` in a matrix.
 
-The project selector supplies one key. [openhands.json](../configs/harnesses/agents/openhands.json) maps the profile's full model name to a Chat Completions endpoint and estimated USD per input and output token. The SDK receives the model ID without the project provider prefix through its OpenAI-compatible transport. Calls are non-streaming with SDK retries disabled. The SDK checks the budget after a step, so one call can overshoot. If the SDK records no charge, the adapter uses token counts and the configured rates. Missing usage in that case stops the run. Check `native/exit.json` for `Completed`, `LimitsExceeded` or `Error` and the SDK reason. The adapter observes the synchronous SDK transport, so rerun the fixture when changing SDK versions.
+The host bridge passes the selected key, base URL, model ID and per-token rates to the SDK through its OpenAI-compatible transport. Calls are non-streaming with SDK retries disabled. The SDK checks the budget after a step, so one call can overshoot. If the SDK records no charge, the adapter uses token counts and the configured rates. Missing usage in that case stops the run. Check `native/exit.json` for `Completed`, `LimitsExceeded` or `Error` and the SDK reason. The adapter observes the synchronous SDK transport, so rerun the fixture when changing SDK versions.
 
 ## Benchmark tasks and submission capture
 
@@ -94,7 +100,7 @@ Tool completion still uses atomic per-request replies. The runner packs these re
 
 ## Runtime observations
 
-The default Mini overlay loads the toolkit's `ObservedLiteLLMModel` through Mini's model class setting. The existing `ObservedDockerEnvironment` delegates commands and completion handling to upstream Mini. Both run in the Harness process. They record metadata without changing upstream source, requests, commands, retry policy or network routing. The integration has been exercised with Mini 2.4.6. If you replace the model or change Mini's preparation and request methods, verify the attempt and context counts again.
+The default Mini overlay loads the toolkit's `ObservedLiteLLMModel` through Mini's model class setting. The existing `ObservedDockerEnvironment` delegates commands and completion handling to upstream Mini. Both run in the Harness process. The model adapter supplies the shared routing settings and calculates cost locally. Both observers leave upstream source unchanged. The integration has been exercised with Mini 2.4.6. If you replace the model or change Mini's preparation and request methods, verify the attempt and context counts again.
 
 The external sampler handles the host process tree, periodic cgroup records and separate per-call snapshots. A second external Docker CLI process subscribes to this container's exec start and exit events. Look at `coverage.trace` for actual counts. See the [data contract](data-contract.md#3-当前采集数据) for stream names, timing and overhead. The configured memory limit applies to the task container only.
 
@@ -109,9 +115,9 @@ ART_TEST_MINI_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_ha
 Implement an adapter in src/agent_runtime_toolkits/harnesses/<name>.py that satisfies HarnessAdapter in harnesses/base.py:
 
 1. inspect_source validates the external checkout and records its version without copying or modifying it.
-2. render_config overlays project-owned settings and inserts run-specific labels and limits. With container_cwd set, use that directory in the image and omit the host workspace mount.
+2. render_config receives the public ModelConfig, overlays project-owned settings and inserts run-specific labels and limits. With container_cwd set, use that directory in the image and omit the host workspace mount.
 3. build_command creates the external Harness command.
-4. build_environment receives only the selected model profile/key and minimal base environment.
+4. build_environment receives only the selected model name, key and minimal base environment.
 5. task_container_role identifies the labeled workload container for shared Docker/cgroup sampling.
 6. exit_status reads the native stop reason, or returns None when unavailable.
 7. native_artifacts maps native outputs to paths relative to the instance’s `native/` directory.

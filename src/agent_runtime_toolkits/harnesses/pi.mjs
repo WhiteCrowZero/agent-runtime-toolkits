@@ -98,7 +98,7 @@ function dockerTools(container) {
 async function run() {
     const init = observer.start("model_init");
     const modelRuntime = await pi.ModelRuntime.create({ modelsPath: configPath });
-    const model = modelRuntime.getModel(...modelName.split("/"));
+    const model = modelRuntime.getModel("toolkit", modelName);
     if (!model) throw new Error("Pi could not resolve model " + modelName);
     const settingsManager = pi.SettingsManager.inMemory({
         compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } },

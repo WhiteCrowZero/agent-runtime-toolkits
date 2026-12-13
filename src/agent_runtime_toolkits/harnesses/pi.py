@@ -8,6 +8,7 @@ from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.docker_task import docker_task
 from agent_runtime_toolkits.harnesses.config import HarnessConfig
+from agent_runtime_toolkits.harnesses.model import ModelConfig
 
 
 class PiAdapter:
@@ -35,23 +36,21 @@ class PiAdapter:
             raise ConfigError("Pi requires Node.js on PATH")
         return HarnessSource(path, version, path / "tsconfig.json")
 
-    def render_config(self, template: Path, *, workspace: Path, runtime_dir: Path, run_id: str,
+    def render_config(self, model: ModelConfig, *, workspace: Path, runtime_dir: Path, run_id: str,
                       config: HarnessConfig, container_cwd: str | None = None) -> str:
-        try:
-            models = json.loads(template.read_bytes())
-        except (OSError, ValueError) as exc:
-            raise ConfigError(f"Cannot load Pi models from {template}: {exc}") from exc
-        if not isinstance(models, dict) or not isinstance(models.get("providers"), dict):
-            raise ConfigError("Pi models require a providers object")
-        for profile in config.model_profiles.values():
-            provider, sep, model = profile.model_name.partition("/")
-            if not sep or not provider or not model:
-                raise ConfigError("Pi model names must use provider/model")
-            entry = models["providers"].get(provider)
-            if entry is not None and (not isinstance(entry, dict) or entry.get("apiKey") != "$" + profile.api_key_env):
-                raise ConfigError(f"Pi provider {provider} must reference ${profile.api_key_env}")
+        compat = {"supportsStore": False, "supportsDeveloperRole": False,
+                  "supportsReasoningEffort": False, "supportsUsageInStreaming": True,
+                  "maxTokensField": "max_tokens"}
+        if model.protocol in ("bigmodel", "deepseek"):
+            compat.update(requiresReasoningContentOnAssistantMessages=True,
+                          thinkingFormat="zai" if model.protocol == "bigmodel" else "deepseek")
+        spec = {"id": model.name, "reasoning": model.protocol in ("bigmodel", "deepseek"),
+                "cost": {"input": model.input_per_million, "output": model.output_per_million,
+                         "cacheRead": model.input_per_million, "cacheWrite": model.input_per_million}}
+        provider = {"baseUrl": model.base_url, "api": "openai-completions", "apiKey": "$ART_PI_KEY",
+                    "compat": compat, "models": [spec]}
         task = docker_task(config, workspace, runtime_dir, run_id, self.task_container_role, container_cwd)
-        return json.dumps({"providers": models["providers"], **task}, indent=2)
+        return json.dumps({"providers": {"toolkit": provider}, **task}, indent=2)
 
     def build_command(self, source: HarnessSource, *, task: str, model: str,
                       config_path: Path, cost_limit: float) -> tuple[str, ...]:
@@ -59,11 +58,10 @@ class PiAdapter:
                 str(config_path), model, str(cost_limit), task)
 
     def build_environment(self, *, base_env: dict[str, str], runtime_dir: Path,
-                          config_path: Path, model_name: str, api_key_env: str,
-                          api_key: str) -> dict[str, str]:
+                          config_path: Path, model_name: str, api_key: str) -> dict[str, str]:
         return {
             **base_env, "HOME": str(runtime_dir), "TMPDIR": str(runtime_dir), "TSX_DISABLE_CACHE": "1",
-            "PI_CODING_AGENT_DIR": str(runtime_dir / "global"), "PI_OFFLINE": "1", api_key_env: api_key,
+            "PI_CODING_AGENT_DIR": str(runtime_dir / "global"), "PI_OFFLINE": "1", "ART_PI_KEY": api_key,
         }
 
     def native_artifacts(self, workspace: Path, runtime_dir: Path) -> dict[str, Path]:

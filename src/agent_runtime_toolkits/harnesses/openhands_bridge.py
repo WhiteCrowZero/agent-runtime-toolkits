@@ -158,9 +158,9 @@ def main(config_path, model, cost_limit, task):
 
     try:
         with observer.span("model_init"):
-            llm = ObservedLLM(model="openai/" + model.split("/", 1)[1], api_key=api_key,
+            llm = ObservedLLM(model="openai/" + model, api_key=api_key,
                               api_mode="chat", native_tool_calling=True, stream=False, num_retries=0,
-                              **config["models"][model])
+                              **config["llm"])
         agent = Agent(llm=llm, tools=[Tool(name=ShellTool.name)], tool_concurrency_limit=1)
         workspace = runtime / "sdk"
         workspace.mkdir()

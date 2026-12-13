@@ -2,6 +2,9 @@
 # API credentials are provided to the Mini-SWE process only; DockerEnvironment.forward_env stays empty.
 model:
   model_class: agent_runtime_toolkits.harnesses.mini_swe_model.ObservedLiteLLMModel
+  model_kwargs:
+    api_base: __API_BASE__
+  token_prices: __TOKEN_PRICES__
 agent:
   step_limit: __MODEL_STEP_LIMIT__
   cost_limit: __MODEL_COST_LIMIT__

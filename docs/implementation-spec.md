@@ -18,7 +18,7 @@
 
 ## 单次运行和归档
 
-执行类命令通常解析配置和输入、创建独立 workspace、启动相应 Harness/容器、采集运行证据，最后封存归档。Mini-SWE-agent 和 Pi Coding Agent 共用 `harness_runner.py`，Harbor 流程在 `adapters/`、`replay/` 和 `collectors/harbor_runtime.py`。
+执行类命令通常解析配置和输入、创建独立 workspace、启动相应 Harness/容器、采集运行证据，最后封存归档。Mini-SWE-agent、Pi Coding Agent 和 OpenHands 共用 `harness_runner.py`，Harbor 流程在 `adapters/`、`replay/` 和 `collectors/harbor_runtime.py`。
 
 归档是运行证据的事实来源，主要包含：
 
@@ -40,6 +40,8 @@
 OpenHands 通过 `harnesses/openhands_adapter.py` 启动外部 SDK 环境中的 `openhands_bridge.py`。SDK 在主机串行调用模型和分派工具。适配器在 Chat Completions 传输层记录消息大小和请求，在断网容器里执行 shell 并采集前后快照。会话初始化后显式注册带观测的模型，以便 SDK 按累计费用和迭代次数停止。
 
 Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机调用模型，将四种工具转发到任务容器。工具串行执行，禁用自动重试和上下文压缩。`pi-observer.mjs` 在请求发送前及 Agent 事件中记录边界，沿用共享的快照协议。预算在工具轮结束时检查，单次调用可能超过预估费用上限。
+
+`harnesses/model.py` 从项目根目录 `.env` 解析模型 ID、协议、网关和估算单价，将密钥与可归档配置分开返回。`harness check-config` 与单题、批量执行共享该解析逻辑。未指定网关时由协议选择官方地址，见[统一模型配置](../README.md#统一模型配置)。Mini 使用 YAML 模板，Pi 和 OpenHands 按运行生成 JSON，各 Harness 的 TOML 只保留执行设置和预算。
 
 `harness run` 在 `harness_runner.py` 管理主机采样、任务容器、常驻 cgroup 读取器和 `collectors/docker_exec.py` 的事件订阅。共享的 `collectors/boundaries.py` 仅依赖标准库。Mini-SWE 在其自己的 Python 环境中通过环境类和默认 YAML 的模型类调用它，记录工具、模型与上下文边界。插件只在外部 Harness 进程中导入相应的上游依赖。
 

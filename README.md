@@ -35,6 +35,36 @@ uv run --locked python -m unittest discover -s tests -v
 
 在 WSL Ubuntu 中从本项目根目录运行。项目管理实验 TOML、模型选择、工作区、采样和归档。Mini-SWE-agent、Pi 和 OpenHands 的源码留在外部 checkout。
 
+### 统一模型配置
+
+Mini-SWE-agent、Pi 和 OpenHands 的单题与批量任务共用根目录 `.env`。首次使用可执行 `cp -n .env.example .env`，在本机填入密钥。已有文件请直接编辑，删除自定义 Harness TOML 中的旧 `[model_profiles.*]`。Pi 和 OpenHands 也要删除 TOML 的 `agent_config`，Mini 保留新版 YAML 模板。
+
+下面是 OpenAI Chat Completions 兼容网关的示例。密钥变量可自行命名，`MODEL_NAME` 填网关实际接受的完整模型 ID，支持 `team/model` 等带斜杠的名称。
+
+```dotenv
+MODEL_API_KEY_ENV=GEEK_API_KEY
+MODEL_BASE_URL=https://www.geek2api.com
+MODEL_NAME=deepseek-v4.1-flash
+MODEL_PROTOCOL=openai
+GEEK_API_KEY=
+```
+
+只填域名会补上 `/v1`，上述请求发往 `https://www.geek2api.com/v1/chat/completions`。已有路径的基础地址原样使用，去掉末尾的斜杠。不要填写完整的 `/chat/completions` 路径、凭据或查询参数。自定义网关报错时不会切换到官方地址。
+
+**切回官方**时清空或删除 `MODEL_BASE_URL`，并一起切换以下三项。密钥变量名只决定读取哪一把密钥。
+
+| MODEL_PROTOCOL | MODEL_API_KEY_ENV 示例 | MODEL_NAME 示例 | 默认基础地址 |
+|---|---|---|---|
+| `openai` | `OPENAI_API_KEY` | `gpt-4o` | `https://api.openai.com/v1` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` | `https://api.deepseek.com/v1` |
+| `bigmodel` | `BIGMODEL_API_KEY` | `glm-5.3-flash` | `https://open.bigmodel.cn/api/paas/v4` |
+
+`harness check-config` 在本地检查所选密钥是否非空，输出模型、实际基础地址和预算估价。它不请求模型，也不显示密钥。只有主机 Harness 获得选中的密钥。网关需要支持工具调用，Pi 还需要流式响应。
+
+费用预算可通过 `MODEL_INPUT_USD_PER_MILLION` 和 `MODEL_OUTPUT_USD_PER_MILLION` 一起指定每百万 token 的美元单价。缺省时使用项目估价，未知模型按输入 2.5、输出 10 估算，标记为 `fallback_estimate`。这会影响预算停止时机，实际收费以服务商账单为准。
+
+### 运行与检查
+
 ~~~bash
 uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/mini-swe-agent.toml
 uv run --locked agent-runtime-toolkits harness run configs/harnesses/mini-swe-agent.toml
@@ -54,7 +84,7 @@ uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/op
 uv run --locked agent-runtime-toolkits harness run configs/harnesses/openhands.toml
 ```
 
-项目根目录的 `.env` 由 `MODEL_API_KEY_ENV` 选择 BIGMODEL_API_KEY、DEEPSEEK_API_KEY 或 OPENAI_API_KEY。只有主机上的 Harness 获得所选密钥。Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `exit.json`。工具、运行限制及验证说明见[接入指南](docs/harness-integration.md#pi-coding-agent)。
+Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `exit.json`。工具、运行限制及验证说明见[接入指南](docs/harness-integration.md#pi-coding-agent)。
 
 默认 Mini-SWE 配置会同时采集主机进程树的 PSS、USS、RSS 构成与 swap，监听任务容器 Docker exec 事件，并在每次工具调用前后另取 cgroup 快照。新运行的 `instances/<instance_id>/` 按用途分组。
 

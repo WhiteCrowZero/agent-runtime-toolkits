@@ -21,36 +21,9 @@ from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.tasks import Task, resolve_task
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE
-from agent_runtime_toolkits.harnesses.config import HarnessConfig, load_harness_config
+from agent_runtime_toolkits.harnesses.config import load_harness_config
+from agent_runtime_toolkits.harnesses.model import load_model
 from agent_runtime_toolkits.runtimes.docker import DockerError, container_id, container_state, docker, docker_info, local_image, read_namespace, start_sampler
-
-def _dotenv(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    try: lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc: raise ConfigError(f"Project .env is not readable at {path}: {exc}") from exc
-    for number, raw in enumerate(lines, 1):
-        line = raw.strip()
-        if not line or line.startswith("#"): continue
-        if line.startswith("export "): line = line[7:].lstrip()
-        name, equal, value = line.partition("=")
-        name = name.strip()
-        if not equal or not name or not (name[0].isalpha() or name[0] == "_") or not all(c.isalnum() or c == "_" for c in name):
-            raise ConfigError(f"Invalid .env assignment on line {number}")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'): value = value[1:-1]
-        elif " #" in value: value = value.partition(" #")[0].rstrip()
-        values[name] = value
-    return values
-
-def _selected_model(config: HarnessConfig, project_root: Path) -> tuple[str, str, str]:
-    values = _dotenv(project_root / ".env")
-    selector = values.get("MODEL_API_KEY_ENV", "").strip()
-    if not selector: raise ConfigError(f"MODEL_API_KEY_ENV is missing in {project_root / '.env'}")
-    if selector not in config.model_profiles: raise ConfigError(f"No model_profiles entry for selected key variable {selector}")
-    profile = config.model_profiles[selector]
-    secret = values.get(selector, "").strip()
-    if not secret: raise ConfigError(f"Selected key variable {selector} is empty in project .env")
-    return profile.api_key_env, profile.model_name, secret
 
 def _run_labels(run_id: str, role: str) -> list[str]:
     return docker("container", "ls", "-aq", "--no-trunc", "--filter", f"label=agent-runtime-toolkits.run={run_id}",
@@ -104,8 +77,8 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
     config = resolved.config
     benchmark = resolved.save_submission is not None
     experiment_id = batch_context["experiment_id"] if batch_context else config.experiment_id
-    project_root = config.path.parents[1].parent
-    api_key_env, model, secret = _selected_model(config, project_root)
+    project_root = config.project_root
+    model, secret = load_model(project_root / ".env")
     adapter = get_adapter(config.harness_id)
     source = adapter.inspect_source(harness_path.resolve() if harness_path else config.source_path)
     is_smoke = resolved.smoke
@@ -128,9 +101,9 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
     snapshots = control / "tool-snapshots"
     if getattr(adapter, "observes_tools", False):
         (snapshots / "pending").mkdir(parents=True)
-    rendered = adapter.render_config(config.agent_config, workspace=workspace_real, runtime_dir=runtime,
+    rendered = adapter.render_config(model, workspace=workspace_real, runtime_dir=runtime,
                                      run_id=archive.run_id, config=config, container_cwd=resolved.container_cwd)
-    suffix = config.agent_config.suffix
+    suffix = config.agent_config.suffix if config.agent_config else ".json"
     agent_config = runtime / f"agent-config{suffix}"
     config_rel = f"instances/{adapter_id}/native/agent-config.resolved{suffix}"
     archive.write_bytes(config_rel, rendered.encode("utf-8"))
@@ -139,7 +112,7 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
         **({"batch": batch_context} if batch_context else {}),
         "harness_source": {"path": str(source.path), "version": source.version},
         "agent_config": config_rel, "task_timeout_s": config.task_timeout_s, "collection_interval_ms": config.collection_interval_ms,
-        "model_name": model, "model_cost_limit": config.model_cost_limit, "model_step_limit": config.model_step_limit,
+        "model_name": model.name, "model": asdict(model), "model_cost_limit": config.model_cost_limit, "model_step_limit": config.model_step_limit,
         "resources": asdict(config.resources), "environment_image": config.environment_image,
         "workspace": None if resolved.container_cwd else str(workspace_real), "smoke": is_smoke,
         **({"container_cwd": resolved.container_cwd} if benchmark else {}),
@@ -181,9 +154,9 @@ def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
             if name in os.environ:
                 base_env[name] = os.environ[name]
         env = adapter.build_environment(base_env=base_env, runtime_dir=runtime, config_path=agent_config,
-                                        model_name=model, api_key_env=api_key_env, api_key=secret)
+                                        model_name=model.name, api_key=secret)
         env.update(ART_BOUNDARIES=str(runtime / "observer.jsonl"), ART_TOOL_SNAPSHOTS=str(snapshots))
-        command = adapter.build_command(source, task=task_text, model=model,
+        command = adapter.build_command(source, task=task_text, model=model.name,
                                         config_path=agent_config, cost_limit=config.model_cost_limit)
 
         with TemporaryFile() as out_stream, TemporaryFile() as err_stream, recorder.span("harness") as harness:

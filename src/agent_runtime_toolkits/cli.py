@@ -127,12 +127,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "harness" and args.harness_command == "check-config":
             from agent_runtime_toolkits.harnesses.config import load_harness_config
+            from agent_runtime_toolkits.harnesses.model import load_model
             from agent_runtime_toolkits.tasks import resolve_task
             resolved = resolve_task(load_harness_config(args.path), task_config=args.task_config, task_id=args.task_id)
             config = resolved.config
+            model, _ = load_model(config.project_root / ".env")
             _print_json({"experiment_id": config.experiment_id, "harness_id": config.harness_id,
-                         "source_path": str(config.source_path), "agent_config": str(config.agent_config),
-                         "workspace_root": str(config.workspace_root), "model_profiles": sorted(config.model_profiles),
+                         "source_path": str(config.source_path), "agent_config": str(config.agent_config) if config.agent_config else None,
+                         "workspace_root": str(config.workspace_root), "model": asdict(model),
                          "resources": asdict(config.resources), "environment_image": config.environment_image,
                          **({"task": resolved.inputs} if args.task_config else {})})
         elif args.command == "harness":

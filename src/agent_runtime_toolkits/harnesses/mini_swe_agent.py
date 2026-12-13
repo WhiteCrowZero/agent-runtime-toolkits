@@ -2,11 +2,11 @@
 from pathlib import Path
 import ast
 import json
-import tomllib
 
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE, HarnessSource
 from agent_runtime_toolkits.harnesses.config import HarnessConfig
+from agent_runtime_toolkits.harnesses.model import ModelConfig
 
 
 class MiniSweAgentAdapter:
@@ -40,8 +40,11 @@ class MiniSweAgentAdapter:
             raise ConfigError(f"Cannot determine mini-SWE-agent version from {path}/src/minisweagent/__init__.py")
         return HarnessSource(path, version, default_config)
 
-    def render_config(self, template: Path, *, workspace: Path, runtime_dir: Path, run_id: str,
+    def render_config(self, model: ModelConfig, *, workspace: Path, runtime_dir: Path, run_id: str,
                       config: HarnessConfig, container_cwd: str | None = None) -> str:
+        template = config.agent_config
+        if template is None:
+            raise ConfigError("Mini-SWE requires an agent_config template")
         try:
             source = template.read_text(encoding="utf-8")
         except OSError as exc:
@@ -64,14 +67,17 @@ class MiniSweAgentAdapter:
             "__TASK_TIMEOUT__": str(config.task_timeout_s),
             "__MODEL_COST_LIMIT__": str(config.model_cost_limit),
             "__MODEL_STEP_LIMIT__": str(config.model_step_limit),
+            "__TOKEN_PRICES__": json.dumps(model.token_prices),
         }
+        if "__API_BASE__" not in source or "__TOKEN_PRICES__" not in source:
+            raise ConfigError("Mini-SWE overlay must use the shared endpoint and token prices")
         for key, value in values.items():
             source = source.replace(key, value)
-        if "__" in source:
+        if "__" in source.replace("__API_BASE__", ""):
             raise ConfigError("Unresolved placeholder remains in project mini.yaml")
         if "forward_env: []" not in source:
             raise ConfigError("Mini-SWE DockerEnvironment must keep forward_env empty")
-        return source
+        return source.replace("__API_BASE__", json.dumps(model.base_url))
 
     def build_command(self, source: HarnessSource, *, task: str, model: str,
                       config_path: Path, cost_limit: float) -> tuple[str, ...]:
@@ -84,7 +90,7 @@ class MiniSweAgentAdapter:
         return (
             "uv", "run", "--project", str(source.path), "--locked", "--no-sync",
             "python", "-c", bootstrap,
-            "--task", task, "--model", model, "--yolo", "--exit-immediately",
+            "--task", task, "--model", "openai/" + model, "--yolo", "--exit-immediately",
             "--cost-limit", str(cost_limit), "--output", str(config_path.parent / "trajectory.json"),
             "--config", str(source.default_config), "--config", str(config_path),
             "--environment-class", "agent_runtime_toolkits.harnesses.mini_swe_environment.ObservedDockerEnvironment",
@@ -92,8 +98,7 @@ class MiniSweAgentAdapter:
         )
 
     def build_environment(self, *, base_env: dict[str, str], runtime_dir: Path,
-                          config_path: Path, model_name: str, api_key_env: str,
-                          api_key: str) -> dict[str, str]:
+                          config_path: Path, model_name: str, api_key: str) -> dict[str, str]:
         return {
             **base_env,
             "HOME": str(runtime_dir),
@@ -102,9 +107,10 @@ class MiniSweAgentAdapter:
             "UV_CACHE_DIR": str(runtime_dir / "uv-cache"),
             "MSWEA_CONFIGURED": "true",
             "MSWEA_GLOBAL_CONFIG_DIR": str(runtime_dir / "global"),
-            "MSWEA_MODEL_NAME": model_name,
+            "MSWEA_MODEL_NAME": "openai/" + model_name,
+            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
             "MSWEA_MINI_CONFIG_PATH": str(config_path),
-            api_key_env: api_key,
+            "OPENAI_API_KEY": api_key,
         }
 
     def exit_status(self, native: Path) -> str | None:

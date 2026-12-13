@@ -13,8 +13,10 @@ from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.harness_runner import run_harness
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.config import load_harness_config
+from agent_runtime_toolkits.harnesses.model import ModelConfig
 
 ROOT = Path(__file__).resolve().parents[1]
+MODEL = ModelConfig("team/alias", "openai", "https://gateway.example/v1", 1, 2, "env")
 CONFIG = ROOT / "configs/harnesses/pi.toml"
 
 
@@ -24,9 +26,13 @@ class PiConfigTests(unittest.TestCase):
         adapter = get_adapter(config.harness_id)
         kwargs = dict(workspace=Path("/private/workspace"), runtime_dir=Path("/run/pi"),
                       run_id="test", config=config)
-        smoke = json.loads(adapter.render_config(config.agent_config, **kwargs))
+        smoke = json.loads(adapter.render_config(MODEL, **kwargs))
+        provider = smoke["providers"]["toolkit"]
+        self.assertEqual(provider["baseUrl"], MODEL.base_url)
+        self.assertEqual(provider["models"][0]["id"], MODEL.name)
+        self.assertEqual(provider["apiKey"], "$ART_PI_KEY")
         self.assertIn("--mount", smoke["dockerArgs"])
-        benchmark = json.loads(adapter.render_config(config.agent_config, container_cwd="/testbed", **kwargs))
+        benchmark = json.loads(adapter.render_config(MODEL, container_cwd="/testbed", **kwargs))
         self.assertEqual(benchmark["cwd"], "/testbed")
         self.assertNotIn("--mount", benchmark["dockerArgs"])
         self.assertIn("--network=none", benchmark["dockerArgs"])
@@ -37,13 +43,14 @@ class PiConfigTests(unittest.TestCase):
 class PiFixture(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        self.server.routes.append((self.path, self.headers.get("Authorization")))
         self.server.requests.append(request)
         step = len(self.server.requests)
         actions = [
             ("write", {"path": "RESULT.txt", "content": "temp"}),
             ("read", {"path": "/workspace/RESULT.txt"}),
             ("edit", {"path": "RESULT.txt", "edits": [{"oldText": "temp", "newText": "OK"}]}),
-            ("bash", {"command": 'test -z "$BIGMODEL_API_KEY" && test -z "$ART_BOUNDARIES" && cat RESULT.txt'}),
+            ("bash", {"command": 'test -z "$ART_PI_KEY" && test -z "$ART_BOUNDARIES" && cat RESULT.txt'}),
         ]
         calls = [{"index": i, "id": f"call-{i}", "type": "function",
                   "function": {"name": name, "arguments": json.dumps(args)}}
@@ -75,13 +82,11 @@ class PiIntegrationTests(unittest.TestCase):
             cfg.parent.mkdir(parents=True)
             cfg.write_text(CONFIG.read_text().replace("../../../harnesses/pi", str(ROOT.parent / "harnesses/pi"))
                            .replace("model_step_limit = 4", f"model_step_limit = {steps}"))
-            models = cfg.parent / "agents/pi.json"
-            models.parent.mkdir()
-            template = json.loads((CONFIG.parent / "agents/pi.json").read_bytes())
-            template["providers"]["bigmodel"]["baseUrl"] = f"http://127.0.0.1:{server.server_port}/v1"
-            models.write_text(json.dumps(template))
-            (root / ".env").write_text("MODEL_API_KEY_ENV=BIGMODEL_API_KEY\nBIGMODEL_API_KEY=local-fixture-only\n")
+            (root / ".env").write_text(
+                "MODEL_API_KEY_ENV=MY_KEY\nMY_KEY=local-fixture-only\nMODEL_PROTOCOL=openai\n"
+                f"MODEL_NAME=team/alias\nMODEL_BASE_URL=http://127.0.0.1:{server.server_port}\n")
             server.requests = []
+            server.routes = []
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -97,6 +102,8 @@ class PiIntegrationTests(unittest.TestCase):
                              ((instance / "native/stderr.log").read_text(), result))
             self.assertEqual(result["validation_status"], "passed", (instance / "native/session.jsonl").read_text())
             self.assertEqual(result["collection_status"], "complete", result)
+            self.assertEqual(server.routes, [("/v1/chat/completions", "Bearer local-fixture-only")] * len(server.requests))
+            self.assertEqual(server.requests[0]["model"], "team/alias")
             self.assertEqual(len(server.requests), min(steps, 2))
             if steps > 1:
                 self.assertEqual(server.requests[1]["messages"][-1]["content"], "OK")

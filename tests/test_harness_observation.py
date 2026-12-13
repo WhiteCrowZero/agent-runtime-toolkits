@@ -23,7 +23,9 @@ CONFIG = ROOT / "configs/harnesses/mini-swe-agent.toml"
 
 class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
-        messages = json.loads(self.rfile.read(int(self.headers["content-length"])))["messages"]
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        self.server.routes.append((self.path, body["model"], self.headers.get("Authorization")))
+        messages = body["messages"]
         step = sum(m["role"] == "assistant" for m in messages)
         commands = [
             ["exit 7", "printf '%s' OK > RESULT.txt"],
@@ -34,7 +36,7 @@ class Fixture(BaseHTTPRequestHandler):
                   "function": {"name": "bash", "arguments": json.dumps({"command": cmd})}}
                  for i, cmd in enumerate(commands)]
         response = {
-            "object": "chat.completion", "id": f"response-{step}", "model": "gpt-4o",
+            "object": "chat.completion", "id": f"response-{step}", "model": body["model"],
             "choices": [{"index": 0, "finish_reason": "tool_calls",
                          "message": {"role": "assistant", "content": None, "tool_calls": calls}}],
             "usage": {"prompt_tokens": 100 + step, "completion_tokens": 20, "total_tokens": 120 + step,
@@ -57,9 +59,11 @@ class RealHarnessTests(unittest.TestCase):
             cfg.write_text(CONFIG.read_text().replace("../../../harnesses/mini-swe-agent", str(SOURCE)))
             overlay = cfg.parent / "agents/mini-swe-agent.yaml"
             overlay.parent.mkdir()
-            overlay.write_text((CONFIG.parent / "agents/mini-swe-agent.yaml").read_text().replace(
-                "model_class:", f"model_kwargs:\n    api_base: http://127.0.0.1:{server.server_port}/v1\n  model_class:"))
-            (root / ".env").write_text("MODEL_API_KEY_ENV=OPENAI_API_KEY\nOPENAI_API_KEY=fake-local-fixture-key\n")
+            overlay.write_text((CONFIG.parent / "agents/mini-swe-agent.yaml").read_text())
+            (root / ".env").write_text(
+                "MODEL_API_KEY_ENV=MY_KEY\nMY_KEY=fake-local-fixture-key\nMODEL_PROTOCOL=openai\n"
+                f"MODEL_NAME=team/alias\nMODEL_BASE_URL=http://127.0.0.1:{server.server_port}/v1\n")
+            server.routes = []
             build = MiniSweAgentAdapter.build_environment
 
             def offline(self, **kwargs):
@@ -80,6 +84,7 @@ class RealHarnessTests(unittest.TestCase):
             result = run["result"]
             self.assertEqual(result["validation_status"], "passed",
                              (result, (instance / "native/stderr.log").read_text()[-1500:]))
+            self.assertEqual(server.routes, [("/v1/chat/completions", "team/alias", "Bearer fake-local-fixture-key")] * 3)
             yield root, archive, instance, result
 
     def test_missing_terminal_references_periodic_data(self):

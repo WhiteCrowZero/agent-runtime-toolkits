@@ -14,9 +14,11 @@ from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harness_runner import run_harness
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.config import load_harness_config
+from agent_runtime_toolkits.harnesses.model import ModelConfig
 
 
 ROOT = Path(__file__).resolve().parents[1]
+MODEL = ModelConfig("team/alias", "openai", "https://gateway.example/v1", 1, 2, "env")
 CONFIG = ROOT / "configs/harnesses/openhands.toml"
 
 
@@ -25,21 +27,17 @@ class OpenHandsTests(unittest.TestCase):
         cfg = load_harness_config(CONFIG)
         adapter = get_adapter(cfg.harness_id)
         args = dict(workspace=Path("/private/task"), runtime_dir=Path("/run/oh"), run_id="test", config=cfg)
-        smoke = json.loads(adapter.render_config(cfg.agent_config, **args))
+        smoke = json.loads(adapter.render_config(MODEL, **args))
         self.assertIn("--mount", smoke["dockerArgs"])
-        self.assertEqual(set(smoke["models"]), {p.model_name for p in cfg.model_profiles.values()})
+        self.assertEqual(smoke["llm"], {"base_url": MODEL.base_url, **MODEL.token_prices})
         for cwd in ("/testbed", "/app"):
-            data = json.loads(adapter.render_config(cfg.agent_config, container_cwd=cwd, **args))
+            data = json.loads(adapter.render_config(MODEL, container_cwd=cwd, **args))
             self.assertEqual(data["cwd"], cwd)
             self.assertNotIn("--mount", data["dockerArgs"])
             self.assertNotIn("--env", data["dockerArgs"])
             self.assertIn("--network=none", data["dockerArgs"])
             self.assertIn("agent-runtime-toolkits.role=openhands-task", data["dockerArgs"])
         with TemporaryDirectory() as tmp:
-            bad = Path(tmp) / "models.json"
-            bad.write_text("{}")
-            with self.assertRaises(ConfigError):
-                adapter.render_config(bad, **args)
             with self.assertRaises(ConfigError):
                 adapter.inspect_source(Path(tmp))
 
@@ -47,6 +45,7 @@ class OpenHandsTests(unittest.TestCase):
 class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        self.server.routes.append((self.path, self.headers.get("Authorization")))
         self.server.requests.append(body)
         step = len(self.server.requests)
         command = ('test -z "$ART_OPENHANDS_KEY$BIGMODEL_API_KEY$ART_BOUNDARIES" && '
@@ -84,14 +83,11 @@ class OpenHandsIntegration(unittest.TestCase):
             cfg.write_text(CONFIG.read_text().replace("../../../harnesses/openhands", str(ROOT.parent / "harnesses/openhands"))
                            .replace("model_step_limit = 4", f"model_step_limit = {steps}")
                            .replace("model_cost_limit = 0.05", f"model_cost_limit = {cost}"))
-            models = cfg.parent / "agents/openhands.json"
-            models.parent.mkdir()
-            settings = json.loads((CONFIG.parent / "agents/openhands.json").read_bytes())
-            for entry in settings.values():
-                entry["base_url"] = f"http://127.0.0.1:{server.server_port}/v1"
-            models.write_text(json.dumps(settings))
-            (root / ".env").write_text("MODEL_API_KEY_ENV=BIGMODEL_API_KEY\nBIGMODEL_API_KEY=local-fixture-only\n")
+            (root / ".env").write_text(
+                "MODEL_API_KEY_ENV=MY_KEY\nMY_KEY=local-fixture-only\nMODEL_PROTOCOL=openai\n"
+                f"MODEL_NAME=team/alias\nMODEL_BASE_URL=http://127.0.0.1:{server.server_port}\n")
             server.requests = []
+            server.routes = []
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -112,8 +108,9 @@ class OpenHandsIntegration(unittest.TestCase):
             self.assertEqual(receipt["reason"], reason)
             self.assertEqual(receipt["turns"], len(server.requests))
             self.assertEqual(get_adapter("openhands").exit_status(native), expected)
+            self.assertEqual(server.routes, [("/v1/chat/completions", "Bearer local-fixture-only")] * len(server.requests))
+            self.assertEqual(server.requests[0]["model"], "team/alias")
             self.assertEqual(len(server.requests), 2 if expected == "Completed" else 1)
-            self.assertEqual(server.requests[0]["model"], "glm-5.3-flash")
             self.assertEqual({tool["function"]["name"] for tool in server.requests[0]["tools"]}, {"shell", "finish"})
             if expected == "Completed":
                 self.assertIn("OK", str(server.requests[1]["messages"][-1]["content"]))

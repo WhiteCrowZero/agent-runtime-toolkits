@@ -3,39 +3,28 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_runtime_toolkits.harness_runner import _dotenv, _last_periodic_line, _wait_for_sampler
+from agent_runtime_toolkits.harness_runner import _last_periodic_line, _wait_for_sampler
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.config import load_harness_config
+from agent_runtime_toolkits.harnesses.model import ModelConfig
 from agent_runtime_toolkits.runtimes.docker import DockerError, Image, start_sampler
 
 
 ROOT = Path(__file__).resolve().parents[1]
+MODEL = ModelConfig("team/alias", "openai", "https://gateway.example/v1", 1, 2, "env")
 MINI_CONFIG = ROOT / "configs/harnesses/mini-swe-agent.toml"
 
 
 class HarnessIntegrationTests(unittest.TestCase):
-    def test_project_config_maps_selector_to_provider_profile(self):
-        config = load_harness_config(MINI_CONFIG)
-        self.assertEqual(config.harness_id, "mini-swe-agent")
-        self.assertEqual(config.model_profiles["BIGMODEL_API_KEY"].litellm_api_key_env, "BIGMODEL_API_KEY")
-        self.assertEqual(config.model_profiles["BIGMODEL_API_KEY"].model_name, "bigmodel/glm-5.3-flash")
-
-    def test_dotenv_keeps_selector_and_provider_secrets_as_values(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / ".env"
-            path.write_text("# test\nMODEL_API_KEY_ENV=GLM_API_KEY\nGLM_API_KEY='test-secret'\n", encoding="utf-8")
-            values = _dotenv(path)
-        self.assertEqual(values["MODEL_API_KEY_ENV"], "GLM_API_KEY")
-        self.assertEqual(values["GLM_API_KEY"], "test-secret")
-
     def test_mini_overlay_renders_string_args_and_empty_forward_env(self):
         config = load_harness_config(MINI_CONFIG)
         adapter = get_adapter(config.harness_id)
         rendered = adapter.render_config(
-            config.agent_config, workspace=Path("/tmp/task workspace"), runtime_dir=Path("/tmp/runtime"),
+            MODEL, workspace=Path("/tmp/task workspace"), runtime_dir=Path("/tmp/runtime"),
             run_id="run-test", config=config,
         )
+        self.assertIn('api_base: "https://gateway.example/v1"', rendered)
         self.assertIn('image: "python:3.12-slim"', rendered)
         self.assertIn('output_path: "/tmp/runtime/trajectory.json"', rendered)
         self.assertIn('- "100000"', rendered)
@@ -48,9 +37,10 @@ class HarnessIntegrationTests(unittest.TestCase):
         adapter = get_adapter(config.harness_id)
         source = HarnessSource(config.source_path, "2.4.6", config.source_path / "src/minisweagent/config/mini.yaml")
         command = adapter.build_command(
-            source, task="test", model=config.model_profiles["BIGMODEL_API_KEY"].model_name,
+            source, task="test", model=MODEL.name,
             config_path=Path("/tmp/mini-swe-agent.yaml"), cost_limit=config.model_cost_limit,
         )
+        self.assertEqual(command[command.index("--model") + 1], "openai/team/alias")
         self.assertIn(str(source.default_config), command)
         self.assertIn("minisweagent.run.mini", command[command.index("-c") + 1])
         self.assertIn("/tmp/mini-swe-agent.yaml", command)

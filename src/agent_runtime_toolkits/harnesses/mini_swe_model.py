@@ -23,9 +23,20 @@ def _usage(response):
 
 
 class ObservedLiteLLMModel(LitellmModel):
-    def __init__(self, **kwargs):
+    def __init__(self, *, token_prices, **kwargs):
+        # YAML may parse scientific notation such as 1e-05 as a string.
+        self.token_prices = {key: float(value) for key, value in token_prices.items()}
         with observer.span("model_init"):
             super().__init__(**kwargs)
+
+    def _calculate_cost(self, response):
+        # Gateway aliases may have no entry in LiteLLM's model catalog.
+        usage = response.get("usage") or {}
+        cost = ((usage.get("prompt_tokens") or 0) * self.token_prices["input_cost_per_token"]
+                + (usage.get("completion_tokens") or 0) * self.token_prices["output_cost_per_token"])
+        if cost <= 0:
+            raise ValueError("Missing token usage for Mini-SWE budget enforcement")
+        return {"cost": cost}
 
     def query(self, messages, **kwargs):
         observer.turn += 1
