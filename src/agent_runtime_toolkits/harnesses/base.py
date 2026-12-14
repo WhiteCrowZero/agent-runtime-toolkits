@@ -21,6 +21,10 @@ class HarnessAdapter(Protocol):
     harness_id: str
     config_suffix: str
     task_container_role: str
+    capabilities: frozenset[str]
+    streaming: bool
+    observes_model: bool
+    observes_tools: bool
 
     def inspect_source(self, path: Path) -> HarnessSource: ...
     def render_config(self, model: ModelConfig, *, workspace: Path, runtime_dir: Path, run_id: str,

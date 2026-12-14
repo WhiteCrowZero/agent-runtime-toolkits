@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from agent_runtime_toolkits import harness_runner as runner, executor
 from agent_runtime_toolkits.collectors import harness_session
+from agent_runtime_toolkits.runtimes import environment
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.mini_swe_agent import MiniSweAgentAdapter
@@ -67,10 +68,11 @@ class ReleaseTests(unittest.TestCase):
         timer = MagicMock(wraps=__import__("time"))
         timer.monotonic.side_effect = [0, 0] + [200 if expired else 1] * 20
         with patch.multiple(executor, docker_info=lambda: {"daemon_id": "fixture", "cgroup_version": "2"},
-                            docker=MagicMock(return_value=""), _run_labels=lambda *a: list(labels),
-                            container_state=lambda *a: {"Pid": next(states, pid), "Running": True},
+
                             local_image=lambda *a: Image("sha256:" + ID, "linux", "amd64", ()),
                             discover=lambda: {}, time=timer), \
+                patch.multiple(environment, docker=MagicMock(return_value="\n".join(labels)),
+                               container_state=lambda *a: {"Pid": next(states, pid), "Running": True}), \
                 patch.multiple(harness_session, docker=MagicMock(), container_state=lambda *a: {"Pid": pid},
                                DockerExecMonitor=lambda *a: monitor, start_sampler=sample, read_namespace=read,
                             sample_process_tree=lambda *a, **kw: None), \

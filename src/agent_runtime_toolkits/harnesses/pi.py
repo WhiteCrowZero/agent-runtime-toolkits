@@ -15,6 +15,8 @@ class PiAdapter:
     harness_id = "pi"
     config_suffix = ".json"
     task_container_role = "pi-task"
+    capabilities = frozenset(("docker", "shell", "file"))
+    streaming = True
     observes_model = True
     observes_tools = True
 

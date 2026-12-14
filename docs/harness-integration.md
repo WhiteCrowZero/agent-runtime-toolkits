@@ -133,3 +133,7 @@ For semantic events, pass through the runner's `ART_BOUNDARIES` path, or transla
 
 - An adapter with `observes_model = True` should emit `model_turn`, `context_measure`, `model_request` and `parse_actions` as in `mini_swe_model.py`.
 - An adapter with `observes_tools = True` enables the sampler request directory. Use the shared `request_snapshot()` before and after a nested `tool_execute` interval inside `tool_dispatch`. Record `tool_call_id` on both, plus `format_observations` for the results. See `mini_swe_environment.py`. Only enable this mode for tools in the observed container.
+
+## Workload and environment contracts
+
+Register a dataset module in `tasks.WORKLOADS` implementing `tasks/base.py::WorkloadAdapter`. Declare config fields, list local task IDs, return a public `TaskSpec` and export the submission. Keep reference answers and scoring dependencies outside these methods. `bind_task` resolves budget overrides for one Harness. An adapter declares `capabilities`, `streaming`, `observes_model` and `observes_tools`. Its bridge creates one container using the common environment request and waits for release. The executor adopts it by run/role labels and checks its container ID, initial PID and Docker start time before release and export. Only the executor removes the task container. `collectors/harness_session.py` owns the separate sampler.

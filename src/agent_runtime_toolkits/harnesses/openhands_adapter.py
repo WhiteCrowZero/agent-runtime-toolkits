@@ -16,6 +16,8 @@ class OpenHandsAdapter:
     harness_id = "openhands"
     config_suffix = ".json"
     task_container_role = "openhands-task"
+    capabilities = frozenset(("docker", "shell"))
+    streaming = False
     observes_model = True
     observes_tools = True
 

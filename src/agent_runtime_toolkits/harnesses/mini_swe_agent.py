@@ -14,6 +14,8 @@ class MiniSweAgentAdapter:
     harness_id = "mini-swe-agent"
     config_suffix = ".yaml"
     task_container_role = "mini-swe-task"
+    capabilities = frozenset(("docker", "shell"))
+    streaming = False
     observes_model = True
     observes_tools = True
 

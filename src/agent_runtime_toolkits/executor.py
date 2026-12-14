@@ -18,15 +18,11 @@ from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE
 from agent_runtime_toolkits.harnesses.model import load_model
+from agent_runtime_toolkits.harnesses.docker_task import environment_request
 from agent_runtime_toolkits.runtimes.docker import (
-    DockerError, container_id, container_state, docker, docker_info, local_image,
+    DockerError, docker_info, local_image,
 )
 from agent_runtime_toolkits.tasks import Task
-
-
-def _run_labels(run_id: str, role: str) -> list[str]:
-    return docker("container", "ls", "-aq", "--no-trunc", "--filter", f"label=agent-runtime-toolkits.run={run_id}",
-                  "--filter", f"label=agent-runtime-toolkits.role={role}").splitlines()
 
 
 def _terminate(process):
@@ -61,6 +57,9 @@ class Attempt:
         self.archive = RunArchive.create(root, experiment, [{"instance_id": self.instance, "harness": self.instance}],
                                          backend="docker")
         self.archive.transition("preparing")
+        self.environment = environment_request(config, self.workspace, self.archive.run_id,
+                                               self.adapter.task_container_role, task.container_cwd)
+        self.handle = None
         self.anchor = self.archive.inspect()["manifest"]["clock_anchor"]["t_mono_ns"]
         self.runtime = config.project_root / ".runtime/harnesses" / self.instance / self.archive.run_id
         self.agent_config = self.runtime / ("agent-config" + self.adapter.config_suffix)
@@ -109,7 +108,8 @@ class Attempt:
                 "collection_interval_ms": config.collection_interval_ms,
                 "model_name": self.model.name, "model": asdict(self.model), "model_cost_limit": config.model_cost_limit,
                 "model_step_limit": config.model_step_limit, "resources": asdict(config.resources),
-                "resource_scope": "task_container", "environment_image": config.environment_image,
+                "resource_scope": "task_container", "budget_sources": self.task.budget_sources,
+                "streaming": self.adapter.streaming, "environment_image": config.environment_image,
                 "workspace": None if self.task.container_cwd else str(self.workspace), "smoke": self.task.smoke,
                 **({"container_cwd": self.task.container_cwd} if self.benchmark else {}),
             })
@@ -138,22 +138,13 @@ class Attempt:
             self.launch_ns = time.monotonic_ns()
         self.session.start_host(self.process.pid)
 
-    def containers(self):
-        return _run_labels(self.archive.run_id, self.adapter.task_container_role)
-
     def try_release(self, since, deadline):
-        found = self.containers()
-        if not found:
+        self.handle = self.environment.acquire()
+        if self.handle is None:
             return
-        if len(found) != 1:
-            raise DockerError("Multiple task containers carry this run ID")
-        container = container_id(found[0])
-        pid = container_state(container).get("Pid")
-        if type(pid) is not int or pid <= 0:
-            return
-        self.session.attach(self.reader, container, pid, since, self.config.task_timeout_s, self.config.resources)
-        if self.containers() != [container] or container_state(container).get("Pid") != pid:
-            raise DockerError("Task container identity changed before release")
+        self.session.attach(self.reader, self.handle.container, self.handle.pid, since,
+                            self.config.task_timeout_s, self.environment.resources)
+        self.handle.verify()
         if self.process.poll() is not None:
             raise DockerError("Harness exited before release")
         if time.monotonic() >= deadline:
@@ -189,7 +180,7 @@ class Attempt:
             return
         if self.benchmark:
             with self.recorder.span("save_submission"):
-                self.task.save_submission(self.session.container, self.archive)
+                self.handle.export(self.task.save_submission, self.archive)
             self.submission = "saved"
         elif self.execution == "completed":
             with self.recorder.span("validation") as check:
@@ -200,8 +191,7 @@ class Attempt:
         if self.process is None:
             return
         with self.recorder.span("container_cleanup"):
-            for owned in self.containers():
-                docker("container", "rm", "-f", container_id(owned))
+            self.environment.cleanup()
 
     def stop(self):
         if self.process is not None and self.exit_code is None:

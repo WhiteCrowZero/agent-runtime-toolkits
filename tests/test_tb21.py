@@ -129,3 +129,34 @@ model_step_limit = 12
             subprocess.run(["docker", "exec", "-i", container, "bash"], input=script, text=True,
                            check=True, timeout=60)
             self.assertEqual(grade(), "passed")
+
+    def test_workload_is_shared_and_only_budget_binding_depends_on_harness(self):
+        from agent_runtime_toolkits.tasks import bind_task, load_spec, read_task
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "instruction.md").write_text("public prompt")
+            (base / "task.toml").write_text(
+                '[task]\nname="terminal-bench/fix-git"\n[agent]\ntimeout_sec=90\n[environment]\n'
+                'docker_image="fixture:1"\ncpus=2\nmemory_mb=500\n')
+            spec = {**load_spec(TASK), "task_dir": ".", "task_id": "fix-git", "image_digest": "sha256:" + "1"*64,
+                    "sha256": {p.name: sha256(p.read_bytes()).hexdigest() for p in base.iterdir()}}
+            public = read_task(base / "task.toml", spec)
+            self.assertFalse(hasattr(public, "config"))
+            for filename in ("mini-swe-agent", "openhands", "pi"):
+                config = load_harness_config(ROOT / f"configs/harnesses/{filename}.toml")
+                task = bind_task(config, spec, public)
+                self.assertEqual(task.inputs, public.inputs)
+                self.assertEqual(task.container_cwd, "/app/personal-site")
+                self.assertEqual(task.config.task_timeout_s, 90)
+                self.assertEqual(task.config.resources.memory_mib, 500)
+                self.assertEqual(task.config.resources.pids_max, config.resources.pids_max)
+                self.assertEqual(task.budget_sources["cpu_millis"], "workload")
+
+    def test_extra_export_for_build_pmars(self):
+        from unittest.mock import patch
+        from agent_runtime_toolkits.tasks import tb21
+        with TemporaryDirectory() as tmp, patch.object(tb21, "export_file") as export:
+            archive = RunArchive.create(Path(tmp), "test", [])
+            archive.write_json("inputs.json", {"task_id": "build-pmars"})
+            tb21.save_submission("a"*64, archive)
+            self.assertEqual([c.kwargs["source"] for c in export.call_args_list], ["/app", "/usr/local/bin"])

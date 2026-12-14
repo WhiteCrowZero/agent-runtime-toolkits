@@ -1,27 +1,22 @@
-"""Common single-container settings for SDKs hosted by the runner."""
-
+"""Translate a common environment request to SDK-specific configuration."""
 from pathlib import Path
 
 from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE
 from agent_runtime_toolkits.harnesses.config import HarnessConfig
+from agent_runtime_toolkits.runtimes.environment import EnvironmentRequest
+
+
+def environment_request(config: HarnessConfig, workspace: Path, run_id: str, role: str,
+                        container_cwd: str | None) -> EnvironmentRequest:
+    return EnvironmentRequest(config.environment_image, container_cwd or "/workspace",
+                              None if container_cwd else workspace, run_id, role, config.resources)
 
 
 def docker_task(config: HarnessConfig, workspace: Path, runtime_dir: Path, run_id: str,
                 role: str, container_cwd: str | None) -> dict:
-    resources = config.resources
-    args = [
-        "--pull=never", "--network=none", "--cpu-period", "100000",
-        "--cpu-quota", str(resources.cpu_millis * 100),
-        "--memory", f"{resources.memory_mib}m",
-        "--memory-swap", f"{resources.memory_mib + resources.swap_mib}m",
-        "--pids-limit", str(resources.pids_max),
-        "--label", f"agent-runtime-toolkits.run={run_id}",
-        "--label", f"agent-runtime-toolkits.role={role}",
-    ]
-    if not container_cwd:
-        args.extend(["--mount", f"type=bind,source={workspace},target=/workspace"])
+    request = environment_request(config, workspace, run_id, role, container_cwd)
     return {
-        "image": config.environment_image, "dockerArgs": args,
-        "cwd": container_cwd or "/workspace", "ready": str(runtime_dir / COLLECTION_READY_FILE),
+        "image": request.image, "dockerArgs": request.docker_args,
+        "cwd": request.cwd, "ready": str(runtime_dir / COLLECTION_READY_FILE),
         "stepLimit": config.model_step_limit, "timeout": config.task_timeout_s,
     }

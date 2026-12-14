@@ -1,20 +1,25 @@
 """Run a local Terminal-Bench 2.1 task and retain the final workspace."""
 
-from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 import re
-import subprocess
 import tomllib
 
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.config import ConfigError
-from agent_runtime_toolkits.harnesses.config import HarnessConfig
-from agent_runtime_toolkits.runtimes.docker import DockerError, container_id
-from . import Task, pinned_image
+from agent_runtime_toolkits.runtimes.environment import export_file
+from .base import TaskSpec, first_batch, pinned_image
 
 
-def load_task(config: HarnessConfig, base: Path, spec: dict) -> Task:
+def fields(spec: dict) -> set[str]:
+    return {"task_dir", "image_digest", "sha256"} if "task_dir" in spec else {"dataset_root"}
+
+
+def list_tasks(base: Path, spec: dict) -> list[str]:
+    return [spec["task_id"]] if "task_dir" in spec else first_batch(base, spec)
+
+
+def load_task(base: Path, spec: dict) -> TaskSpec:
     task_id = spec["task_id"]
     if "task_dir" in spec:
         directory = (base / spec["task_dir"]).resolve()
@@ -34,13 +39,11 @@ def load_task(config: HarnessConfig, base: Path, spec: dict) -> Task:
         image = env["docker_image"].rsplit(":", 1)[0] + "@" + spec["image_digest"]
     else:
         image = pinned_image(root, env["docker_image"])
-    config = replace(config, environment_image=image,
-                     resources=replace(config.resources, cpu_millis=1000 * env["cpus"], memory_mib=env["memory_mb"]),
-                     task_timeout_s=min(config.task_timeout_s, int(definition["agent"]["timeout_sec"])))
     cwd = "/app/personal-site" if task_id == "fix-git" else "/app"
-    inputs = {"dataset": spec["dataset"], "task_id": task_id}
-    return Task(config, files["instruction.md"].decode(), inputs, container_cwd=cwd, files=files,
-                save_submission=save_submission)
+    return TaskSpec(spec["dataset"], task_id, files["instruction.md"].decode(), image, cwd, files,
+                    min(spec["task_timeout_s"], int(definition["agent"]["timeout_sec"])),
+                    "app_tar", "tb21_log_summary" if task_id == "log-summary-date-ranges" else None,
+                    resource_overrides={"cpu_millis": 1000 * env["cpus"], "memory_mib": env["memory_mb"]})
 
 
 def save_submission(container: str, archive: RunArchive) -> None:
@@ -48,13 +51,5 @@ def save_submission(container: str, archive: RunArchive) -> None:
     paths = {"app.tar": "/app"}
     if archive._read_json("inputs.json")["task_id"] == "build-pmars":
         paths["local-bin.tar"] = "/usr/local/bin"
-    directory = archive.path / "submission"
-    directory.mkdir()
     for name, source in paths.items():
-        temp = directory / (name + ".partial")
-        with temp.open("xb") as stream:
-            result = subprocess.run(["docker", "cp", f"{container_id(container)}:{source}", "-"],
-                                    stdout=stream, stderr=subprocess.PIPE, timeout=120)
-        if result.returncode:
-            raise DockerError(result.stderr.decode(errors="replace"))
-        temp.rename(directory / name)
+        export_file(container, archive.path / "submission" / name, source=source)
