@@ -37,18 +37,23 @@ def _read_spans(path: Path, secret: str, issues: list) -> list[dict]:
     return [clean(row) for row in rows.values()]
 
 
-def _host_coverage(path: Path) -> dict:
+def _host_coverage(path: Path, issues: list[str]) -> dict:
     samples = processes = full = skipped = 0
     if path.is_file():
-        with path.open(encoding="utf-8") as stream:
+        with path.open("rb") as stream:
             for line in stream:
-                row = json.loads(line)
-                samples += 1
-                skipped += row["skipped_processes"]
-                for p in row["processes"]:
-                    processes += 1
-                    full += all(p.get(k) is not None for k in
-                                ("pss_bytes", "uss_bytes", "rss_anon_bytes", "rss_file_bytes", "swap_bytes"))
+                try:
+                    row = json.loads(line)
+                    records = row["processes"]
+                    complete = sum(all(p.get(k) is not None for k in (
+                        "pss_bytes", "uss_bytes", "rss_anon_bytes", "rss_file_bytes", "swap_bytes",
+                    )) for p in records)
+                    skipped += row["skipped_processes"]
+                    samples += 1
+                    processes += len(records)
+                    full += complete
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    issues.append("invalid_host_record")
     return {"host_sample_count": samples, "host_process_observations": processes,
             "host_full_memory_observations": full, "host_skipped_processes": skipped}
 
@@ -205,7 +210,7 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
                 append({"schema_version": 1, "run_id": archive.run_id, "instance_id": instance, **row})
     proposed = Counter((r["turn_id"], key) for r in groups["parse_actions"] for key in r.get("tool_call_ids", []))
     observed = Counter((r["turn_id"], r["tool_call_id"]) for r in calls)
-    memory = _host_coverage(control / "host-samples.jsonl")
+    memory = _host_coverage(control / "host-samples.jsonl", issues)
     if memory["host_process_observations"] and not memory["host_full_memory_observations"]:
         issues.append("host_memory_unavailable")
     if any(event["duration_ns"] is None for event in events):
@@ -220,7 +225,7 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     if {r["request_id"] for r in requests} - measured:
         issues.append("missing_context")
     return {
-        **memory,
+        **memory, "runner_phases": sorted({r["phase"] for r in events if r["source"] == "runner"}),
         "runtime_event_count": len(events), "open_intervals": sum(r["duration_ns"] is None for r in events),
         "model_turn_count": len(groups["model_turn"]), "model_request_count": len(groups["model_request"]),
         "context_snapshot_count": sum(c.get("message_count") is not None for c in contexts),

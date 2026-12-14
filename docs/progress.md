@@ -4,7 +4,40 @@
 
 项目不再沿用旧版 T01–T16 任务卡、A01–A14 验收路线或固定里程碑。当前实施范围由用户当次任务确定。
 
-下方记录是此前尝试和验收的历史证据，保留原始运行引用和结果；其中提到的旧 CLI 命令、计划状态或未来工作不代表当前仍支持或仍在执行。当前实现见 [README](../README.md) 和 [实现说明](implementation-spec.md)。
+下方“历史运行记录”保留当时的命令和结果，旧 CLI 和当时的计划状态只适用于对应记录。当前实现见 [README](../README.md) 和 [实现说明](implementation-spec.md)。
+
+## 2026-12-14 · 统一执行与采集，验收三个 Harness 和两个数据集
+
+Mini-SWE-agent、Pi、OpenHands 与 Terminal-Bench 2.1、SWE-bench Lite 共用单次执行器。主机进程、任务容器和模型请求分别观测，资源上限仍作用于任务容器。后续[实验计划](重构执行计划.md)以虚拟机或物理设备为资源边界。
+
+- 修复核验失败后仍放行的问题。区分进程启动、放行、监督结束、导出和封存。补采、超时、取消、损坏记录、清理和导出失败均有回归测试。
+- 拆分公开任务、运行环境与 Harness。增加 v2 矩阵、输入指纹、采样边界核验、提交摘要和独立评分。六格测试使用独立临时配置，模拟模型返回固定命令，真实运行 SDK、Docker、文件导出及评分。结果只验证这两道题上的执行和采集能力。
+- `uv sync --locked --inexact` 安装短命令。`.venv/bin/python -m agent_runtime_toolkits batch configs/matrices/single-task.toml --plan` 和同目录 `batch-task.toml` 分别展开 2 和 50 次，输出摘要与基线相同。`.venv/bin/art run configs/matrices/three-by-two.toml --plan` 重复预览相同，共 18 次，含 6 次预热，0 加载错误，0 跳过。同题在三个 Harness 下的输入和镜像摘要一致。错误的 `--expect-plan` 返回 2，未执行在线矩阵。
+- 在 WSL2 本地用 `.venv/bin/python -` 调用 `RunArchive.verify()` 只读核验已有 17 份封存归档，全部通过。其中布局 v3 有 14 份，v2 有 1 份，未注明布局版本的有 2 份。未迁移旧档。
+- `.venv/bin/python -m unittest discover -s tests -q` 运行 80 项，70 通过，10 项依赖可选环境的测试跳过。启用以下选项后 80 项全部通过。六格测试每个组合执行一次，无预热，通过 `scoring/score.py` 对批次单独评分。
+
+```bash
+ART_TEST_MINI_DOCKER=1 ART_TEST_PI_DOCKER=1 ART_TEST_OPENHANDS_DOCKER=1 \
+ART_TEST_TB21_DOCKER=1 ART_TEST_3X2_DOCKER=1 ART_TEST_3X2_OUTPUT=runs \
+ART_TEST_3X2_SCORE=1 .venv/bin/python -m unittest discover -s tests -q
+```
+
+### 六格回环验收
+
+本地批次为 `runs/p2-loopback/batches/20261214t124014z-c69f7424a6d7488f9288a535e46df62a`。按 `attempts.jsonl` 的 `seq` 取 `reference`，到 `runs/<reference>/` 查看归档，独立报告在 `runs/scores/<reference>/<score_id>/report.json`。TB 和 Lite 分别使用 `log-summary-date-ranges` 与 `django__django-11049`。六格均已放行并保存提交，采集为 `complete`，评分前后归档校验均通过，独立评分均为 `passed`（1）。固定模型响应无法用来估计模型解题成功率。
+
+| seq | Harness | 题目 | 容器测量点 | 主机完整内存记录 / 进程记录 | 工具快照对 / 匹配 exec | score_id |
+|---:|---|---|---:|---:|---:|---|
+| 1 | mini-swe-agent | TB | 16 | 111 / 112 | 2 / 2 | `fd45602bb9ce46fcad0d4d9a3389e1fa` |
+| 2 | mini-swe-agent | Lite | 19 | 122 / 122 | 2 / 2 | `af88858e474344af8db740502de8f8e4` |
+| 3 | pi | TB | 10 | 92 / 93 | 2 / 2 | `16d86b98ead644fab58f8fbcdbbaaa63` |
+| 4 | pi | Lite | 13 | 100 / 100 | 2 / 3 | `d776f4fa8aa342e8a81eb6197d40ebde` |
+| 5 | openhands | TB | 16 | 86 / 86 | 1 / 1 | `fb86cbb558bd493b821cea8220a175b0` |
+| 6 | openhands | Lite | 18 | 93 / 94 | 1 / 1 | `af167b1b9cfa4f10b020eecb414ef60b` |
+
+用 `.venv/bin/python -` 从原始记录逐项复核。12 个模型请求对应 12 个上下文快照，10 次工具调用均有前后快照，11 次 Docker exec 全部关联。Pi 在 Lite 的一次编辑触发两次 exec。逐对读取 `memory.current` 和 `cpu.stat`，核对 CPU 累计计数不倒退，并从 UTC 重新计算周期样本行号。六组共有 92 个测量窗口内的容器周期点，覆盖率均为 1.0。另核对采样回执中的记录数、测量窗口、任务输入及评分来源摘要。最后用 `docker ps -a --filter label=agent-runtime-toolkits.run` 复查，未发现带运行标签的残留容器。
+
+主机内存完整记录要求 PSS、USS、匿名 RSS、文件 RSS 和 swap 均非空。表中分母为已写出的进程观测次数，同一 PID 可以出现多次。本次 607 条中 604 条完整，另 3 条记录为 `status=partial`、`smaps_rollup=missing`。采样器另报跳过 2 次。分析时按字段检查 `memory_availability`，缺值不可补零。短工具可能在两个周期点之间完成，前后快照仍可用于计算窗口内的 CPU 增量。
 
 ## 历史运行记录
 

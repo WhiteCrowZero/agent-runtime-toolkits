@@ -45,7 +45,7 @@ class HarnessBatchTests(unittest.TestCase):
                               'warmups = 0\nrepetitions = 1\norder = "round_robin"\n'
                               'tasks = [{config = "tb.toml", task_list = "tasks.txt"}]\n')
             config = load_harness_config(ROOT / "configs/harnesses/mini-swe-agent.toml")
-            with patch("agent_runtime_toolkits.batch.load_harness_config", return_value=config):
+            with patch("agent_runtime_toolkits.planner.load_harness_config", return_value=config):
                 batch = load_batch(matrix)
 
             def stub(task, root, *, batch_context):

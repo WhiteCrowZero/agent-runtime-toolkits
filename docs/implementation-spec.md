@@ -4,7 +4,7 @@
 
 ## CLI 能力
 
-入口是 `agent-runtime-toolkits`。当前命令包括：
+入口是 `agent-runtime-toolkits`。也可使用 `art`，其中 `art run` 和 `art batch` 对应原有 `batch`，`art calibrate` 对应原有 `run`。以下使用长命令名。
 
 - 环境与配置：`doctor`、`check-config`、`harness check-config`
 - 执行：`run`、`harness run`、`batch`、`harbor-async`、`smoke`
@@ -25,7 +25,7 @@
 - `config.resolved.json`、`inputs.json`、`environment.json`：本次生效配置、任务输入和环境信息。
 - `result.json`：执行、验证、采集与 Replay 状态及汇总。
 - `instances/<instance_id>/`：Agent 原生轨迹、日志、cgroup 快照和资源样本。
-- `manifest.json`：运行生命周期、产物清单和采集覆盖。
+- `manifest.json`：运行生命周期、产物清单和新提交的 SHA-256。外部 Harness 的质量结论放在 `result.json`。
 
 `inspect` 查看归档，`verify` 检查已封存归档，`recover` 检查或处理遗留运行。状态字段的具体语义见 [数据契约](data-contract.md)。
 
@@ -34,6 +34,14 @@
 `harness run --task-config` 使用 TB2.1 或 SWE-bench Lite 的本地题面和镜像，`--task-id` 可覆盖默认任务。两者都在采集结束后导出提交，随后清理容器并封存。评分脚本独立位于 [scoring/](../scoring/README.md)。默认 smoke 与手动指定的文件检查沿用原有流程。
 
 `batch` 逐项复用单任务 runner。每个 `tasks` 条目指定 `config`，并可选 `task_id` 或 `task_list`。路径相对矩阵文件。条目按列表顺序展开，遵循已有的重复、预热和轮次设置。单题数据缺失、启动失败、超时或提交保存失败会记入日志并继续，公共配置错误、归档错误或取消会停止后续执行。详见 [README](../README.md#批量运行)。
+
+### 规划与执行的分工
+
+1. `tasks.WORKLOADS` 注册两个数据集模块。`TaskSpec` 提供公开题面、输入文件、镜像、目录、资源覆盖、提交与评分标识。`bind_task` 将其与指定 Harness 合并为可执行的 `Task`。数据集模块不导入 Harness 配置，也不加载测试补丁。
+2. `planner.py` 解析单题或矩阵，按能力匹配。v1 单 Harness 矩阵保持原计划格式。v2 只接受任务矩阵，使用非空 `harness_configs` 列表和 `concurrency = 1`。同题加载一次后绑定到各个 Harness。`round_robin` 按轮执行，`by_cell` 按单元执行。重复 ID 保留。单题直接提交一个已解析的尝试，没有额外批次目录。
+3. v2 执行前重新生成计划并核对输入。可选 `--expect-plan` 跨两次命令核对预览指纹。每次启动再检查模型公开参数、Harness 版本和适配器所指默认配置文件摘要。源码检查不覆盖 checkout 的全部文件。预览中的镜像是数据集锁定的引用，实际镜像身份运行时核对和记录。
+4. `executor.Attempt` 管理一次准备、启动、放行、终态、导出、清理和封存。`runtimes/environment.py` 负责断网容器请求、按标签接管、身份复核和回收。容器仍由各桥接器创建，Runner 只接管一次。数据集导出走独立环境句柄，采集已停止。旧 Harbor、校准和 Replay 保留原入口。
+5. `collectors/harness_session.py` 管理主机线程、容器读取器与 Docker 订阅。限额不一致或基线无效时中止等待放行的进程。周期采样启动失败时可用独立起点核验，采集标为部分完成。若写入进程仍可能活跃，保留未封存归档供恢复。
 
 ## 外部 Harness 的观测路径
 
@@ -56,7 +64,8 @@ src/agent_runtime_toolkits/
   cli.py                 # 参数解析和命令派发
   harness_runner.py      # 外部 Harness 单题入口
   executor.py            # 单次执行、监督、提交与封存
-  tasks/                 # 单任务装载与提交导出
+  planner.py             # 单题规划、能力匹配与有序矩阵
+  tasks/                 # Workload 注册、任务解析与提交导出
   harnesses/             # Harness 配置与适配器
   adapters/              # Harbor 与已安装 Agent 集成
   replay/                # 录制和回放适配

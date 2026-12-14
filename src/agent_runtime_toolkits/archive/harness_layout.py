@@ -61,6 +61,8 @@ def verify_trace(folder: Path) -> None:
                                   ("observation_event_id", "format_observations")):
                 if field in detail and events.get(detail[field], {}).get("phase") != target:
                     raise ArchiveError(f"Invalid {field} in {name}")
+            if "docker_exec_id" in detail and events[detail["docker_exec_id"]].get("parent_event_id") != key:
+                raise ArchiveError("Docker execution belongs to another tool call")
             if "docker_exec_ids" in detail:
                 ids = detail["docker_exec_ids"]
                 if (not isinstance(ids, list) or "docker_exec_id" in detail or len(set(ids)) != len(ids)

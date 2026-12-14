@@ -30,8 +30,8 @@ from agent_runtime_toolkits.runner import run_smoke
 from agent_runtime_toolkits.runtimes.docker import DockerError, docker_info
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-runtime-toolkits")
+def _parser(*, short: bool = False) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="art" if short else "agent-runtime-toolkits")
     parser.add_argument("--version", action="version", version=version("agent-runtime-toolkits"))
     parser.add_argument("--data-root", type=Path, default=Path("runs"))
     commands = parser.add_subparsers(dest="command", required=True)
@@ -40,13 +40,17 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--probe", action="store_true", help="Run an isolated Docker limits probe")
     doctor.add_argument("--image", default="python:3.12-slim", help="Probe image already present locally")
     doctor.add_argument("--format", choices=("text", "json"), default="text")
-    run = commands.add_parser("run", help="Execute a configured local calibration workload")
+    run = commands.add_parser("calibrate" if short else "run", help="Execute a configured local calibration workload")
+    run.set_defaults(command="run")
     run.add_argument("path", type=Path)
     run.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
     run.add_argument("--image", default="python:3.12-slim", help="Execution image already present locally")
-    batch = commands.add_parser("batch", help="Plan or run a calibration, offline replay or Harness task matrix")
+    batch = commands.add_parser("run" if short else "batch", aliases=["batch"] if short else [],
+                                help="Plan or run a calibration, offline replay or Harness task matrix")
+    batch.set_defaults(command="batch")
     batch.add_argument("path", type=Path)
     batch.add_argument("--plan", action="store_true")
+    batch.add_argument("--expect-plan", help="Require a matching v2 plan SHA-256 before execution")
     batch.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
     batch.add_argument("--image", default="python:3.12-slim")
     concurrent = commands.add_parser("harbor-async", help="Run sealed Harbor recordings alone and concurrently")
@@ -122,8 +126,8 @@ def _print_json(document: dict[str, object]) -> None:
     print(json.dumps(document, indent=2))
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+def main(argv: list[str] | None = None, *, short: bool = False) -> int:
+    args = _parser(short=short).parse_args(argv)
     try:
         if args.command == "harness" and args.harness_command == "check-config":
             from agent_runtime_toolkits.harnesses.config import load_harness_config
@@ -182,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
             return code
         elif args.command == "batch":
             batch = load_batch(args.path, args.data_root)
+            if args.expect_plan is not None and batch.plan.get("plan_sha256") != args.expect_plan:
+                raise ConfigError("Expected plan fingerprint does not match")
             if args.plan:
                 _print_json(batch.plan)
             else:
@@ -288,3 +294,8 @@ def main(argv: list[str] | None = None) -> int:
     except (ArchiveError, OSError, UnicodeError) as exc:
         print(f"Archive: {exc}", file=sys.stderr)
         return 4
+
+
+def art_main() -> int:
+    """Short experiment CLI. Leave the legacy calibration run command intact."""
+    return main(short=True)

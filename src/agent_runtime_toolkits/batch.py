@@ -12,11 +12,11 @@ from uuid import uuid4
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive, _replace_bytes
 from agent_runtime_toolkits.calibration_runner import CASES, run_calibration
 from agent_runtime_toolkits.collectors.harbor_runtime import COLLECTION_INTERVALS
-from agent_runtime_toolkits.config import ConfigError, ExperimentConfig, load_config, validate_id
+from agent_runtime_toolkits.config import ConfigError, ExperimentConfig, load_config
 from agent_runtime_toolkits.replay.wiremock import run_wiremock_trial
-from agent_runtime_toolkits.harness_runner import run_task
-from agent_runtime_toolkits.harnesses.config import load_harness_config
-from agent_runtime_toolkits.tasks import Task, load_spec, resolve_task
+from agent_runtime_toolkits.executor import run_task
+from agent_runtime_toolkits.planner import ordered_plan, plan_tasks
+from agent_runtime_toolkits.tasks import Task
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +24,7 @@ class Batch:
     plan: dict[str, Any]
     configs: tuple[ExperimentConfig, ...]
     tasks: tuple[Task | None, ...] = ()
+    matrix: Path | None = None
 
 
 def _encode(value: dict[str, Any]) -> bytes:
@@ -38,60 +39,30 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
         raise ConfigError(f"Cannot read matrix {path}: {exc}") from exc
     fields = {"schema_version", "warmups", "repetitions", "order"}
     contents = raw.keys() & {"configs", "recordings", "tasks"}
-    if "tasks" in contents:
+    version = raw.get("schema_version")
+    if type(version) is not int or version not in (1, 2):
+        raise ConfigError("Unsupported matrix schema_version")
+    if version == 2:
+        if contents != {"tasks"}:
+            raise ConfigError("Matrix v2 supports only tasks")
+        raw.setdefault("concurrency", 1)
+        if type(raw["concurrency"]) is not int or raw["concurrency"] != 1:
+            raise ConfigError("Only serial concurrency = 1 is supported")
+        fields.update({"harness_configs", "experiment_id", "concurrency"})
+    elif "tasks" in contents:
         fields.update({"harness_config", "experiment_id"})
     if fields - raw.keys() or raw.keys() - fields - contents - {"experiment_id"} or len(contents) != 1:
-        raise ConfigError("Matrix requires schema_version, warmups, repetitions, order and one of configs, recordings or tasks (tasks also require harness_config and experiment_id)")
-    if type(raw["schema_version"]) is not int or raw["schema_version"] != 1:
-        raise ConfigError("Unsupported matrix schema_version")
+        raise ConfigError("Invalid matrix fields or mixed matrix kinds")
     experiment = raw.get("experiment_id")
     kind = next(iter(contents))
     items = raw[kind]
     if not isinstance(items, list) or not items:
         raise ConfigError(f"Matrix {kind} must be a non-empty list")
     configs = ()
-    tasks = []
+    tasks = ()
+    extra = {}
     if kind == "tasks":
-        base = path.resolve().parent
-
-        def relative(value: str) -> Path:
-            if not isinstance(value, str) or not value or Path(value).is_absolute():
-                raise ConfigError("Harness and task configs must be relative to the matrix")
-            return base / value
-
-        harness = load_harness_config(relative(raw["harness_config"]))
-        cells = []
-        for item in items:
-            if (not isinstance(item, dict) or "config" not in item
-                    or item.keys() - {"config", "task_id", "task_list"} or {"task_id", "task_list"} <= item.keys()):
-                raise ConfigError("Each task needs config and at most one of task_id or task_list")
-            path = relative(item["config"])
-            spec = load_spec(path)
-            ids = [item.get("task_id", spec["task_id"])]
-            if "task_list" in item:
-                listing = relative(item["task_list"])
-                try:
-                    lines = listing.read_text(encoding="utf-8").splitlines()
-                except (OSError, UnicodeError) as exc:
-                    raise ConfigError(f"Cannot read task list {listing}: {exc}") from exc
-                ids = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
-                if not ids:
-                    raise ConfigError(f"Empty task list: {listing}")
-            for task_id in ids:
-                cell = {
-                    "cell": len(cells) + 1, "harness": harness.harness_id, "harness_config": raw["harness_config"],
-                    "task_config": item["config"], "dataset": spec["dataset"], "task_id": validate_id(task_id, "task_id"),
-                    "model_step_limit": spec["model_step_limit"], "model_cost_limit": harness.model_cost_limit,
-                    "task_timeout_s": spec["task_timeout_s"],
-                }
-                try:
-                    task = resolve_task(harness, task_config=path, task_id=task_id)
-                    cell["task_timeout_s"] = task.config.task_timeout_s
-                except ConfigError as exc:
-                    cell["load_error"] = str(exc)
-                    task = None
-                tasks.append(task)
-                cells.append(cell)
+        cells, tasks, extra = plan_tasks(path, raw)
     elif kind == "configs":
         if any(not isinstance(item, str) or not item for item in items):
             raise ConfigError("Matrix config entries must be paths")
@@ -144,29 +115,21 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
                 "cell": cell, "recording": ref, "harness": inputs["agent"], "task_id": inputs["task_id"],
                 **override,
             })
-    validate_id(experiment, "experiment_id")
-    warmups, repetitions, order = (raw[key] for key in ("warmups", "repetitions", "order"))
-    if type(warmups) is not int or warmups < 0 or type(repetitions) is not int or repetitions < 1:
-        raise ConfigError("Warmups must be nonnegative and repetitions must be positive")
-    if order not in ("round_robin", "by_cell"):
-        raise ConfigError("Matrix order must be round_robin or by_cell")
-    rounds = range(1, warmups + repetitions + 1)
-    pairs = ((cell, round_no) for round_no in rounds for cell in cells) if order == "round_robin" else (
-        (cell, round_no) for cell in cells for round_no in rounds
-    )
-    plan = {
-        "schema_version": 1, "experiment_id": experiment, "order": order,
-        "warmups": warmups, "repetitions": repetitions, "cells": cells,
-        "attempts": [{
-            **cell, "seq": index, "round": round_no, "warmup": round_no <= warmups,
-        } for index, (cell, round_no) in enumerate(pairs, start=1)],
-    }
-    return Batch(plan, configs, tuple(tasks))
+    plan = ordered_plan(raw, experiment, cells, extra)
+    return Batch(plan, configs, tasks, path.resolve() if version == 2 else None)
 
 
 def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -> tuple[dict[str, Any], int]:
     root, benchmarks = data_root.resolve(), benchmark_root.resolve()
     plan = batch.plan
+    if batch.matrix:
+        if not batch.tasks:
+            raise ConfigError("No supported Harness/workload cells in plan")
+        if load_batch(batch.matrix, data_root).plan != plan:
+            raise ConfigError("Matrix inputs changed since planning")
+        for cell in plan["cells"]:
+            if "model_error" in cell or "source_error" in cell:
+                raise ConfigError(cell.get("source_error") or cell["model_error"])
     if not batch.configs and sys.platform != "linux":
         raise ConfigError("Run a Harness or Harbor replay matrix in Linux or WSL2")
     batch_id = f"{datetime.now(timezone.utc):%Y%m%dt%H%M%Sz}-{uuid4().hex}"
@@ -189,6 +152,9 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                 statuses["attempted"] += 1
                 try:
                     context = {**row, "batch_id": batch_id, "experiment_id": plan["experiment_id"]}
+                    if batch.matrix:
+                        context["plan_sha256"] = plan["plan_sha256"]
+                        context["planned_cell"] = plan["cells"][planned["cell"] - 1]
                     if batch.tasks:
                         task = batch.tasks[planned["cell"] - 1]
                         if task is None:
@@ -217,7 +183,7 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                     row.update(reference=outcome["reference"], launched=result["launched"],
                                execution_status=result["execution_status"], validation_status=result["validation_status"])
                     if batch.tasks:
-                        row.update(collection_status=result["collection_status"],
+                        row.update(released=result.get("released"), collection_status=result["collection_status"],
                                    submission_status=result["submission_status"],
                                    harness_exit_status=result["harness_exit_status"])
                         ok = result["execution_status"] == "completed" and result["submission_status"] == "saved"

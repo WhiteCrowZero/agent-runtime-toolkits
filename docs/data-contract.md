@@ -83,7 +83,7 @@ runs/<experiment_id>/
 | `replay_status` | `not_applicable`、`recorded`、`matched`、`mismatch`、`error`。`matched` 代表必需响应序列匹配且已消耗。 |
 | `availability` | `ok`、`unsupported`、`permission_denied`、`missing`、`partial`。观测到的零用数值 0，无数据用 null，最后有效点单列。 |
 
-`launched` 以受试启动握手为准。环境不合格而未启动的尝试单独计数。已启动测量尝试后来失败仍计入任务成功率分母。
+各入口按自身启动协议记录 `launched`。外部 Harness 以主机进程创建为准，工具是否放行另查第 5 节的 `released`。环境不合格而未启动的尝试单独计数。已启动测量尝试后来失败仍计入任务成功率分母。
 
 ## 3. 当前采集数据
 
@@ -157,8 +157,16 @@ runs/<experiment_id>/
 
 ## 5. 外部 Harness 放行与测量窗口（增量字段）
 
-`launched` 表示已创建主机进程。新归档的 `released` 表示运行器已核实唯一容器、PID、有效基线和四项实读限额，并创建放行标记。未放行时禁止导出提交，进程退出码为零也不能判为完成。准备失败记为 `launch_error`，超时和取消仍独立分类。旧档缺少该字段时是否放行未知。周期采样失败但独立补采成功且核验通过时允许放行，采集结果为 `partial`。
+`launched` 表示已创建主机进程。新归档的 `released` 表示运行器已核实唯一容器、PID、有效基线和四项实读限额，并创建放行标记。未放行时禁止导出提交，进程退出码为零也不能判为完成。准备失败记为 `launch_error`，超时和取消仍独立分类。旧档缺少该字段时是否放行未知。起止快照要求单调和 UTC 时间戳，并检查 `cpu.stat`、`memory.current`、`memory.events` 和 `pids.current` 均可读且非空。起点失败则独立补采，终态失败则退回最后有效周期点并标为部分采集。周期采样失败但独立补采成功且核验通过时允许放行，采集结果为 `partial`。
 
-新外部运行保持 v3 文件名。`config.resolved.json.resource_scope=task_container` 描述限额范围。主机树与容器读数分别保存。相对于 manifest 单调时钟锚点，`timing.launch_mono_ns`、`release_mono_ns`、`end_mono_ns` 分别标记进程创建后、放行后和监督结束，缺失阶段为 null。`run_wall_ns` 从本次执行准备开始计到监督结束，包含配置渲染和镜像检查，不含终态采集、导出、回收、封存和评分。比较不同版本时优先按相同事件区间对齐。任务容器已停止且 Docker 明确报告 OOMKilled 时记录 `flags.task_oom_killed`，超时、取消优先。主机退出码不能单独证明 OOM。
+新外部运行保持 v3 文件名。`config.resolved.json.resource_scope=task_container` 描述限额范围。主机树与容器读数分别保存。相对于 manifest 单调时钟锚点，`timing.launch_mono_ns`、`release_mono_ns`、`end_mono_ns` 分别标记进程创建后、放行后和监督结束，缺失阶段为 null。`run_wall_ns` 保留原有起点，从配置生成后的 Docker 检查前（`start_mono_ns`）计到监督结束，配置生成失败时从准备开始计时，不含终态采集、导出、回收、封存和评分。比较不同版本时优先按相同事件区间对齐。任务容器已停止且 Docker 明确报告 OOMKilled 时记录 `flags.task_oom_killed`，超时、取消优先。主机退出码不能单独证明 OOM。
 
-`coverage.measurement_sample_count` 只计截至监督结束 UTC 的有效周期点，回执中的 `samples` 包含停止前全部写入。按有效点数与预期点数计算覆盖率，终态回退仍引用完整流中的最后有效行。`max_periodic_gap_ns` 表示窗口内相邻周期点的最大单调时间差，不足两点为 null。落盘有效行数与回执不符、周期时钟倒退、间隙超过三个周期、核心内存或任务计数不可用均在 `coverage.trace.issues` 标记，不能判为完整。跨时钟域按 UTC 对齐，仍受时钟偏差影响。未能确认写入者停止时不封存活跃文件。
+`coverage.measurement_sample_count` 只计截至监督结束 UTC（`timing.end_utc_ns`）的有效周期点，回执中的 `samples` 包含停止前全部写入。按有效点数与预期点数计算覆盖率，终态回退仍引用完整流中的最后有效行。`max_periodic_gap_ns` 表示窗口内相邻周期点的最大单调时间差，不足两点为 null。落盘有效行数与回执不符、周期时钟倒退、间隙超过三个周期、核心 CPU、内存或进程计数不可用均在 `coverage.trace.issues` 标记，不能判为完整。跨时钟域按 UTC 对齐，仍受时钟偏差影响。未能确认写入者停止时不封存活跃文件。
+
+新归档从 `config.resolved.json.budget_sources` 查看 CPU、内存、swap 和 PID 限制分别来自工作负载或 Harness。`streaming` 表示当前桥接器的流式配置。`coverage.trace.runner_phases` 列出实际记录的运行器阶段。缺少放行事件、已完成运行缺原生产物、主机记录损坏或观测不到模型请求时会标记问题。损坏的主机行原样保留，有效行仍参与统计。模型提出的动作数与实际工具次数允许不同，例如 OpenHands 的 finish 不启动容器命令。
+
+## 6. 多 Harness 矩阵与评分
+
+矩阵 v2 仅影响任务规划，外部运行布局保持 v3。批次的 `plan.json` 中，`cells` 保存单元配置，`attempts` 按 `cell` 引用，`seq` 在批次内唯一，`round` 从 1 开始。`skipped` 单列不满足环境能力的组合。加载失败的题保留单元和尝试记录。计划指纹 `plan_sha256` 是移除该键后的计划按键排序、紧凑 JSON 编码的 SHA-256，覆盖矩阵文件、配置和清单摘要、已解析输入、模型公开参数、Harness 版本与镜像引用。计划不保存密钥。`config.resolved.json.batch` 保存尝试身份及 v2 计划指纹。运行结果另查 `attempts.jsonl` 的 `reference`，用同一批次的 `seq` 关联。
+
+`inputs.json` 新增 `submission_type` 和 `scorer`。TB2.1 为 `app_tar`，日志题使用 `tb21_log_summary`，未支持题的 scorer 为 null。Lite 为 `git_patch` 和 `swe_lite`。封存时对提交目录内已写完的文件逐一计算 SHA-256，保存在 `manifest.submission_sha256` 的相对路径映射中，排除 `.partial`。这项摘要仅覆盖提交文件。新 `verify` 复核该映射；不向旧档补写字段。独立评分把新报告放在 `runs/scores/<experiment_id>/<run_id>/<score_id>/`。评分成功执行时 `passed/failed` 对应 1/0，`unsupported`、`not_saved` 和 `error` 均无 reward。

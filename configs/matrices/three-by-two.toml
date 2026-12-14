@@ -1,0 +1,16 @@
+# Preview with --plan. Execution makes 18 live attempts including 6 warmups.
+schema_version = 2
+experiment_id = "three-harness-two-tasks"
+harness_configs = [
+  "../harnesses/mini-swe-agent.toml",
+  "../harnesses/pi.toml",
+  "../harnesses/openhands.toml",
+]
+tasks = [
+  { config = "../tasks/tb21.toml", task_id = "log-summary-date-ranges" },
+  { config = "../tasks/swe-lite.toml", task_id = "django__django-11049" },
+]
+order = "round_robin"
+warmups = 1
+repetitions = 2
+concurrency = 1

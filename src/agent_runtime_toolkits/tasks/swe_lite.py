@@ -26,7 +26,7 @@ print(json.dumps(pq.read_table(sys.argv[1], columns=columns).to_pylist()))
 
 
 @lru_cache(maxsize=1)
-def _instances(root: Path, digest: str) -> dict:
+def _instances(root: Path, digest: str, file_identity: tuple[int, int, int]) -> dict:
     parquet = root / "data/test-00000-of-00001.parquet"
     if sha256(parquet.read_bytes()).hexdigest() != digest:
         raise ConfigError("SWE-bench Lite test file differs from the pinned SHA-256")
@@ -56,7 +56,8 @@ def load_task(base: Path, spec: dict) -> TaskSpec:
     root = (base / spec["dataset_root"]).resolve()
     instance = spec["task_id"]
     image = pinned_image(root, "swebench/sweb.eval.x86_64." + instance.replace("__", "_1776_") + ":latest")
-    row = _instances(root, spec["test_sha256"])[instance]
+    stat = (root / "data/test-00000-of-00001.parquet").stat()
+    row = _instances(root, spec["test_sha256"], (stat.st_ino, stat.st_size, stat.st_ctime_ns))[instance]
     if not re.fullmatch("[0-9a-f]{40}", row["base_commit"]):
         raise ConfigError(f"Invalid base commit for {instance}")
     files = {"instance.json": json.dumps(row, indent=2).encode()}

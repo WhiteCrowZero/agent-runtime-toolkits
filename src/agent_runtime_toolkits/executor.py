@@ -1,5 +1,6 @@
 """Execute one resolved attempt. SDK and benchmark code live in their adapters."""
 from dataclasses import asdict
+from hashlib import sha256
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -45,6 +46,12 @@ class Attempt:
         self.model, self.secret = load_model(config.project_root / ".env")
         self.adapter = get_adapter(config.harness_id)
         self.source = self.adapter.inspect_source(harness_path.resolve() if harness_path else config.source_path)
+        if batch and "planned_cell" in batch:
+            batch = dict(batch)
+            cell = batch.pop("planned_cell")
+            if (asdict(self.model) != cell["model"] or self.source.version != cell["harness_version"]
+                    or sha256(self.source.default_config.read_bytes()).hexdigest() != cell["default_config_sha256"]):
+                raise ConfigError("Harness or model changed since planning")
         self.batch = batch
         self.benchmark = task.save_submission is not None
         experiment = batch["experiment_id"] if batch else config.experiment_id
@@ -113,6 +120,8 @@ class Attempt:
                 "workspace": None if self.task.container_cwd else str(self.workspace), "smoke": self.task.smoke,
                 **({"container_cwd": self.task.container_cwd} if self.benchmark else {}),
             })
+        # Preserve the historical external run_wall_ns boundary for successful preparation.
+        self.started_ns = time.monotonic_ns()
         with self.recorder.span("docker_info"):
             self.engine = docker_info()
         self.archive.bind_daemon(self.engine["daemon_id"])
@@ -222,6 +231,8 @@ class Attempt:
             archive.write_bytes(f"{self.native}/{name}", self.redact(stream.read()))
         staging = [self.runtime / "runner.jsonl", self.runtime / "observer.jsonl", self.agent_config, self.ready]
         for name, path in self.adapter.native_artifacts(self.workspace, self.runtime).items():
+            if not path.is_file() and self.execution == "completed":
+                self.session.issues.append("missing_native:" + name)
             if path.is_file():
                 archive.write_bytes(f"{self.native}/{name}", self.redact(path.read_bytes()))
                 if path.parent == self.runtime:
@@ -245,6 +256,8 @@ class Attempt:
             "flags": {"measurement_eligible": eligible, "smoke": self.task.smoke,
                       **({"warmup": warmup} if self.batch else {}), "task_oom_killed": self.session.oom_killed},
             "timing": {"run_wall_ns": self.finished_ns - self.started_ns,
+                       "start_mono_ns": self.started_ns - self.anchor,
+                       "end_utc_ns": self.end_utc_ns,
                        "launch_mono_ns": self.launch_ns - self.anchor if self.launch_ns else None,
                        "release_mono_ns": self.released_ns - self.anchor if released else None,
                        "end_mono_ns": self.finished_ns - self.anchor},
@@ -257,7 +270,7 @@ class Attempt:
         artifacts = tuple(p.relative_to(archive.path).as_posix() for p in archive.path.rglob("*")
                           if p.is_file() and p != archive.path / "manifest.json")
         archive.seal(artifacts)
-        if complete and self.execution == "completed":
+        if complete and self.execution == "completed" and not self.errors:
             for path in staging:
                 try:
                     path.unlink(missing_ok=True)

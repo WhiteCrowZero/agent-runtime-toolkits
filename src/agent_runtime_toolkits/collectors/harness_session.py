@@ -27,6 +27,10 @@ def _wait_for_sampler(sampler: str, path: Path) -> None:
             raise DockerError(f"Sampler did not publish {path.name}: {logs or 'no output in Docker logs'}")
         time.sleep(0.1)
 
+
+_CORE_COUNTERS = ("cpu.stat", "memory.current", "memory.events", "pids.current")
+
+
 def _has_cgroup_snapshot(snapshot: Any) -> bool:
     if not isinstance(snapshot, dict) or type(snapshot.get("t_mono_ns")) is not int:
         return False
@@ -34,10 +38,26 @@ def _has_cgroup_snapshot(snapshot: Any) -> bool:
     cpu = files.get("cpu.stat") if isinstance(files, dict) else None
     return isinstance(cpu, dict) and cpu.get("availability") == "ok"
 
+
+def _missing_counters(snapshot: dict):
+    for key in _CORE_COUNTERS:
+        entry = snapshot["files"].get(key)
+        if (not isinstance(entry, dict) or entry.get("availability") != "ok"
+                or not isinstance(entry.get("text"), str) or not entry["text"].strip()):
+            yield key
+
+
+def _check_boundary(snapshot: Any) -> None:
+    if not _has_cgroup_snapshot(snapshot) or type(snapshot.get("t_utc_ns")) is not int:
+        raise DockerError("Missing cgroup boundary timestamp or CPU counters")
+    if missing := list(_missing_counters(snapshot)):
+        raise DockerError(f"Missing cgroup boundary counters: {', '.join(missing)}")
+
+
 def _periodic(path: Path, issues: list[str], end_utc_ns: int) -> tuple[int, int, int | None, int | None]:
     """Check persisted records, excluding teardown samples from measured coverage."""
     count = measured = 0
-    last = previous = max_gap = None
+    last = previous = previous_utc = max_gap = None
     if path.is_file():
         with path.open("rb") as stream:
             for index, line in enumerate(stream, 1):
@@ -49,17 +69,15 @@ def _periodic(path: Path, issues: list[str], end_utc_ns: int) -> tuple[int, int,
                     if type(row["t_utc_ns"]) is not int:
                         raise ValueError
                     stamp = row["t_mono_ns"]
-                    if previous is not None and stamp <= previous:
+                    if previous is not None and (stamp <= previous or row["t_utc_ns"] < previous_utc):
                         issues.append("container_clock_regression")
                     if row["t_utc_ns"] <= end_utc_ns:
                         if previous is not None:
                             max_gap = max(max_gap or 0, stamp - previous)
                         measured += 1
-                    previous = stamp
+                    previous, previous_utc = stamp, row["t_utc_ns"]
                     count += 1
-                    for key in ("memory.current", "memory.events", "pids.current"):
-                        if row["files"].get(key, {}).get("availability") != "ok":
-                            issues.append("unavailable:" + key)
+                    issues.extend("unavailable:" + key for key in _missing_counters(row))
                 except (ValueError, KeyError, TypeError, AttributeError):
                     issues.append("invalid_periodic_record")
     return count, measured, last, max_gap
@@ -116,15 +134,13 @@ class HarnessSession:
                 _wait_for_sampler(self.sampler, self.control / "sampler-ready")
             with self.samples.open("rb") as stream:
                 initial = json.loads(stream.readline())
-            if not _has_cgroup_snapshot(initial):
-                raise DockerError("Sampler did not record valid initial cgroup counters")
+            _check_boundary(initial)
             metadata = json.loads((self.control / "container.json").read_bytes())
             self.start_source = "first_periodic_sample"
         except (DockerError, OSError, ValueError) as exc:
             self.errors.append(f"Periodic sampler failed to start: {exc}")
             initial = read_namespace(reader, container, pid, harness_boundary="start")
-            if not _has_cgroup_snapshot(initial):
-                raise DockerError("Initial cgroup counters are unavailable")
+            _check_boundary(initial)
             metadata = initial.pop("container")
             self.archive.write_json(f"instances/{self.instance}/control/container.json", metadata)
             self.archive.write_json(f"instances/{self.instance}/resources/cgroup-start.json", initial)
@@ -149,8 +165,7 @@ class HarnessSession:
             raise DockerError("Task container no longer has its initial daemon PID")
         with self.recorder.span("terminal_snapshot"):
             final = read_namespace(self.reader, self.container, self.pid, harness_boundary="end")
-            if not _has_cgroup_snapshot(final):
-                raise DockerError("Final cgroup counters are unavailable")
+            _check_boundary(final)
             self.archive.write_json(f"instances/{self.instance}/resources/cgroup-end.json", final)
             self.terminal = True
 
@@ -196,7 +211,7 @@ class HarnessSession:
 
     def finalize(self, secret: str, *, finished_ns: int, end_utc_ns: int, expect_model: bool):
         count, measured, last, gap = _periodic(self.samples, self.issues, end_utc_ns)
-        if self.sampler and count != self.receipt.get("samples"):
+        if self.sampler and (type(self.receipt.get("samples")) is not int or count != self.receipt["samples"]):
             self.issues.append("sampler_record_count_mismatch")
         coverage = {
             "container_observed": self.container is not None, "limits_verified": self.limits_verified,
@@ -218,8 +233,10 @@ class HarnessSession:
                                   self.issues, self.pid)
             coverage["trace"] = trace
             coverage["host_process_sampling"] = trace["host_process_observations"] > 0
-            if expect_model and not trace["model_request_count"]:
+            if expect_model and (not trace["model_turn_count"] or not trace["model_request_count"]):
                 trace["issues"].append("no_model_events")
+            if expect_model and "release" not in trace["runner_phases"]:
+                trace["issues"].append("missing_release_event")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             coverage["trace"] = {"issues": sorted(set(self.issues + ["trace_unavailable"]))}
             self.errors.append(f"Trace collection failed: {type(exc).__name__}")

@@ -151,3 +151,13 @@ class TraceTests(unittest.TestCase):
         self.assertEqual([c["samples_with_extra_process"] for c in calls], [0, 1, 0])
         self.assertEqual(_normalize({"source": "runner", "start_ns": 103, "end_ns": 203},
                                     {"t_mono_ns": 100}, 500)["start_mono_ns"], 3)
+
+    def test_truncated_host_record_keeps_other_samples_and_model_events(self):
+        valid = {"skipped_processes": 0, "processes": [{"pid": 123}]}
+        (self.control / "host-samples.jsonl").write_text(json.dumps(valid) + '\n{"interrupted":')
+        with self.recorder.span("model_request", attempt=1):
+            pass
+        trace = self.collect()
+        self.assertEqual(trace["host_process_observations"], 1)
+        self.assertIn("invalid_host_record", trace["issues"])
+        self.assertEqual(len(self.rows("model-requests")), 1)

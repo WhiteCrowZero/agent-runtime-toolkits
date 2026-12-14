@@ -14,6 +14,7 @@ Agent Runtime Toolkits 是一套用于运行和观测 AI Harness 实验的工具
 | [实验数据契约](docs/data-contract.md) | 持久化目录、字段、回放样本和失败恢复 |
 | [参考材料与复用决策](docs/references.md) | 科研项目、系统工具和各来源对设计的影响 |
 | [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent、Pi Coding Agent、OpenHands SDK 和 Harness 接入契约 |
+| [重构执行计划](docs/重构执行计划.md) | 三个参考仓库的源码对照、任务依赖和验收条件，已实施范围见进度文档 |
 
 ## 骨架快速开始
 
@@ -115,12 +116,12 @@ uv run --locked agent-runtime-toolkits harness run "$agent" --task-config config
 
 ### 批量运行
 
-矩阵默认使用 Mini-SWE。将矩阵里的 `harness_config` 改为 `"../harnesses/pi.toml"` 或 `"../harnesses/openhands.toml"` 即可切换到 Pi 或 OpenHands，任务列表和评分脚本保持不变。
+原有两份 v1 矩阵默认使用 Mini-SWE。将矩阵里的 `harness_config` 改为 `"../harnesses/pi.toml"` 或 `"../harnesses/openhands.toml"` 即可切换到 Pi 或 OpenHands，任务列表和评分脚本保持不变。
 
 - [single-task.toml](configs/matrices/single-task.toml) 逐条指定 `task_id`，当前每个数据集各一题，共两题，`experiment_id` 为 `single-tasks`。
 - [batch-task.toml](configs/matrices/batch-task.toml) 通过 `task_list` 读取两个数据集的 `first-batch/tasks.txt`，`experiment_id` 为 `batch-task`。每行一个任务 ID，忽略空行和以 `#` 开头的行。保留顺序及重复项。只跑一个数据集时，删除矩阵里另一个数据集的条目。
 
-加 `--plan` 可预览任务和加载错误。去掉该参数会**实际调用模型**。当前两份清单共 50 题，默认串行各跑一次，无预热。每个任务的预算单独计算。
+加 `--plan` 可预览任务和加载错误。去掉该参数会**实际调用模型**。当前 batch-task 的两份清单共 50 题，默认串行各跑一次，无预热。每个任务的预算单独计算。
 
 ```bash
 uv run --locked agent-runtime-toolkits batch configs/matrices/single-task.toml --plan
@@ -129,6 +130,24 @@ uv run --locked agent-runtime-toolkits batch configs/matrices/batch-task.toml
 ```
 
 查看 `runs/<experiment_id>/batches/<batch_id>/attempts.jsonl`，通过 `reference` 找到每题的运行目录。先看 `execution_status`、`harness_exit_status`、`collection_status` 和 `submission_status`。`completed` 只表示进程正常退出并保存了产物，答案是否正确留给[独立评分脚本](scoring/README.md)判定。批量命令不会启动评分。再次运行同一矩阵会创建新批次，重新执行列表中的任务。
+
+### 同一矩阵运行三个 Harness
+
+[three-by-two.toml](configs/matrices/three-by-two.toml) 使用矩阵 v2。按 `harness_configs` 顺序对每个 Harness 展开相同的任务列表。示例是 Mini-SWE-agent、Pi 和 OpenHands 分别配 TB2.1 日志题和 Lite Django 题。1 轮预热、2 轮测量，共 18 次尝试。只支持串行。模型和密钥仍由项目根目录 `.env` 选择。
+
+```bash
+uv run --locked art run configs/matrices/three-by-two.toml --plan
+```
+
+`art run` 与 `agent-runtime-toolkits batch` 等价。原有 `agent-runtime-toolkits run` 保留校准含义，短命令为 `art calibrate`。预览不会启动 Docker、写运行目录或请求模型。检查 `cells` 中的版本、镜像、资源来源和错误，能力不足的组合列在 `skipped`。执行时可以用 `--expect-plan <预览中的 plan_sha256>` 锁定已检查的 v2 计划。去掉 `--plan` 会实际调用模型，预热同样消耗额度。
+
+**测量边界**　当前资源限额仍只约束任务容器。主机进程树、容器样本、模型请求及工具快照分别归档。检查 `result.json` 中的 `released`、`collection_status`、`coverage.trace.issues`。启动了主机进程但未通过容器核验时不会放行工具。批次中 `completed` 只表示执行完成并保存提交。用[独立评分入口](scoring/README.md)检查实际答案。
+
+本地验证需要三个已准备的 SDK、两道题的真实镜像及本地数据。下列测试使用临时配置和回环模型，不使用项目密钥。加 `ART_TEST_3X2_SCORE=1` 运行独立评分，加 `ART_TEST_3X2_OUTPUT=runs` 保留归档，否则使用临时目录。
+
+```bash
+ART_TEST_3X2_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_three_by_two.py -v
+```
 
 ## 科研 Harness 小任务
 

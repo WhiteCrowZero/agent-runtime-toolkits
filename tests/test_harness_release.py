@@ -1,5 +1,6 @@
 """Exercise the real release gate and archive with no Docker or external model."""
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
@@ -34,15 +35,17 @@ class ReleaseTests(unittest.TestCase):
                                               return_value=HarnessSource(self.root, "test", self.cfg)))
 
     def execute(self, *, limits=LIMITS, pid=123, labels=(ID,), fallback=False, expired=False, early_exit=False,
-                broken=False, wrong_count=False):
+                broken=False, wrong_count=False, timeout_after_release=False, missing=None, bad_end=False):
         process = MagicMock(spec=subprocess.Popen)
         process.pid = 123456
-        process.poll.side_effect = [None, 0 if early_exit else None, 0, 0]
+        process.poll.side_effect = [None, 0 if early_exit else None, None if timeout_after_release else 0, 0]
         process.wait.return_value = 0
         process.returncode = 0
         snapshot = {"t_mono_ns": 1, "t_utc_ns": 1, "processes": [],
                     "files": {name: {"availability": "ok", "text": "0"}
                               for name in ("cpu.stat", "memory.current", "memory.events", "pids.current")}}
+        if missing:
+            del snapshot["files"][missing]
         metadata = {"container_id": ID, "pid": 123,
                     "limits": {k: {"text": v, "availability": "ok"} for k, v in limits.items()}}
         monitor = MagicMock(issues=[])
@@ -63,19 +66,20 @@ class ReleaseTests(unittest.TestCase):
         def read(*args, **kwargs):
             if broken:
                 raise DockerError("no baseline")
+            if bad_end and kwargs.get("harness_boundary") == "end":
+                return {**snapshot, "files": {**snapshot["files"], "memory.current": {"availability": "missing"}}}
             return {**snapshot, "container": metadata}
 
         timer = MagicMock(wraps=__import__("time"))
-        timer.monotonic.side_effect = [0, 0] + [200 if expired else 1] * 20
+        timer.monotonic.side_effect = [0, 0, 200 if expired else 1] + [200 if timeout_after_release else 1] * 20
         with patch.multiple(executor, docker_info=lambda: {"daemon_id": "fixture", "cgroup_version": "2"},
-
                             local_image=lambda *a: Image("sha256:" + ID, "linux", "amd64", ()),
                             discover=lambda: {}, time=timer), \
                 patch.multiple(environment, docker=MagicMock(return_value="\n".join(labels)),
                                container_state=lambda *a: {"Pid": next(states, pid), "Running": True}), \
                 patch.multiple(harness_session, docker=MagicMock(), container_state=lambda *a: {"Pid": pid},
                                DockerExecMonitor=lambda *a: monitor, start_sampler=sample, read_namespace=read,
-                            sample_process_tree=lambda *a, **kw: None), \
+                               sample_process_tree=lambda *a, **kw: None), \
                 patch.object(subprocess, "Popen", return_value=process), patch.object(executor.os, "killpg"):
             outcome = runner.run_harness(self.cfg, self.root / "runs")
         archive = RunArchive.open(self.root / "runs", outcome["reference"])
@@ -112,6 +116,18 @@ class ReleaseTests(unittest.TestCase):
             if fallback:
                 self.assertEqual(result["collection_status"], "partial")
 
+    def test_missing_boundary_counters(self):
+        for field in ("cpu.stat", "memory.current", "memory.events", "pids.current"):
+            with self.subTest(field=field):
+                result = self.execute(missing=field)
+                self.assertFalse(result["released"])
+                self.assertEqual(result["collection_status"], "partial")
+        result = self.execute(bad_end=True)
+        self.assertTrue(result["released"])
+        self.assertEqual(result["collection_status"], "partial")
+        self.assertEqual(result["coverage"]["cgroup_end_source"], "last_periodic_sample")
+        self.assertTrue(any("memory.current" in error for error in result["errors"]))
+
     def test_receipt_does_not_override_disk_evidence(self):
         result = self.execute(wrong_count=True)
         self.assertIn("sampler_record_count_mismatch", result["coverage"]["trace"]["issues"])
@@ -131,9 +147,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(result["released"])
         self.assertEqual(result["execution_status"], "cancelled")
 
+    def test_timeout_preserves_partial_submission_and_primary_error(self):
+        def save(container, archive):
+            self.assertEqual(container, ID)
+            archive.write_bytes("submission/model.patch", b"partial")
+
+        task = replace(runner.plan_single(self.cfg), save_submission=save)
+        with patch.object(runner, "plan_single", return_value=task), \
+                patch.object(environment.EnvironmentRequest, "cleanup", side_effect=DockerError("cleanup")) as cleanup:
+            result = self.execute(timeout_after_release=True)
+        cleanup.assert_called_once()
+        self.assertTrue(result["released"])
+        self.assertEqual(result["execution_status"], "timeout")
+        self.assertEqual(result["submission_status"], "saved")
+        self.assertIn("deadline", result["errors"][0])
+        self.assertIn("cleanup", result["errors"])
+
+    def test_export_failure_does_not_skip_cleanup(self):
+        export = MagicMock(side_effect=DockerError("export failed"))
+        task = replace(runner.plan_single(self.cfg), save_submission=export)
+        with patch.object(runner, "plan_single", return_value=task), \
+                patch.object(environment.EnvironmentRequest, "cleanup") as cleanup:
+            result = self.execute()
+        export.assert_called_once()
+        cleanup.assert_called_once()
+        self.assertEqual(result["execution_status"], "completed")
+        self.assertEqual(result["submission_status"], "error")
+        self.assertIn("export failed", result["errors"][0])
+
     def test_measurement_window_skips_teardown(self):
         samples = self.root / "raw"
-        row = {"files": {name: {"availability": "ok"}
+        row = {"files": {name: {"availability": "ok", "text": "0"}
                          for name in ("cpu.stat", "memory.current", "memory.events", "pids.current")}}
         samples.write_text("".join(json.dumps({**row, "t_mono_ns": t, "t_utc_ns": 100 + t}) + "\n"
                                    for t in (1, 8, 50)))

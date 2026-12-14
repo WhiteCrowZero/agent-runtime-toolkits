@@ -13,4 +13,5 @@ dependencies = [
 ]
 
 [project.scripts]
+art = "agent_runtime_toolkits.cli:art_main"
 agent-runtime-toolkits = "agent_runtime_toolkits.cli:main"
