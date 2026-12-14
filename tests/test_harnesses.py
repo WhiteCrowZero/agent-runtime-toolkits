@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_runtime_toolkits.harness_runner import _last_periodic_line, _wait_for_sampler
+from agent_runtime_toolkits.collectors.harness_session import _last_periodic_line, _wait_for_sampler
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.config import load_harness_config
@@ -73,8 +73,8 @@ class HarnessIntegrationTests(unittest.TestCase):
 
     def test_waiting_for_dead_sampler_surfaces_its_logs(self):
         with tempfile.TemporaryDirectory() as directory, patch(
-            "agent_runtime_toolkits.harness_runner.container_state", return_value={"Running": False},
-        ), patch("agent_runtime_toolkits.harness_runner.docker", return_value="PermissionError") as docker:
+            "agent_runtime_toolkits.collectors.harness_session.container_state", return_value={"Running": False},
+        ), patch("agent_runtime_toolkits.collectors.harness_session.docker", return_value="PermissionError") as docker:
             with self.assertRaisesRegex(DockerError, "sampler-ready: PermissionError"):
                 _wait_for_sampler("b" * 64, Path(directory) / "sampler-ready")
             self.assertTrue(docker.call_args.kwargs["include_stderr"])

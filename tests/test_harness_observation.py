@@ -85,7 +85,7 @@ class RealHarnessTests(unittest.TestCase):
             yield root, archive, instance, result
 
     def test_missing_terminal_references_periodic_data(self):
-        with patch("agent_runtime_toolkits.harness_runner.read_namespace", side_effect=DockerError("lost terminal")):
+        with patch("agent_runtime_toolkits.collectors.harness_session.read_namespace", side_effect=DockerError("lost terminal")):
             with self.fixture() as (root, archive, instance, result):
                 self.assertEqual(result["collection_status"], "partial")
                 coverage = result["coverage"]
@@ -97,7 +97,7 @@ class RealHarnessTests(unittest.TestCase):
                 self.assertTrue((root / ".runtime/harnesses/mini-swe-agent" / archive.run_id / "observer.jsonl").is_file())
 
     def test_missing_sampler_keeps_independent_baseline(self):
-        with patch("agent_runtime_toolkits.harness_runner.start_sampler", side_effect=DockerError("no sampler")):
+        with patch("agent_runtime_toolkits.collectors.harness_session.start_sampler", side_effect=DockerError("no sampler")):
             with self.fixture() as (_, _, instance, result):
                 self.assertEqual(result["collection_status"], "partial")
                 self.assertEqual(result["coverage"]["cgroup_start_source"], "on_demand")

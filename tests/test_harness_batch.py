@@ -63,3 +63,26 @@ class HarnessBatchTests(unittest.TestCase):
             self.assertEqual(rows[-1]["harness_exit_status"], "LimitsExceeded")
             self.assertNotIn("reward", rows[-1])
             self.assertEqual(result["completed"], 1)
+
+    def test_cancel_and_archive_error_stop_repeated_attempts(self):
+        from agent_runtime_toolkits.archive.store import ArchiveError
+        from agent_runtime_toolkits.batch import Batch
+        for failure in ("cancelled", "archive_error"):
+            with self.subTest(failure=failure), TemporaryDirectory() as tmp:
+                plan = {"experiment_id": "test", "attempts": [
+                    {"cell": 1, "seq": n, "round": n, "warmup": n == 1} for n in range(1, 4)]}
+                batch = Batch(plan, (), (object(),))
+                with patch("agent_runtime_toolkits.batch.run_task") as stub:
+                    if failure == "archive_error":
+                        stub.side_effect = ArchiveError("cannot seal")
+                    else:
+                        stub.return_value = {"reference": "test/ref", "result": {
+                            "launched": True, "execution_status": "cancelled", "validation_status": "not_run",
+                            "collection_status": "partial", "submission_status": "not_saved",
+                            "harness_exit_status": None, "flags": {}}}
+                    report, code = run_batch(batch, Path(tmp), ROOT, "")
+                stub.assert_called_once()
+                self.assertEqual(code, 4 if failure == "archive_error" else 1)
+                self.assertEqual(report["not_launched"], 2)
+                rows = [json.loads(line) for line in (Path(report["path"]) / "attempts.jsonl").read_text().splitlines()]
+                self.assertEqual([row["reason"] for row in rows[1:]], [failure, failure])

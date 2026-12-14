@@ -1,0 +1,237 @@
+"""External Harness collection lifecycle, independent of the workload and SDK."""
+
+import json
+from pathlib import Path
+from threading import Event, Thread
+import time
+from typing import Any
+
+from agent_runtime_toolkits.archive.harness_layout import finalize_resources
+from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.collectors.boundaries import Recorder
+from agent_runtime_toolkits.collectors.docker_exec import DockerExecMonitor
+from agent_runtime_toolkits.collectors.harness_trace import collect_trace
+from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
+from agent_runtime_toolkits.runtimes.docker import (
+    DockerError, Image, container_state, docker, read_namespace, start_sampler,
+)
+
+
+def _wait_for_sampler(sampler: str, path: Path) -> None:
+    deadline = time.monotonic() + 5
+    while not path.is_file():
+        if time.monotonic() >= deadline or not container_state(sampler).get("Running"):
+            if path.is_file():
+                return
+            logs = docker("container", "logs", "--tail", "20", sampler, include_stderr=True)
+            raise DockerError(f"Sampler did not publish {path.name}: {logs or 'no output in Docker logs'}")
+        time.sleep(0.1)
+
+def _has_cgroup_snapshot(snapshot: Any) -> bool:
+    if not isinstance(snapshot, dict) or type(snapshot.get("t_mono_ns")) is not int:
+        return False
+    files = snapshot.get("files")
+    cpu = files.get("cpu.stat") if isinstance(files, dict) else None
+    return isinstance(cpu, dict) and cpu.get("availability") == "ok"
+
+def _periodic(path: Path, issues: list[str], end_utc_ns: int) -> tuple[int, int, int | None, int | None]:
+    """Check persisted records, excluding teardown samples from measured coverage."""
+    count = measured = 0
+    last = previous = max_gap = None
+    if path.is_file():
+        with path.open("rb") as stream:
+            for index, line in enumerate(stream, 1):
+                try:
+                    row = json.loads(line)
+                    if not _has_cgroup_snapshot(row):
+                        raise ValueError
+                    last = index
+                    if type(row["t_utc_ns"]) is not int:
+                        raise ValueError
+                    stamp = row["t_mono_ns"]
+                    if previous is not None and stamp <= previous:
+                        issues.append("container_clock_regression")
+                    if row["t_utc_ns"] <= end_utc_ns:
+                        if previous is not None:
+                            max_gap = max(max_gap or 0, stamp - previous)
+                        measured += 1
+                    previous = stamp
+                    count += 1
+                    for key in ("memory.current", "memory.events", "pids.current"):
+                        if row["files"].get(key, {}).get("availability") != "ok":
+                            issues.append("unavailable:" + key)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    issues.append("invalid_periodic_record")
+    return count, measured, last, max_gap
+
+
+def _last_periodic_line(path: Path) -> int | None:
+    return _periodic(path, [], 0)[2]
+
+
+class HarnessSession:
+    def __init__(self, archive: RunArchive, instance: str, runtime: Path, recorder: Recorder,
+                 interval_ms: int, errors: list[str]):
+        self.archive = archive
+        self.instance = instance
+        self.runtime = runtime
+        self.recorder = recorder
+        self.interval_ms = interval_ms
+        self.errors = errors
+        self.folder = archive.path / "instances" / instance
+        self.control = self.folder / "control"
+        self.snapshots = self.control / "tool-snapshots"
+        self.samples = self.control / "samples.raw.jsonl"
+        self.stop = Event()
+        self.host = self.monitor = self.sampler = None
+        self.container = self.pid = self.reader = None
+        self.receipt = {}
+        self.executions = []
+        self.issues = []
+        self.baseline_ns = self.start_source = None
+        self.limits_verified = self.terminal = False
+        self.oom_killed = False
+
+    def start_host(self, pid: int):
+        def observe():
+            try:
+                sample_process_tree(pid, self.control / "host-samples.jsonl", self.stop,
+                                    self.interval_ms, instance_id=self.instance)
+            except Exception as exc:
+                self.issues.append("host_sampler_failed:" + type(exc).__name__)
+
+        self.host = Thread(target=observe, daemon=True)
+        self.host.start()
+
+    def attach(self, reader: Image, container: str, pid: int, since: int, timeout: int, resources):
+        self.reader, self.container, self.pid = reader, container, pid
+        try:
+            self.monitor = DockerExecMonitor(container, since)
+        except OSError:
+            self.issues.append("docker_events_unavailable")
+        try:
+            with self.recorder.span("sampler_start"):
+                self.sampler = start_sampler(reader, container, pid, str(self.control), self.interval_ms,
+                                             timeout + 20, self.archive.run_id, fixed_limits=True)
+                _wait_for_sampler(self.sampler, self.control / "sampler-ready")
+            with self.samples.open("rb") as stream:
+                initial = json.loads(stream.readline())
+            if not _has_cgroup_snapshot(initial):
+                raise DockerError("Sampler did not record valid initial cgroup counters")
+            metadata = json.loads((self.control / "container.json").read_bytes())
+            self.start_source = "first_periodic_sample"
+        except (DockerError, OSError, ValueError) as exc:
+            self.errors.append(f"Periodic sampler failed to start: {exc}")
+            initial = read_namespace(reader, container, pid, harness_boundary="start")
+            if not _has_cgroup_snapshot(initial):
+                raise DockerError("Initial cgroup counters are unavailable")
+            metadata = initial.pop("container")
+            self.archive.write_json(f"instances/{self.instance}/control/container.json", metadata)
+            self.archive.write_json(f"instances/{self.instance}/resources/cgroup-start.json", initial)
+            self.start_source = "on_demand"
+        self.baseline_ns = time.monotonic_ns()
+        if metadata["container_id"] != container or metadata["pid"] != pid:
+            raise DockerError("Cgroup reader observed a different task container")
+        expected = {"cpu.max": f"{resources.cpu_millis * 100} 100000",
+                    "memory.max": str(resources.memory_mib * 1024 * 1024),
+                    "memory.swap.max": str(resources.swap_mib * 1024 * 1024),
+                    "pids.max": str(resources.pids_max)}
+        for key, value in expected.items():
+            entry = metadata["limits"].get(key)
+            if not isinstance(entry, dict) or entry.get("availability") != "ok" or entry.get("text") != value:
+                raise DockerError(f"Effective cgroup limit differs for {key}")
+        self.limits_verified = True
+
+    def _terminal(self):
+        state = container_state(self.container)
+        self.oom_killed = state.get("OOMKilled") is True and state.get("Running") is False
+        if state.get("Pid") != self.pid:
+            raise DockerError("Task container no longer has its initial daemon PID")
+        with self.recorder.span("terminal_snapshot"):
+            final = read_namespace(self.reader, self.container, self.pid, harness_boundary="end")
+            if not _has_cgroup_snapshot(final):
+                raise DockerError("Final cgroup counters are unavailable")
+            self.archive.write_json(f"instances/{self.instance}/resources/cgroup-end.json", final)
+            self.terminal = True
+
+    def _stop_sampler(self):
+        (self.control / "stop-sampling").touch()
+        receipt = self.control / "sampler-receipt.json"
+        _wait_for_sampler(self.sampler, receipt)
+        value = json.loads(receipt.read_bytes())
+        if not isinstance(value, dict):
+            raise ValueError("Invalid sampler receipt")
+        self.receipt = value
+        if value.get("stop_reason") != "stop_requested":
+            self.errors.append(f"Periodic sampler ended early: {value.get('stop_reason')}")
+
+    def finish(self):
+        self.stop.set()
+        if self.host and self.host.is_alive():
+            self.host.join(timeout=3)
+        if self.pid:
+            try:
+                self._terminal()
+            except (DockerError, OSError, ValueError) as exc:
+                self.errors.append(f"Final cgroup snapshot unavailable: {exc}")
+        if self.sampler:
+            try:
+                self._stop_sampler()
+            except (DockerError, OSError, ValueError) as exc:
+                self.errors.append(f"Periodic sampler did not finish cleanly: {exc}")
+            try:
+                docker("container", "rm", "-f", self.sampler)
+            except DockerError as exc:
+                self.errors.append(str(exc))
+                if not self.receipt:
+                    raise ArchiveError("Cannot seal while sampler may still be writing") from exc
+        if self.monitor:
+            try:
+                self.executions = self.monitor.stop()
+                self.issues.extend(self.monitor.issues)
+            except OSError:
+                self.issues.append("docker_events_incomplete")
+        if self.host and self.host.is_alive():
+            raise ArchiveError("Cannot seal while host sampler is writing")
+
+    def finalize(self, secret: str, *, finished_ns: int, end_utc_ns: int, expect_model: bool):
+        count, measured, last, gap = _periodic(self.samples, self.issues, end_utc_ns)
+        if self.sampler and count != self.receipt.get("samples"):
+            self.issues.append("sampler_record_count_mismatch")
+        coverage = {
+            "container_observed": self.container is not None, "limits_verified": self.limits_verified,
+            "cgroup_start_source": self.start_source,
+            "cgroup_start_line": 1 if self.start_source == "first_periodic_sample" else None,
+            "cgroup_end_source": "on_demand" if self.terminal else "last_periodic_sample" if last else None,
+            "cgroup_end_line": None if self.terminal else last,
+            "periodic_sampling": measured > 0, "host_process_sampling": False,
+            "max_periodic_gap_ns": gap, "measurement_sample_count": measured,
+        }
+        if self.baseline_ns is not None:
+            interval = self.interval_ms * 1_000_000
+            expected = max(1, (finished_ns - self.baseline_ns) // interval)
+            coverage.update(expected_sample_count=expected, sample_coverage=min(1.0, measured / expected))
+            if gap and gap > 3 * interval:
+                self.issues.append("periodic_sampling_gap")
+        try:
+            trace = collect_trace(self.archive, self.instance, self.runtime, secret, self.executions,
+                                  self.issues, self.pid)
+            coverage["trace"] = trace
+            coverage["host_process_sampling"] = trace["host_process_observations"] > 0
+            if expect_model and not trace["model_request_count"]:
+                trace["issues"].append("no_model_events")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            coverage["trace"] = {"issues": sorted(set(self.issues + ["trace_unavailable"]))}
+            self.errors.append(f"Trace collection failed: {type(exc).__name__}")
+        if (self.sampler and not self.receipt) or "trace_unavailable" in coverage["trace"]["issues"]:
+            coverage["trace"]["issues"].append("layout_retained_live_files")
+        else:
+            try:
+                finalize_resources(self.archive, self.instance)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                coverage["trace"]["issues"].append("layout_organization_failed")
+                self.errors.append(f"Harness archive layout failed: {type(exc).__name__}")
+        complete = (self.limits_verified and self.start_source == "first_periodic_sample" and self.terminal
+                    and coverage["host_process_sampling"] and self.receipt.get("stop_reason") == "stop_requested"
+                    and coverage["sample_coverage"] >= 0.95 and not coverage["trace"]["issues"])
+        return coverage, complete

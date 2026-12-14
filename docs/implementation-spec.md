@@ -18,7 +18,7 @@
 
 ## 单次运行和归档
 
-执行类命令通常解析配置和输入、创建独立 workspace、启动相应 Harness/容器、采集运行证据，最后封存归档。Mini-SWE-agent、Pi Coding Agent 和 OpenHands 共用 `harness_runner.py`，Harbor 流程在 `adapters/`、`replay/` 和 `collectors/harbor_runtime.py`。
+执行类命令通常解析配置和输入、创建独立 workspace、启动相应 Harness/容器、采集运行证据，最后封存归档。Mini-SWE-agent、Pi Coding Agent 和 OpenHands 共用 `harness_runner.py` 兼容入口和 `executor.py` 执行器，Harbor 流程在 `adapters/`、`replay/` 和 `collectors/harbor_runtime.py`。
 
 归档是运行证据的事实来源，主要包含：
 
@@ -43,7 +43,7 @@ Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机
 
 `harnesses/model.py` 从项目根目录 `.env` 解析模型 ID、协议、网关和估算单价，将密钥与可归档配置分开返回。`harness check-config` 与单题、批量执行共享该解析逻辑。未指定网关时由协议选择官方地址，见[统一模型配置](../README.md#统一模型配置)。三个适配器按运行生成配置，共用 `harnesses/docker_task.py` 生成容器参数。Mini 的加载器要求 `.yaml` 后缀，适配器用兼容 YAML 的 JSON 语法生成覆盖配置。Pi 和 OpenHands 直接使用 `.json`。`harness check-config` 只检查输入，输出中的 `agent_config` 为 null。
 
-`harness run` 在 `harness_runner.py` 管理主机采样、任务容器、常驻 cgroup 读取器和 `collectors/docker_exec.py` 的事件订阅。共享的 `collectors/boundaries.py` 仅依赖标准库。Mini-SWE 在自己的 Python 环境中通过动态配置指定的环境类和模型类调用它，记录工具、模型与上下文边界。插件只在外部 Harness 进程中导入相应的上游依赖。
+`harness run` 通过 `executor.py` 和 `collectors/harness_session.py` 管理主机采样、任务容器、常驻 cgroup 读取器和 `collectors/docker_exec.py` 的事件订阅。共享的 `collectors/boundaries.py` 仅依赖标准库。Mini-SWE 在自己的 Python 环境中通过动态配置指定的环境类和模型类调用它，记录工具、模型与上下文边界。插件只在外部 Harness 进程中导入相应的上游依赖。
 
 外部 Harness 启用固定预算模式。常驻采集器在启动时将容器身份和四项限额写入 `container.json`，从周期、工具边界和终态读取列表移除限额。正常起点引用首条周期样本，终态使用独立采样。
 
@@ -54,7 +54,8 @@ Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机
 ```text
 src/agent_runtime_toolkits/
   cli.py                 # 参数解析和命令派发
-  harness_runner.py      # 外部 Harness 生命周期和采集
+  harness_runner.py      # 外部 Harness 单题入口
+  executor.py            # 单次执行、监督、提交与封存
   tasks/                 # 单任务装载与提交导出
   harnesses/             # Harness 配置与适配器
   adapters/              # Harbor 与已安装 Agent 集成

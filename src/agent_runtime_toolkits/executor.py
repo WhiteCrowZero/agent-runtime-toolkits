@@ -1,0 +1,303 @@
+"""Execute one resolved attempt. SDK and benchmark code live in their adapters."""
+from dataclasses import asdict
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import signal
+import subprocess
+from tempfile import TemporaryFile
+import time
+from uuid import uuid4
+import warnings
+
+from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.collectors.boundaries import Recorder
+from agent_runtime_toolkits.collectors.environment import discover
+from agent_runtime_toolkits.collectors.harness_session import HarnessSession
+from agent_runtime_toolkits.config import ConfigError
+from agent_runtime_toolkits.harnesses import get_adapter
+from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE
+from agent_runtime_toolkits.harnesses.model import load_model
+from agent_runtime_toolkits.runtimes.docker import (
+    DockerError, container_id, container_state, docker, docker_info, local_image,
+)
+from agent_runtime_toolkits.tasks import Task
+
+
+def _run_labels(run_id: str, role: str) -> list[str]:
+    return docker("container", "ls", "-aq", "--no-trunc", "--filter", f"label=agent-runtime-toolkits.run={run_id}",
+                  "--filter", f"label=agent-runtime-toolkits.role={role}").splitlines()
+
+
+def _terminate(process):
+    """Stop the whole session started here, including SDK subprocesses."""
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        except ProcessLookupError:
+            process.wait()
+
+
+class Attempt:
+    def __init__(self, task: Task, root: Path, workspace: Path | None, harness_path: Path | None, batch: dict | None):
+        self.task = task
+        config = self.config = task.config
+        self.model, self.secret = load_model(config.project_root / ".env")
+        self.adapter = get_adapter(config.harness_id)
+        self.source = self.adapter.inspect_source(harness_path.resolve() if harness_path else config.source_path)
+        self.batch = batch
+        self.benchmark = task.save_submission is not None
+        experiment = batch["experiment_id"] if batch else config.experiment_id
+        name = f"run-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid4().hex[:10]}"
+        self.workspace = (workspace or config.workspace_root / name).resolve()
+        if self.workspace == Path("/"):
+            raise ConfigError("Workspace must resolve to a writable directory")
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.instance = config.harness_id
+        self.archive = RunArchive.create(root, experiment, [{"instance_id": self.instance, "harness": self.instance}],
+                                         backend="docker")
+        self.archive.transition("preparing")
+        self.anchor = self.archive.inspect()["manifest"]["clock_anchor"]["t_mono_ns"]
+        self.runtime = config.project_root / ".runtime/harnesses" / self.instance / self.archive.run_id
+        self.agent_config = self.runtime / ("agent-config" + self.adapter.config_suffix)
+        self.ready = self.runtime / COLLECTION_READY_FILE
+        self.recorder = Recorder(self.runtime / "runner.jsonl", "runner")
+        self.errors = []
+        self.session = HarnessSession(self.archive, self.instance, self.runtime, self.recorder,
+                                      config.collection_interval_ms, self.errors)
+        self.engine = {}
+        self.image = self.reader = self.process = None
+        self.released_ns = self.launch_ns = None
+        self.exit_code = None
+        self.execution = "launch_error"
+        self.submission = "not_saved"
+        self.validation = "not_run"
+        self.native = f"instances/{self.instance}/native"
+
+    def redact(self, data: bytes) -> bytes:
+        return data.replace(self.secret.encode(), b"[REDACTED]")
+
+    def prepare(self):
+        config = self.config
+        self.runtime.mkdir(parents=True)
+        (self.runtime / "global").mkdir()
+        self.session.control.mkdir(parents=True)
+        if self.adapter.observes_tools:
+            (self.session.snapshots / "pending").mkdir(parents=True)
+        self.archive.write_json("inputs.json", {"task": self.redact(self.task.instruction.encode()).decode(),
+                                                **self.task.inputs})
+        for name, data in self.task.files.items():
+            self.archive.write_bytes(f"task/{name}", data)
+        rel = None
+        try:
+            rendered = self.adapter.render_config(self.model, workspace=self.workspace, runtime_dir=self.runtime,
+                                                  run_id=self.archive.run_id, config=config,
+                                                  container_cwd=self.task.container_cwd)
+            self.agent_config.write_text(rendered, encoding="utf-8")
+            rel = f"{self.native}/agent-config.resolved{self.adapter.config_suffix}"
+            self.archive.write_bytes(rel, self.redact(rendered.encode()))
+        finally:
+            self.archive.write_json("config.resolved.json", {
+                "schema_version": 1, "experiment_id": self.archive.experiment_id, "harness_id": self.instance,
+                **({"batch": self.batch} if self.batch else {}),
+                "harness_source": {"path": str(self.source.path), "version": self.source.version},
+                "agent_config": rel, "task_timeout_s": config.task_timeout_s,
+                "collection_interval_ms": config.collection_interval_ms,
+                "model_name": self.model.name, "model": asdict(self.model), "model_cost_limit": config.model_cost_limit,
+                "model_step_limit": config.model_step_limit, "resources": asdict(config.resources),
+                "resource_scope": "task_container", "environment_image": config.environment_image,
+                "workspace": None if self.task.container_cwd else str(self.workspace), "smoke": self.task.smoke,
+                **({"container_cwd": self.task.container_cwd} if self.benchmark else {}),
+            })
+        with self.recorder.span("docker_info"):
+            self.engine = docker_info()
+        self.archive.bind_daemon(self.engine["daemon_id"])
+        if self.engine["cgroup_version"] != "2":
+            raise DockerError("Harness runs require Docker cgroup v2")
+        self.image = local_image(config.environment_image)
+        self.reader = local_image("python:3.12-slim") if self.benchmark else self.image
+
+    def launch(self, stdout, stderr):
+        base = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
+                "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8")}
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+            if name in os.environ:
+                base[name] = os.environ[name]
+        env = self.adapter.build_environment(base_env=base, runtime_dir=self.runtime, config_path=self.agent_config,
+                                             model_name=self.model.name, api_key=self.secret)
+        env.update(ART_BOUNDARIES=str(self.runtime / "observer.jsonl"), ART_TOOL_SNAPSHOTS=str(self.session.snapshots))
+        command = self.adapter.build_command(self.source, task=self.task.instruction, model=self.model.name,
+                                             config_path=self.agent_config, cost_limit=self.config.model_cost_limit)
+        with self.recorder.span("launch"):
+            self.process = subprocess.Popen(command, cwd=self.source.path, env=env, stdout=stdout, stderr=stderr,
+                                            start_new_session=True)
+            self.launch_ns = time.monotonic_ns()
+        self.session.start_host(self.process.pid)
+
+    def containers(self):
+        return _run_labels(self.archive.run_id, self.adapter.task_container_role)
+
+    def try_release(self, since, deadline):
+        found = self.containers()
+        if not found:
+            return
+        if len(found) != 1:
+            raise DockerError("Multiple task containers carry this run ID")
+        container = container_id(found[0])
+        pid = container_state(container).get("Pid")
+        if type(pid) is not int or pid <= 0:
+            return
+        self.session.attach(self.reader, container, pid, since, self.config.task_timeout_s, self.config.resources)
+        if self.containers() != [container] or container_state(container).get("Pid") != pid:
+            raise DockerError("Task container identity changed before release")
+        if self.process.poll() is not None:
+            raise DockerError("Harness exited before release")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Deadline expired before release")
+        self.archive.transition("running")
+        with self.recorder.span("release"):
+            self.ready.touch(exist_ok=False)
+            self.released_ns = time.monotonic_ns()
+
+    def supervise(self, stdout, stderr):
+        since = int(time.time())
+        with self.recorder.span("harness") as harness:
+            self.launch(stdout, stderr)
+            harness["pid"] = self.process.pid
+            deadline = time.monotonic() + self.config.task_timeout_s
+            next_check = 0
+            while self.process.poll() is None:
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError("Harness deadline exceeded")
+                if self.released_ns is None and now >= next_check:
+                    self.try_release(since, deadline)
+                    next_check = now + 0.15
+                time.sleep(0.05)
+            self.exit_code = self.process.wait()
+            if self.released_ns is None:
+                raise DockerError("Harness exited without verified task release")
+            self.execution = "completed" if self.exit_code == 0 else "exited_error"
+            harness.update(status=self.execution, exit_code=self.exit_code)
+
+    def export(self):
+        if self.released_ns is None:
+            return
+        if self.benchmark:
+            with self.recorder.span("save_submission"):
+                self.task.save_submission(self.session.container, self.archive)
+            self.submission = "saved"
+        elif self.execution == "completed":
+            with self.recorder.span("validation") as check:
+                self.validation = self.task.check_file(self.workspace)
+                check["status"] = self.validation
+
+    def cleanup(self):
+        if self.process is None:
+            return
+        with self.recorder.span("container_cleanup"):
+            for owned in self.containers():
+                docker("container", "rm", "-f", container_id(owned))
+
+    def stop(self):
+        if self.process is not None and self.exit_code is None:
+            _terminate(self.process)
+            self.exit_code = self.process.returncode
+        self.finished_ns = time.monotonic_ns()
+        self.end_utc_ns = time.time_ns()
+        try:
+            self.session.finish()
+            if self.session.oom_killed and self.execution not in ("timeout", "cancelled"):
+                self.execution = "oom_killed"
+            try:
+                self.export()
+            except (OSError, DockerError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                self.submission = "error"
+                self.errors.append(f"Could not save submission: {exc}")
+        finally:
+            try:
+                self.cleanup()
+            except DockerError as exc:
+                self.errors.append(str(exc))
+
+    def seal(self, stdout, stderr):
+        archive = self.archive
+        archive.transition("finalizing")
+        for name, stream in (("stdout.log", stdout), ("stderr.log", stderr)):
+            stream.seek(0)
+            archive.write_bytes(f"{self.native}/{name}", self.redact(stream.read()))
+        staging = [self.runtime / "runner.jsonl", self.runtime / "observer.jsonl", self.agent_config, self.ready]
+        for name, path in self.adapter.native_artifacts(self.workspace, self.runtime).items():
+            if path.is_file():
+                archive.write_bytes(f"{self.native}/{name}", self.redact(path.read_bytes()))
+                if path.parent == self.runtime:
+                    staging.append(path)
+        archive.write_json("environment.json", {**discover(), "docker": self.engine,
+                           "local_image": asdict(self.image) if self.image else None,
+                           **({"reader_image": asdict(self.reader) if self.reader else None} if self.benchmark else {})})
+        released = self.released_ns is not None
+        coverage, complete = self.session.finalize(self.secret, finished_ns=self.finished_ns,
+                                                   end_utc_ns=self.end_utc_ns,
+                                                   expect_model=released and self.adapter.observes_model)
+        complete = complete and released
+        warmup = bool(self.batch and self.batch["warmup"])
+        eligible = (not warmup and not self.task.smoke and self.execution == "completed"
+                    and self.validation == "passed" and complete)
+        result = {
+            "schema_version": 1, "execution_status": self.execution, "validation_status": self.validation,
+            "collection_status": "complete" if complete else ("partial" if self.process else "not_started"),
+            "replay_status": "not_applicable", "launched": self.process is not None, "released": released,
+            "exit_code": self.exit_code, "signal": -self.exit_code if self.exit_code and self.exit_code < 0 else None,
+            "flags": {"measurement_eligible": eligible, "smoke": self.task.smoke,
+                      **({"warmup": warmup} if self.batch else {}), "task_oom_killed": self.session.oom_killed},
+            "timing": {"run_wall_ns": self.finished_ns - self.started_ns,
+                       "launch_mono_ns": self.launch_ns - self.anchor if self.launch_ns else None,
+                       "release_mono_ns": self.released_ns - self.anchor if released else None,
+                       "end_mono_ns": self.finished_ns - self.anchor},
+            "coverage": coverage, "errors": [self.redact(error.encode()).decode() for error in self.errors],
+        }
+        if self.benchmark:
+            result["submission_status"] = self.submission
+            result["harness_exit_status"] = self.adapter.exit_status(archive.path / self.native)
+        archive.write_json("result.json", result)
+        artifacts = tuple(p.relative_to(archive.path).as_posix() for p in archive.path.rglob("*")
+                          if p.is_file() and p != archive.path / "manifest.json")
+        archive.seal(artifacts)
+        if complete and self.execution == "completed":
+            for path in staging:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    warnings.warn(f"Retained Harness staging file {path.name}: {exc}")
+        return {"reference": archive.reference, "archive": str(archive.path), "result": result}
+
+    def run(self):
+        with TemporaryFile() as stdout, TemporaryFile() as stderr:
+            self.started_ns = time.monotonic_ns()
+            try:
+                self.prepare()
+                self.supervise(stdout, stderr)
+            except ArchiveError:
+                raise
+            except KeyboardInterrupt:
+                self.execution = "cancelled"
+                self.errors.append("Interrupted by caller")
+            except TimeoutError as exc:
+                self.execution = "timeout"
+                self.errors.append(str(exc))
+            except (OSError, DockerError, ConfigError, ValueError, KeyError, TypeError, RuntimeError,
+                    AttributeError, subprocess.SubprocessError) as exc:
+                self.execution = "exited_error" if self.released_ns else "launch_error"
+                self.errors.append(str(exc))
+            finally:
+                self.stop()
+            return self.seal(stdout, stderr)
+
+
+def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
+             harness_path: Path | None = None, batch_context: dict | None = None) -> dict:
+    return Attempt(resolved, data_root, workspace, harness_path, batch_context).run()
