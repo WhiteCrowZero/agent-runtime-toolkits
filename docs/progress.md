@@ -6,6 +6,49 @@
 
 下方“历史运行记录”保留当时的命令和结果，旧 CLI 和当时的计划状态只适用于对应记录。当前实现见 [README](../README.md) 和 [实现说明](implementation-spec.md)。
 
+## 2026-12-15 · 关联采集、严格回放与本地校准
+
+保留 Mini-SWE-agent、Pi、OpenHands × Terminal-Bench 2.1、SWE-bench Lite。三套 Harness 配置显式选用 `standard`、200 ms。虚拟机作为共同的设备边界，只为任务容器设置并核验限额。系统、主机进程树、任务容器和采集开销分别统计。新增记录的关联键、时钟、缺失原因和兼容规则见[数据契约](data-contract.md)。
+
+### 回归和归档
+
+- 执行 `.venv/bin/art run configs/matrices/<名称>.toml --plan`。single-task、batch-task、three-by-two 分别展开 2、50、18 次，最后一组含 6 次预热。没有运行在线矩阵。
+- 执行 `.venv/bin/python -m unittest discover -s tests -q`，96 项中 86 项通过，10 项依赖 Docker。下列设置启用本地 SDK、Docker、两道题的提交流程和独立评分。
+
+```bash
+ART_TEST_MINI_DOCKER=1 ART_TEST_PI_DOCKER=1 ART_TEST_OPENHANDS_DOCKER=1 \
+ART_TEST_TB21_DOCKER=1 ART_TEST_3X2_DOCKER=1 ART_TEST_3X2_OUTPUT=runs \
+ART_TEST_3X2_SCORE=1 .venv/bin/python -m unittest discover -s tests -q
+```
+
+完整套件 96 项全部通过，最终批次 `20261215t011655z-48e8a57ec0aa470688b926214a8d4295` 的六格均完成采集并通过独立评分，各周期源覆盖率为 100%。逐份执行 `RunArchive.verify()`，现有 138 份封存归档通过完整性检查，其中包含保留的失败案例。`docker ps -a --filter label=agent-runtime-toolkits.run` 未发现遗留容器。
+
+[工具关联示例](experiment-method.md#6-从一次工具执行追查采集证据)采用前一轮本地批次 `runs/p2-loopback/batches/20261215t011320z-06081343eff741d5b85b1575adfda393`。该批次六次运行均完成采集并通过独立评分。使用固定响应、真实 SDK 和 Docker。共 12 次模型请求、10 次工具执行、10 对前后快照和 11 次已关联的 Docker exec。整机、主机进程树和容器分别记录 204、204、79 个周期点，各自窗口覆盖率均为 100%。用 Finding the Right Fit 的 `release_tools/convert_pi.py::parse_session_file` 读取两份 Pi 原生会话，分别核对了请求和工具计数。用 `convert_openhands.py::events_to_messages` 核对两份 OpenHands 原生事件，每题 2 次请求，提出 shell、finish 两个动作，实际执行 1 次 shell。finish 属于 SDK 结束动作。WSL2 中不可用的温度与频率读数留空并记录原因。
+
+### 容器校准
+
+执行 `.venv/bin/python scripts/calibrate_collectors.py --interval-ms 50`。证据在 `runs/collector-checks/studies/fac73082bfdc41c0ba98eb6f0e958e77/report.jsonl`，九项均通过。正常 CPU 和半核组相对误差分别为 −0.023% 和 +0.223%，半核组记录 43 次限流。64 MiB 触页相对基线和释放后的误差为 +1.14% 和 +0.006%。并发组观测到 4 个进程、7 个线程、7 个 PID 控制器任务。短命子进程组累计 CPU 误差 +1.28%。应用读写各 16 MiB，这次块写入也为 16 MiB。超时与容器 OOM 都保留独立终态和完整采集。
+
+保留两组排错证据。目录 `3636994cd9f048d0a0ec9e0621dc73a8` 中的容器没有写入控制目录的权限，已改用目录所有者的 UID/GID。目录 `ddfc3be040cb4725ac4cb39f85d8463d` 中两组 CPU 对照偏高约 8%，原参照遗漏解释器启动和退出。复测用完整子进程 CPU 对照 cgroup 增量，保留循环单独计时和原 5% 阈值。
+
+### 严格回放与扰动
+
+按[实验方法](experiment-method.md)运行 `scripts/measure_overhead.py` 和 `scripts/observer_report.py`。本地合成上游只在录制时运行。Mini 和 OpenHands 各做一次预热回放，命中 2/2，上游请求为零。OpenHands 原先因 SDK 每次随机生成 prompt_cache_key 而失配，失败保留在 `runs/observer-trials/studies/e8f42f6f2dd648b495e5dbf0491c7d12`。修正后按录制引用生成会话 UUID，仍比较完整 JSON 摘要。
+
+Pi 的主任务和留出任务分别位于 `runs/observer-trials/studies/de0508d95517439e8d338e5feb43e7ab` 和 `runs/observer-trials/studies/65a69aa8cdf3474b9c803696e5d13c6c`。每组的 `journal.jsonl` 保存运行引用，`report.json` 保存逐次读数和配对汇总。8 次预热和 40 次正式回放全部命中，上游请求均为零。各档正式测量均为 5/5 有效。下表为主任务相对 off 的配对墙钟变化，以及各档周期采集开销的中位数。
+
+| 档位 | 墙钟变化中位数 | 四分位距（百分点） | 采集 CPU（ms） | 采集写入（字节） |
+|---|---:|---:|---:|---:|
+| basic 200 ms | +0.53% | 2.04 | 175 | 83,723 |
+| standard 200 ms，关闭插件 | −0.36% | 2.45 | 378 | 126,706 |
+| standard 200 ms | −0.46% | 2.35 | 461 | 133,191 |
+| standard 500 ms | +2.12% | 2.03 | 322 | 59,854 |
+| diagnostic 50 ms | −0.55% | 0.41 | 1,154 | 634,430 |
+
+200 ms 档开启插件相对关闭插件的墙钟变化为 +0.14%，上下文计量和快照等待中位数分别为 0.31 ms 和 7.25 ms。留出任务上 standard 200 ms 相对 off 为 +1.43%，四分位距 3.96 个百分点。主任务和留出任务均满足预设上限，按优先顺序选用 200 ms。小幅负值可由运行波动产生。诊断档的采集 CPU 和写入量更高，仅供诊断。
+
+以上结论限于本机 WSL2、固定响应和短任务。仅 Pi 做了正式扰动配对。其他 SDK、真实模型、指定 4 GB 的虚拟机和目标真机均需各自复测。原始证据保存在本地 `runs/`，未纳入 Git。
+
 ## 2026-12-14 · 统一执行与采集，验收三个 Harness 和两个数据集
 
 Mini-SWE-agent、Pi、OpenHands 与 Terminal-Bench 2.1、SWE-bench Lite 共用单次执行器。主机进程、任务容器和模型请求分别观测，资源上限仍作用于任务容器。后续[实验计划](重构执行计划.md)以虚拟机或物理设备为资源边界。
