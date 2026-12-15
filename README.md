@@ -86,13 +86,13 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/openhands.t
 
 Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `exit.json`。工具、运行限制及验证说明见[接入指南](docs/harness-integration.md#pi-coding-agent)。
 
-默认 Mini-SWE 配置会同时采集主机进程树的 PSS、USS、RSS 构成与 swap，监听任务容器 Docker exec 事件，并在每次工具调用前后另取 cgroup 快照。新运行的 `instances/<instance_id>/` 按用途分组。
+三套 Harness 的默认配置都会采集主机进程树的 PSS、USS、RSS 构成与 swap，监听任务容器 Docker exec 事件，并在每次工具调用前后另取 cgroup 快照。新运行的 `instances/<instance_id>/` 按用途分组。
 
 - `trace/` 中，`events.jsonl` 统一保存时间、状态和错误。模型、上下文和工具明细各存一处。分析工具时，从 `tool-calls.jsonl` 按 `event_id` 关联执行区间。
 - `resources/` 的 `container.json` 一次记录启动时读到的容器限额。周期样本、终态和工具快照只采动态指标。用调用行的 `before_snapshot_id` 和 `after_snapshot_id` 对应快照行的 `snapshot_id`。
 - `native/` 保存 Harness 原生轨迹、配置和日志。运行根目录 `config.resolved.json` 的 `agent_config` 字段指向本次生成的配置。Mini 保存叠加到上游 `mini.yaml` 的 `agent-config.resolved.yaml`，Pi 和 OpenHands 保存 `agent-config.resolved.json`。
 
-采集质量只看 `result.json` 的 `coverage`，周期采集器的样本数、开销和停止原因看 `resources/sampler-receipt.json`。采集来源、时间窗口与开销见[数据契约](docs/data-contract.md#3-当前采集数据)。外部 Mini-SWE checkout 无需修改。
+先看 `result.json` 的 `coverage.collection` 和 `coverage.trace`。按 `receipts` 中从 1 开始的行号读根目录 `collector.jsonl`，检查每个来源的覆盖率、字段缺失原因和开销。`complete` 只保证所选档位的必需项。容器读取器另有原始 `resources/sampler-receipt.json`。整机、主机、容器周期流与工具快照在封存时无损压缩为 `.jsonl.gz`。关联和时间窗口见[数据契约](docs/data-contract.md#7-外部-harness-的采集会话)。
 
 ### 切换数据集
 
@@ -100,7 +100,7 @@ Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `ex
 
 | 数据集 | 任务配置 | 默认任务 | 保存的提交 |
 | --- | --- | --- | --- |
-| Terminal-Bench 2.1 | [tb21.toml](configs/tasks/tb21.toml) | `log-summary-date-ranges` | `submission/app.tar` |
+| Terminal-Bench 2.1 | [tb21.toml](configs/tasks/tb21.toml) | `log-summary-date-ranges` | `submission/summary.csv` |
 | SWE-bench Lite | [swe-lite.toml](configs/tasks/swe-lite.toml) | `django__django-11049` | `submission/model.patch` |
 
 从仓库根目录选择一条运行。两个数据集都可以用 `--task-id` 选择本地清单中的题目。
@@ -143,17 +143,26 @@ uv run --locked art run configs/matrices/three-by-two.toml --plan
 
 **测量边界**　当前资源限额仍只约束任务容器。主机进程树、容器样本、模型请求及工具快照分别归档。检查 `result.json` 中的 `released`、`collection_status`、`coverage.trace.issues`。启动了主机进程但未通过容器核验时不会放行工具。批次中 `completed` 只表示执行完成并保存提交。用[独立评分入口](scoring/README.md)检查实际答案。
 
-本地验证需要三个已准备的 SDK、两道题的真实镜像及本地数据。下列测试使用临时配置和回环模型，不使用项目密钥。加 `ART_TEST_3X2_SCORE=1` 运行独立评分，加 `ART_TEST_3X2_OUTPUT=runs` 保留归档，否则使用临时目录。
+本地验证需要三个已准备的 SDK、两道题的真实镜像及本地数据。下列测试使用临时配置和回环模型，不使用项目密钥。采集后关闭夹具并逐个复跑工具，加 `ART_TEST_3X2_SCORE=1` 对原提交与复跑提交分别评分，加 `ART_TEST_3X2_OUTPUT=runs` 保留归档，否则使用临时目录。
 
 ```bash
 ART_TEST_3X2_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_three_by_two.py -v
 ```
 
-### 采集档位和模型回放
+### 采集档位和回放
 
 外部 Harness 默认使用 `standard`。基础档 `basic` 记录整机和容器，标准档再记录主机进程树、模型与工具，`diagnostic` 增加逐核和逐进程诊断。仅在测扰动时用 `off` 关闭常驻采样。各档均核验任务容器限额。可在 Harness TOML 根部设置 `collection_profile` 和 `collection_interval_ms`，单题用 `--profile`、`--interval-ms` 覆盖。
 
-下列录制命令会实际请求配置的模型，归档存储响应正文，仅用于可公开的任务。回放使用同一模型名、协议、Harness、镜像和干净初始工作区。把示例引用替换为录制返回的 `reference`。
+**只复跑工具。** 对可信的新运行，先看 `result.json` 的 `coverage.trace.tool_replay.eligible` 和 `reasons`。标准或诊断档的插件会保存执行参数和可能含文件内容的 stdin，请只用于允许留存的任务。无需提前录制模型响应。把下方的引用换成原运行的 `reference`。
+
+```bash
+ref='<experiment_id>/<run_id>'
+.venv/bin/art replay-tools "$ref"
+```
+
+命令用本机已有的同一镜像 ID 创建新断网容器，直接重跑可验证的串行 Docker 执行步骤，不启动原 SDK 或模型。运行归档在 `runs/tool-replay/<新 run_id>/`。先看 `result.replay_status`，不匹配时查 `instances/tool-worker/native/tool-receipt.json`。数据集结果可再用 `.venv/bin/python scoring/score.py runs/tool-replay/<新 run_id>` 评分。[适用范围与拒绝条件](docs/data-contract.md#9-纯工具回放)。
+
+**保留 Harness 的固定响应回放。** 下列录制命令会实际请求配置的模型，归档存储响应正文，仅用于可公开的任务。回放使用同一模型名、协议、Harness、镜像和干净初始工作区。把示例引用替换为录制返回的 `reference`。
 
 ```bash
 agent=configs/harnesses/pi.toml

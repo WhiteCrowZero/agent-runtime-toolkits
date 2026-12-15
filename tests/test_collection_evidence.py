@@ -1,11 +1,13 @@
 """The evidence must survive packing, missing fields, and failed or ambiguous calls."""
 
 import base64
+import io
 import json
 import unittest
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from agent_runtime_toolkits.archive.harness_layout import _verify_fields
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
@@ -15,6 +17,7 @@ from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.harness_trace import _read_spans, collect_trace
 from agent_runtime_toolkits.collectors.quality import SampleQuality
 from agent_runtime_toolkits.replay.steps import check_steps, eligibility
+from agent_runtime_toolkits.replay.tool_worker import measure, replay
 
 
 def action():
@@ -174,3 +177,23 @@ class CollectionEvidence(unittest.TestCase):
         self.assertIn("open_or_concurrent_execution", eligibility([call, call], [event, event]))
         self.assertIn("interrupted", eligibility([call], [dict(event, status="timeout")]))
         self.assertTrue(eligibility([], []))
+
+    def test_preserve_raw_bytes_and_mini_text_semantics(self):
+        payload = b"1\r\n\xff"
+        for text, expected in [(False, payload), (True, "1\n\ufffd".encode())]:
+            measured = measure(io.BytesIO(payload), "output", text)
+            self.assertEqual(
+                measured, dict(output_bytes=len(expected), output_sha256=sha256(expected).hexdigest())
+            )
+
+    @patch("agent_runtime_toolkits.replay.tool_worker.execute")
+    def test_first_output_divergence_stops_before_write(self, execute):
+        call = action()
+        call["exec_steps"] *= 2
+        receipt = dict(executions=0, error=None)
+        execute.return_value = dict(returncode=0, stdout_sha256=sha256(b"b").hexdigest())
+        self.assertFalse(replay("container", call, 10, receipt))
+        execute.assert_called_once()
+        self.assertEqual(receipt["fields"], ["stdout_sha256"])
+        self.assertEqual(receipt["step"], 1)
+        self.assertEqual(receipt["event_id"], call["event_id"])

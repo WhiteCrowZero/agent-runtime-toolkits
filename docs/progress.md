@@ -6,6 +6,59 @@
 
 下方“历史运行记录”保留当时的命令和结果，旧 CLI 和当时的计划状态只适用于对应记录。当前实现见 [README](../README.md) 和 [实现说明](implementation-spec.md)。
 
+## 2026-12-15 · 逐字段采集质量和纯工具回放
+
+这次只变更新运行。保留 Mini-SWE-agent、Pi、OpenHands × Terminal-Bench 2.1、SWE-bench Lite 和任务容器限额。归档布局 v4、窗口口径与回放条件见[数据契约](data-contract.md)。[审查记录](collection-review.md)保留改动前的六格数据和三个参考项目的对照依据。以下更早的试验使用当时的布局。
+
+### 验证范围
+
+- 执行 `.venv/bin/art run configs/matrices/<名称>.toml --plan`。single-task、batch-task、three-by-two 分别展开 2、50、18 次，未出现加载错误和跳过。三套框架和两个数据集的默认矩阵仍是 6 个组合，每个组合一轮预热、两轮测量。
+- 执行 `.venv/bin/python -m unittest discover -s tests -q`，95 项通过，10 项需 Docker。以下命令启用完整验证。测试矩阵每格执行一次，使用真实 SDK、任务镜像和数据，模型响应来自本机固定夹具，不使用项目密钥。未运行付费模型、完整 50 题或指定 4 GB 设备实验。
+
+```bash
+ART_TEST_MINI_DOCKER=1 ART_TEST_PI_DOCKER=1 ART_TEST_OPENHANDS_DOCKER=1 \
+ART_TEST_TB21_DOCKER=1 ART_TEST_3X2_DOCKER=1 ART_TEST_3X2_OUTPUT=runs \
+ART_TEST_3X2_SCORE=1 .venv/bin/python -m unittest discover -s tests -q
+```
+
+开发中一轮测试使用了变更前的采集进程，新校验器因缺少 `window_start_ns` 拒绝该批回执。该批未计入验收。重启全套测试后以 `runs/collection-3x2/batches/20261215t030505z-ce08ee8ed070490293cca9d8da7432d6/` 为准。
+
+### 六组新归档的抽查与复算
+
+以批次 `attempts.jsonl` 的引用逐份执行 `RunArchive.verify()`，再用 Python 解压全部四类高频流，核对原始长度与回执，按事件 ID 关联模型、工具、上下文和 Docker 事件。
+
+| 检查 | 实测 |
+| --- | --- |
+| 整机、主机树、容器 | 6 组的 18 个周期来源覆盖率均为 100%。窗口内分别有 194、194、62 个点。启动 ID 摘要全部一致 |
+| 内存与 CPU | 333 条主机进程记录中 332 条内存字段齐全。180 个 Runner 和插件区间均有两端的进程 RSS 和非负进程计数增量。10 个工具后续窗口中 8 个没有完整树采样，不能用 RSS 替代 PSS 峰值 |
+| 缺测 | 83 条容器进程记录均无法读取 PID 命名空间。194 个整机点均无温度、频率和 zram 读数。整机回收计数及运行器进程读数均为 194/194。Docker 事件进程按其活动期观察到 71 个点 |
+| 模型与工具 | 12 次请求对应 12 个上下文。12 个提议中有 10 次实际工具执行，均有前后快照。11 次 Docker exec 全部匹配。OpenHands 的 finish 不触发容器命令。Pi 的 edit 分成读和写两次 exec |
+| 内容大小 | Pi 的 read 输出 350 B，框架回执 393 B，下次输入 350 B。edit 分别为 2、94、67 B。Mini 的提交回执占位码与真实退出码各自记录 |
+| 存储 | 6 份源运行的文件逻辑大小共 613,564 B，不含评分和批次。高频流从 1,060,284 B 无损压缩至 95,440 B，减少 91.0%，打包合计约 14.0 ms。日志题三份 CSV 共 1,050 B。仅适用于本批短任务 |
+
+另用 `tests/test_three_by_two.py` 中的夹具和 `run_task(..., chat=ChatSession(...))` 复验 Pi × Lite 编辑场景。录制后关闭上游、清空测试密钥并把端点指向不可用地址。严格响应回放命中 2/2，上游请求为 0，提交摘要相同。两次归档在 `runs/pi-edit-fixed/`。此项保留 SDK，区别于下列工具直跑。
+
+### 工具回放与评分
+
+上面的 Docker 测试共 105 项通过，耗时 212.5 秒。集成测试先关闭夹具，再对各 `reference` 调用 `.venv/bin/python -m agent_runtime_toolkits --data-root runs replay-tools <reference>`。6 份回放归档均通过 `verify`。模型请求数和上游请求数均为零，10 次执行、11 个子步骤逐一匹配，6 组提交摘要一致。对原批次和每份回放分别执行 `.venv/bin/python scoring/score.py <目录>`，独立评分均为 6/6 passed。
+
+| 顺序 | Harness | 任务 | `runs/tool-replay/` 下的运行 ID |
+| --- | --- | --- | --- |
+| 1 | Mini-SWE-agent | TB 日志 | `20261215t030555z-06e01e45f93848908e217728a5939c40` |
+| 2 | Mini-SWE-agent | Lite Django | `20261215t030600z-49af01697d6e4b488e8d5b30ccee9ad3` |
+| 3 | Pi | TB 日志 | `20261215t030612z-5d3a481d807947e38472b1c8b8f84889` |
+| 4 | Pi | Lite Django | `20261215t030616z-6eaac31ea5ca46abb3fb7723456bb1f9` |
+| 5 | OpenHands | TB 日志 | `20261215t030628z-bb283451c01d42ae94970205ff3da688` |
+| 6 | OpenHands | Lite Django | `20261215t030632z-cd781ec1ee044d4c87be48bfc4868cb4` |
+
+这组结果验证了固定命令和文件动作的执行、归档与评分路径。工具回放只能接受可重建初态和有完整证据的串行 Docker 步骤，不能保证依赖网络、随机数、时间或外部状态的任意任务得到相同输出。
+
+### 校准与开销
+
+- `.venv/bin/python scripts/calibrate_collectors.py --interval-ms 50` 的 9 组检查全部通过。证据在 `runs/collector-checks/studies/b3f13c75a19c4c3ca11d2c96096af242/report.jsonl`。固定工作在 1 核和 0.5 核下的 CPU 相对误差分别为 0.108% 和 0.221%。64 MiB 触页在持有与释放比较中的误差约 0.006%，短命子进程 CPU 误差 1.483%。另核对进程数、线程数、限流、读写及预期超时和 OOM。这些校准验证容器计数路径，不能据此判定所有 SDK 插桩的误差。
+- 执行 `.venv/bin/python scripts/measure_overhead.py --harness pi --variants off standard200 --pairs 5` 和 `.venv/bin/python scripts/observer_report.py runs/observer-trials/studies/a1deff4c77954a5f903e94e8d99cb61d`。两次预热、十次正式尝试均通过。5 对正式样本墙钟相对变化中位数 −2.24%，四分位距 1.03 个百分点。符合本机筛选条件，负值不能说明采集加速。标准档总墙钟中位数 5.90 s，周期采集器及事件读取线程 CPU 合计中位数 716 ms。按来源单算中位数，主机进程树 395 ms，容器读取器 238 ms，整机 61 ms，Docker 订阅读取线程 0.40 ms。各项中位数不能直接相加。上下文计量和快照等待墙钟中位数为 0.31 ms 和 7.44 ms。只验证了 Pi 的固定短负载，采集开销不能忽略。
+- 另执行 `.venv/bin/art replay-tools observer-trials/20261215t030755z-80f58e4cc2a9417e8a87fff1efcc151c` 验证空工作区文件验收，得到 `tool-replay/20261215t030949z-a97c3f71e94f41d4998c21ba2fdc1e2e`，核验、采集、文件验收与工具回放均通过。按运行标签检查 Docker，未发现残留任务容器。
+
 ## 2026-12-15 · 关联采集、严格回放与本地校准
 
 保留 Mini-SWE-agent、Pi、OpenHands × Terminal-Bench 2.1、SWE-bench Lite。三套 Harness 配置显式选用 `standard`、200 ms。虚拟机作为共同的设备边界，只为任务容器设置并核验限额。系统、主机进程树、任务容器和采集开销分别统计。新增记录的关联键、时钟、缺失原因和兼容规则见[数据契约](data-contract.md)。

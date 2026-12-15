@@ -7,7 +7,7 @@
 入口是 `agent-runtime-toolkits`。也可使用 `art`，其中 `art run` 和 `art batch` 对应原有 `batch`，`art calibrate` 对应原有 `run`。以下使用长命令名。
 
 - 环境与配置：`doctor`、`check-config`、`harness check-config`
-- 执行：`run`、`harness run`、`batch`、`harbor-async`、`smoke`
+- 执行：`run`、`harness run`、`batch`、`replay-tools`、`harbor-async`、`smoke`
 - Harbor 集成：`harbor-fixture`、`harbor-installed-smoke`、`harbor-record`、`harbor-replay`、`harbor-stream-record`、`harbor-stream-replay`、`import-harbor`
 - 运行时准备：`harbor-prepare-agents`、`harbor-prepare-codex`、`harbor-prepare-public`
 - 归档操作：`inspect`、`verify`、`recover`
@@ -45,6 +45,10 @@
 
 ### 采集和回放
 
+外部 Harness 采用布局 v4。矩阵和运行配置分别记录适配器的观测声明和本次启用的能力。模型、工具插桩可以独立声明，无插件时仍保留所选档位的外部观测。`collectors/quality.py` 在测量窗口内按来源、可见进程、请求和调用统计有效值与缺失原因。`collectors/attribution.py` 按完整进程树采样计算窗口内 PSS/USS，并通过显式工具 ID 关联下一次上下文。封存后 `verify` 按原流重算完整运行的字段覆盖。
+
+`art replay-tools` 经 `replay/tools.py` 校验归档和执行清单，复用 Attempt、容器放行、监督、采集、提交导出与清理流程。它不查询项目模型配置。`replay/tool_worker.py` 在新任务容器内依次执行 `replay/steps.py` 校验过的步骤，逐项比较输出摘要和退出码。工作进程只记录执行结果，命令参数仍留在源归档。任务正确性留给独立评分。
+
 `collectors/session.py` 管理线程、采样窗口及来源回执，`collectors/system.py` 读取运行器可见的 Linux 系统。容器、主机和整机读数按作用域分列。观测档位由 Harness TOML 选择，`observe_plugin = false` 可在标准档中关闭语义事件和快照请求以单独测量插件扰动。矩阵 v2 记录档位和插件配置。单题可以覆盖档位和周期。
 
 `replay/chat.py` 为外部 Harness 提供即时或按记录时间的顺序回放。单题 `--record` 与 `--replay` 互斥。未指定时仍直连项目模型。回放需要同名模型及协议配置，可留空所选密钥。录制和回放时 SDK 使用临时回环地址与一次性令牌，只有录制代理能向原上游发送请求。现有 Harbor 命令不变。
@@ -61,7 +65,7 @@ Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机
 
 外部 Harness 启用固定预算模式。常驻采集器在启动时将容器身份和四项限额写入 `container.json`，从周期、工具边界和终态读取列表移除限额。正常起点引用首条周期样本，终态使用独立采样。
 
-结束时 `collectors/harness_trace.py` 合并区间、关联时间窗和快照 ID，将时间线与模型、上下文、工具明细按 `event_id` 分表。采集器停止后，`archive/harness_layout.py` 将周期文件原样移入 `resources/`，合并并逐条核对工具快照。原生轨迹、配置和日志放在 `native/`。封存前检查明细关联。采集质量写入 `result.json` 的 `coverage`，采集器开销留在回执中。执行成功、采集完整且封存成功后，清理本次运行的临时配置、轨迹、边界日志和同步标记。Harbor 实验沿用其原有采集入口和主机进程范围。字段与缺失口径见[数据契约](data-contract.md#3-当前采集数据)。
+结束时 `collectors/harness_trace.py` 合并区间、关联时间窗和快照 ID，将时间线与模型、上下文、工具明细按 `event_id` 分表。采集器停止后，`archive/harness_layout.py` 将周期文件原样移入 `resources/`，合并并逐条核对工具快照。`archive/streams.py` 在测量结束后压缩高频数据，核对解压摘要后删除临时原文。原生轨迹、配置和日志放在 `native/`。封存前检查明细关联。采集质量写入 `result.json` 的 `coverage`，采集器开销留在回执中。执行成功、采集完整且封存成功后，清理本次运行的临时配置、轨迹、边界日志和同步标记。Harbor 实验沿用其原有采集入口和主机进程范围。字段与缺失口径见[数据契约](data-contract.md#3-当前采集数据)。
 
 ## 当前代码区域
 

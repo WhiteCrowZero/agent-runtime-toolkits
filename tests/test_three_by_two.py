@@ -158,6 +158,34 @@ class SixCells(unittest.TestCase):
                      if event["start_mono_ns"] <= sample["t_utc_ns"] - anchor <= event["end_mono_ns"]]
             self.assertEqual(call["periodic_sample_lines"], lines)
 
+    def check_replay(self, data, original):
+        # The fixture has shut down. Use the public CLI without any SDK configuration.
+        proc = subprocess.run([sys.executable, "-m", "agent_runtime_toolkits", "--data-root", data,
+                               "replay-tools", original.reference], text=True, capture_output=True, timeout=360)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:] + proc.stdout[-500:])
+        replay = RunArchive.open(data, json.loads(proc.stdout)["reference"])
+        replay.verify()
+        info = replay.inspect()
+        self.assertEqual(info["manifest"]["submission_sha256"], original.inspect()["manifest"]["submission_sha256"])
+        self.assertEqual(info["result"]["replay_status"], "matched")
+        self.assertEqual(info["result"]["collection_status"], "complete")
+        trace = info["result"]["coverage"]["trace"]
+        self.assertEqual(trace["model_request_count"], 0)
+        self.assertEqual(trace["context_snapshot_count"], 0)
+        receipt = replay._read_json("instances/tool-worker/native/tool-receipt.json")
+        self.assertEqual(receipt["source"], original.reference)
+        self.assertEqual(receipt["upstream_requests"], 0)
+        self.assertEqual(receipt["matched_calls"], trace["tool_execution_count"])
+        self.assertEqual(receipt["executions"], trace["docker_exec_matched"])
+        self.assertEqual(receipt["executions"], original.inspect()["result"]["coverage"]["trace"]["docker_exec_count"])
+        print(replay.reference, receipt, flush=True)
+        if os.getenv("ART_TEST_3X2_SCORE") == "1":
+            result = subprocess.run([sys.executable, ROOT / "scoring/score.py", replay.path],
+                                    capture_output=True, text=True, timeout=600)
+            print(result.stdout, flush=True)
+            self.assertEqual(result.returncode, 0, result.stderr[-500:])
+            self.assertEqual(json.loads(result.stdout)["status"], "passed")
+
     def test_six_cells(self):
         with TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Response) as server:
             root = Path(tmp)
@@ -219,6 +247,9 @@ class SixCells(unittest.TestCase):
                         self.assertIn("fixture-untracked.txt", diff)
                         self.assertIn("fixture-new.txt", diff)
             self.assertEqual(code, 0)
+            for row in rows:
+                with self.subTest(replay=row["reference"]):
+                    self.check_replay(data, RunArchive.open(data, row["reference"]))
             if os.getenv("ART_TEST_3X2_SCORE") == "1":
                 proc = subprocess.run([sys.executable, ROOT / "scoring/score.py", directory],
                                       text=True, stdout=subprocess.PIPE, timeout=2400)

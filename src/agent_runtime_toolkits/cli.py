@@ -36,6 +36,8 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--data-root", type=Path, default=Path("runs"))
     commands = parser.add_subparsers(dest="command", required=True)
 
+    tools = commands.add_parser("replay-tools", help="Execute a trusted trace in a fresh offline Docker task without a model or SDK")
+    tools.add_argument("reference", help="Verified run reference containing recorded commands")
     doctor = commands.add_parser("doctor", help="Report capabilities and optionally verify Docker limits")
     doctor.add_argument("--probe", action="store_true", help="Run an isolated Docker limits probe")
     doctor.add_argument("--image", default="python:3.12-slim", help="Probe image already present locally")
@@ -147,6 +149,13 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
                          "workspace_root": str(config.workspace_root), "model": asdict(model),
                          "resources": asdict(config.resources), "environment_image": config.environment_image,
                          **({"task": resolved.inputs} if args.task_config else {})})
+        elif args.command == "replay-tools":
+            from agent_runtime_toolkits.replay.tools import replay_tools
+            outcome = replay_tools(args.data_root, args.reference)
+            _print_json(outcome)
+            result = outcome["result"]
+            return 0 if (result["execution_status"] == "completed" and result["replay_status"] == "matched"
+                         and result["collection_status"] == "complete" and not result["errors"]) else 1
         elif args.command == "harness":
             if sys.platform != "linux":
                 raise ConfigError("Run external Harnesses in Linux or WSL2")
