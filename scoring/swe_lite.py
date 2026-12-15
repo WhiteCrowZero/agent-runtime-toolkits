@@ -4,7 +4,6 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 import argparse
-from hashlib import sha256
 import subprocess
 
 from common import finish, open_run
@@ -47,8 +46,6 @@ def score(run, inputs, out, parquet):
 
     if version("swebench") != "4.1.0":
         raise ValueError("The Lite scorer requires swebench==4.1.0")
-    if sha256(parquet.read_bytes()).hexdigest() != inputs["test_sha256"]:
-        raise ValueError("The test set differs from the one used by the agent")
     spec = test_spec(prepare(parquet, inputs["task_id"]))
     source = run / ("submission" if (run / "submission").exists() else "validation")
     patch = (source / "model.patch").read_bytes()

@@ -1,7 +1,6 @@
 """Read Lite prompts with PyArrow. No SWE-bench grading package is needed here."""
 
 from functools import lru_cache
-from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -14,9 +13,6 @@ from agent_runtime_toolkits.runtimes.environment import export_file
 from .base import TaskSpec, first_batch, pinned_image
 
 
-TEST_SHA256 = "7a21f37b8bc179c7db5beeb14e88ac538ba283455c776e6b2535bbfb6e3551b4"
-
-
 _READ_ROWS = """
 import json, sys
 import pyarrow.parquet as pq
@@ -26,10 +22,8 @@ print(json.dumps(pq.read_table(sys.argv[1], columns=columns).to_pylist()))
 
 
 @lru_cache(maxsize=1)
-def _instances(root: Path, digest: str, file_identity: tuple[int, int, int]) -> dict:
+def _instances(root: Path, file_identity: tuple[int, int, int]) -> dict:
     parquet = root / "data/test-00000-of-00001.parquet"
-    if sha256(parquet.read_bytes()).hexdigest() != digest:
-        raise ConfigError("SWE-bench Lite test file differs from the pinned SHA-256")
     try:
         result = subprocess.run([root / ".venv-lite/bin/python", "-IB", "-c", _READ_ROWS, parquet],
                                 capture_output=True, timeout=60, text=True)
@@ -45,8 +39,7 @@ def _instances(root: Path, digest: str, file_identity: tuple[int, int, int]) -> 
 
 
 def fields(spec: dict) -> set[str]:
-    spec.setdefault("test_sha256", TEST_SHA256)
-    return {"dataset_root", "test_sha256"}
+    return {"dataset_root"}
 
 
 list_tasks = first_batch
@@ -57,14 +50,14 @@ def load_task(base: Path, spec: dict) -> TaskSpec:
     instance = spec["task_id"]
     image = pinned_image(root, "swebench/sweb.eval.x86_64." + instance.replace("__", "_1776_") + ":latest")
     stat = (root / "data/test-00000-of-00001.parquet").stat()
-    row = _instances(root, spec["test_sha256"], (stat.st_ino, stat.st_size, stat.st_ctime_ns))[instance]
+    row = _instances(root, (stat.st_ino, stat.st_size, stat.st_ctime_ns))[instance]
     if not re.fullmatch("[0-9a-f]{40}", row["base_commit"]):
         raise ConfigError(f"Invalid base commit for {instance}")
     files = {"instance.json": json.dumps(row, indent=2).encode()}
     return TaskSpec(spec["dataset"], instance, row["problem_statement"], image, "/testbed", files,
                     spec["task_timeout_s"], "git_patch", "swe_lite",
-                    metadata={"instruction_source": "task/instance.json#problem_statement", "split": "test", "repo": row["repo"], "base_commit": row["base_commit"],
-                              "test_sha256": spec["test_sha256"]})
+                    metadata={"instruction_source": "task/instance.json#problem_statement", "split": "test",
+                              "repo": row["repo"], "base_commit": row["base_commit"]})
 
 
 def save_submission(container: str, archive: RunArchive) -> None:

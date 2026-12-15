@@ -1,6 +1,5 @@
 """Run a local Terminal-Bench 2.1 task and retain the final workspace."""
 
-from hashlib import sha256
 from pathlib import Path
 import re
 import tomllib
@@ -12,7 +11,7 @@ from .base import TaskSpec, first_batch, pinned_image
 
 
 def fields(spec: dict) -> set[str]:
-    return {"task_dir", "image_digest", "sha256"} if "task_dir" in spec else {"dataset_root"}
+    return {"task_dir", "image_digest"} if "task_dir" in spec else {"dataset_root"}
 
 
 def list_tasks(base: Path, spec: dict) -> list[str]:
@@ -32,8 +31,6 @@ def load_task(base: Path, spec: dict) -> TaskSpec:
     if definition["task"]["name"] != f"terminal-bench/{task_id}" or env.get("gpus", 0) or env.get("mcp_servers"):
         raise ConfigError(f"Unexpected task identity or unsupported environment for {task_id}")
     if "task_dir" in spec:
-        if {k: sha256(data).hexdigest() for k, data in files.items()} != spec["sha256"]:
-            raise ConfigError("TB2.1 task files differ from the pinned SHA-256 values")
         if not re.fullmatch("sha256:[0-9a-f]{64}", spec["image_digest"]):
             raise ConfigError("Invalid Docker image digest")
         image = env["docker_image"].rsplit(":", 1)[0] + "@" + spec["image_digest"]

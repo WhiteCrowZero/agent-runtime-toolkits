@@ -1,7 +1,5 @@
 """Resolve serial Harness workloads without starting a model or a container."""
 from dataclasses import asdict
-from hashlib import sha256
-import json
 from pathlib import Path
 
 from agent_runtime_toolkits.config import ConfigError, validate_id
@@ -10,11 +8,6 @@ from agent_runtime_toolkits.harnesses.config import load_harness_config
 from agent_runtime_toolkits.harnesses.model import load_model
 from agent_runtime_toolkits.tasks import Task, bind_task, load_spec, read_task, resolve_task
 from agent_runtime_toolkits.tasks.base import read_ids
-
-
-def fingerprint(document: dict) -> str:
-    payload = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return sha256(payload.encode()).hexdigest()
 
 
 def missing_capabilities(task: Task) -> list[str]:
@@ -36,19 +29,17 @@ def _relative(base: Path, value: str) -> Path:
     return base / value
 
 
-def _workloads(base: Path, items: list, inputs: dict):
+def _workloads(base: Path, items: list):
     for item in items:
         if (not isinstance(item, dict) or "config" not in item
                 or item.keys() - {"config", "task_id", "task_list"} or {"task_id", "task_list"} <= item.keys()):
             raise ConfigError("Each task needs config and at most one of task_id or task_list")
         path = _relative(base, item["config"])
         spec = load_spec(path)
-        inputs[item["config"]] = sha256(path.read_bytes()).hexdigest()
         ids = [item.get("task_id", spec["task_id"])]
         if "task_list" in item:
             listing = _relative(base, item["task_list"])
             ids = read_ids(listing)
-            inputs[item["task_list"]] = sha256(listing.read_bytes()).hexdigest()
         for task_id in ids:
             validate_id(task_id, "task_id")
             try:
@@ -65,8 +56,7 @@ def plan_tasks(path: Path, raw: dict):
     paths = raw["harness_configs"] if v2 else [raw["harness_config"]]
     if not isinstance(paths, list) or not paths:
         raise ConfigError("harness_configs must be a non-empty list")
-    inputs = {}
-    workloads = list(_workloads(base, raw["tasks"], inputs))
+    workloads = list(_workloads(base, raw["tasks"]))
     tasks, cells, skipped = [], [], []
     for name in paths:
         config_path = _relative(base, name)
@@ -74,14 +64,12 @@ def plan_tasks(path: Path, raw: dict):
         adapter = get_adapter(config.harness_id)
         route = {}
         if v2:
-            inputs[name] = sha256(config_path.read_bytes()).hexdigest()
             route["streaming"] = adapter.streaming
             route["capabilities"] = dict(environment=sorted(adapter.capabilities),
                                          observes_model=adapter.observes_model, observes_tools=adapter.observes_tools)
             try:
                 source = adapter.inspect_source(config.source_path)
                 route["harness_version"] = source.version
-                route["default_config_sha256"] = sha256(source.default_config.read_bytes()).hexdigest()
             except (ConfigError, OSError) as exc:
                 route["source_error"] = str(exc)
             try:
@@ -109,16 +97,13 @@ def plan_tasks(path: Path, raw: dict):
                 if v2:
                     cell.update(resources=asdict(task.config.resources), budget_sources=task.budget_sources,
                                 resource_scope="task_container", image=public.image,
-                                input_sha256=fingerprint(task.inputs), submission_type=public.submission_type,
+                                submission_type=public.submission_type,
                                 scorer=public.scorer, collection_profile=config.collection_profile,
                                 observe_plugin=config.observe_plugin,
                                 collection_interval_ms=config.collection_interval_ms)
             tasks.append(task)
             cells.append(cell)
-    extra = {}
-    if v2:
-        extra = {"concurrency": 1, "skipped": skipped, "input_files": inputs,
-                 "matrix_sha256": sha256(path.read_bytes()).hexdigest()}
+    extra = {"concurrency": 1, "skipped": skipped} if v2 else {}
     return cells, tuple(tasks), extra
 
 
@@ -146,5 +131,4 @@ def ordered_plan(raw: dict, experiment: str, cells: list, extra: dict):
     }
     if extra:
         plan["attempt_count"] = len(plan["attempts"])
-        plan["plan_sha256"] = fingerprint(plan)
     return plan

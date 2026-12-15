@@ -4,7 +4,6 @@ from collections.abc import Iterator, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from hashlib import file_digest
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -170,24 +169,6 @@ class RunArchive:
             raise ArchiveError("Invalid manifest lifecycle")
         return manifest
 
-    def _submission_hashes(self, names: set[str]) -> dict[str, str]:
-        hashes = {}
-        for name in sorted(names):
-            if name.startswith("submission/") and not name.endswith(".partial"):
-                with self._file(name).open("rb") as stream:
-                    hashes[name] = file_digest(stream, "sha256").hexdigest()
-        return hashes
-
-    def _evidence_hashes(self, names):
-        hashes = {}
-        for name in sorted(names):
-            if (name in ("collector.jsonl", "system.jsonl", "system.jsonl.gz", "inputs.json", "environment.json", "result.json", "config.resolved.json")
-                    or name.startswith("task/") or "/native/" in name
-                    or name.startswith("replay/") or "/resources/" in name or "/trace/" in name):
-                with self._file(name).open("rb") as stream:
-                    hashes[name] = file_digest(stream, "sha256").hexdigest()
-        return hashes
-
     def seal(self, artifacts: tuple[str, ...], coverage: dict[str, Any] | None = None) -> None:
         manifest = self._manifest()
         if manifest.get("lifecycle") == "sealed":
@@ -204,11 +185,6 @@ class RunArchive:
             manifest.pop("coverage", None)
         else:
             manifest["coverage"] = coverage
-        hashes = self._submission_hashes(names)
-        if hashes:
-            manifest["submission_sha256"] = hashes
-        if "collector.jsonl" in names:
-            manifest["evidence_sha256"] = self._evidence_hashes(names)
         encoded = _json_bytes(manifest)
         self.write_bytes("manifest.json", encoded)
 
@@ -254,11 +230,6 @@ class RunArchive:
         missing = [name for name, path in verified_paths.items() if not path.is_file()]
         if missing:
             raise ArchiveError(f"Archived files are missing: {', '.join(missing)}")
-        if "submission_sha256" in manifest and manifest["submission_sha256"] != self._submission_hashes(names):
-            raise ArchiveError("Submission digest mismatch")
-        if "evidence_sha256" in manifest or "collector.jsonl" in names:
-            if manifest.get("evidence_sha256") != self._evidence_hashes(names):
-                raise ArchiveError("Collection evidence digest mismatch")
         if manifest.get("harness_layout_version") in (2, 3, 4):
             from agent_runtime_toolkits.archive.harness_layout import verify_collection, verify_snapshots, verify_trace
             try:
@@ -269,7 +240,7 @@ class RunArchive:
                         raise ArchiveError("Missing snapshot stream in manifest")
                     if manifest["harness_layout_version"] in (3, 4):
                         verify_trace(self._file(prefix))
-                        if manifest["harness_layout_version"] == 4 and "evidence_sha256" in manifest:
+                        if manifest["harness_layout_version"] == 4 and "collector.jsonl" in names:
                             result = self._read_json("result.json")
                             if result["collection_status"] == "complete":
                                 verify_collection(self._file(prefix), self.run_id, result["coverage"])

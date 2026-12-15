@@ -6,7 +6,6 @@ import time
 import warnings
 from dataclasses import asdict
 from datetime import datetime, timezone
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryFile
 from uuid import uuid4
@@ -59,8 +58,7 @@ class Attempt:
         if batch and "planned_cell" in batch:
             batch = dict(batch)
             cell = batch.pop("planned_cell")
-            if (asdict(self.model) != cell["model"] or self.source.version != cell["harness_version"]
-                    or sha256(self.source.default_config.read_bytes()).hexdigest() != cell["default_config_sha256"]):
+            if asdict(self.model) != cell["model"] or self.source.version != cell["harness_version"]:
                 raise ConfigError("Harness or model changed since planning")
         self.batch = batch
         self.benchmark = task.save_submission is not None
@@ -156,7 +154,7 @@ class Attempt:
         self.image = local_image(config.environment_image)
         self.reader = local_image("python:3.12-slim") if self.benchmark or self.tools else self.image
 
-        self.chat.start(self.archive, self.model, self.secret, self.task, self.workspace, self.source, self.image)
+        self.chat.start(self.archive, self.model, self.secret, self.task, self.source, self.image)
 
     def launch(self, stdout, stderr):
         base = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
@@ -280,7 +278,7 @@ class Attempt:
                                                    expect_model=released and self.session.sources.plugin and self.adapter.observes_model)
         complete = complete and released
         if self.tools:
-            self.replay_status = self.tools.check_result(archive, archive.path / self.native, self.validation)
+            self.replay_status = self.tools.check_result(archive.path / self.native, self.validation, self.submission)
             if self.replay_status != "matched" and self.execution in ("completed", "exited_error"):
                 self.execution = "replay_failed"
                 self.errors.append("Tool replay: " + self.replay_status)

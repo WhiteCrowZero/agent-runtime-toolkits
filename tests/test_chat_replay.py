@@ -1,4 +1,3 @@
-from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,7 +11,6 @@ from agent_runtime_toolkits.replay.chat import (
     ChatSession,
     check_response,
     digest,
-    initial_state,
 )
 from agent_runtime_toolkits.tasks import Task
 
@@ -28,20 +26,10 @@ class ReplayTests(TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.workspace = self.root / "workspace"
-        self.workspace.mkdir()
         self.task = Task(SimpleNamespace(harness_id="pi"), "prompt", {"fixture": True})
         self.archive = RunArchive.create(self.root, "test", [])
         self.request = {"model": "fixture", "messages": [{"role": "tool", "content": "OK"}]}
         self.entry = dict(request_sha256=digest(self.request), streaming=True, frames=FRAMES)
-
-    def test_identity_is_content_based(self):
-        original = initial_state(self.task, self.workspace)
-        self.assertNotEqual(original, initial_state(replace(self.task, instruction="changed"), self.workspace))
-        (self.workspace / "a").write_bytes(b"one")
-        first = initial_state(self.task, self.workspace)
-        (self.workspace / "a").write_bytes(b"two")
-        self.assertNotEqual(first, initial_state(self.task, self.workspace))
 
     def test_changed_tool_output_and_extra_turn_do_not_forward(self):
         for key, hits in [
@@ -84,7 +72,6 @@ class ReplayTests(TestCase):
                 MODEL,
                 "fake",
                 self.task,
-                self.workspace,
                 SimpleNamespace(version="1"),
                 SimpleNamespace(id="image"),
             )
@@ -119,7 +106,6 @@ class ReplayTests(TestCase):
                 MODEL,
                 "fake",
                 self.task,
-                self.workspace,
                 SimpleNamespace(version="1"),
                 SimpleNamespace(id="image"),
             )

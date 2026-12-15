@@ -166,7 +166,10 @@ class SixCells(unittest.TestCase):
         replay = RunArchive.open(data, json.loads(proc.stdout)["reference"])
         replay.verify()
         info = replay.inspect()
-        self.assertEqual(info["manifest"]["submission_sha256"], original.inspect()["manifest"]["submission_sha256"])
+        self.assertEqual(info["result"]["submission_status"], "saved")
+        for name in original._manifest()["artifacts"]:
+            if name.startswith("submission/"):
+                self.assertEqual(replay._file(name).read_bytes(), original._file(name).read_bytes())
         self.assertEqual(info["result"]["replay_status"], "matched")
         self.assertEqual(info["result"]["collection_status"], "complete")
         trace = info["result"]["coverage"]["trace"]
@@ -216,7 +219,8 @@ class SixCells(unittest.TestCase):
                     self.assertTrue(result["released"])
                     self.assertEqual(result["collection_status"], "complete", result)
                     self.assertEqual(result["validation_status"], "not_run")
-                    self.assertTrue(info["manifest"]["submission_sha256"])
+                    self.assertNotIn("submission_sha256", info["manifest"])
+                    self.assertEqual(result["submission_status"], "saved")
                     trace = result["coverage"]["trace"]
                     self.assertTrue(trace["tool_replay"]["eligible"], trace["tool_replay"])
                     self.assertEqual(trace["field_quality"]["request"]["fields"]["prompt_tokens"]["valid"], 2)
@@ -261,5 +265,4 @@ class SixCells(unittest.TestCase):
                     archive = RunArchive.open(data, row["reference"])
                     archive.verify()
                     source = data / "scores" / row["reference"] / score["score_id"] / "source.json"
-                    hashes = json.loads(source.read_bytes())["submission_sha256"]
-                    self.assertEqual(hashes, archive.inspect()["manifest"]["submission_sha256"])
+                    self.assertEqual(json.loads(source.read_bytes()), {"reference": row["reference"]})

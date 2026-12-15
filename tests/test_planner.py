@@ -41,7 +41,9 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual([a["cell"] for a in plan["attempts"]], list(range(1, 7)) * 3)
         self.assertEqual(sum(a["warmup"] for a in plan["attempts"]), 6)
         self.assertEqual([c["harness"] for c in plan["cells"]], ["mini-swe-agent"]*2 + ["pi"]*2 + ["openhands"]*2)
-        self.assertEqual([c["input_sha256"] for c in plan["cells"]], [c["input_sha256"] for c in plan["cells"][:2]] * 3)
+        self.assertNotIn("_sha256", json.dumps(plan))
+        self.assertEqual([t.inputs for t in batch.tasks], [t.inputs for t in batch.tasks[:2]] * 3)
+        self.path.unlink()  # Execution uses the already resolved plan.
         with patch("agent_runtime_toolkits.batch.run_task") as stub:
             stub.return_value = {"reference": "test/id", "result": {
                 "launched": True, "released": True, "execution_status": "completed", "validation_status": "not_run",
@@ -54,17 +56,13 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual([r["seq"] for r in rows], list(range(1, 19)))
         self.assertTrue(all(r["released"] and r["status"] == "completed" for r in rows))
 
-    def test_duplicate_ids_by_cell_and_drift(self):
+    def test_duplicate_ids_by_cell(self):
         (self.path.parent / "ids.txt").write_text("same\n# skip\nsame\n")
         self.path.write_text(self.path.read_text().replace("round_robin", "by_cell")
                              .replace('task_id = "log-summary-date-ranges"', 'task_list = "ids.txt"'))
         batch = load_batch(self.path)
         self.assertEqual(len(batch.tasks), 9)
         self.assertEqual([r["cell"] for r in batch.plan["attempts"][:6]], [1, 1, 1, 2, 2, 2])
-        (self.path.parent / "ids.txt").write_text("changed\n")
-        with self.assertRaisesRegex(ConfigError, "changed since planning"):
-            run_batch(batch, self.root / "runs", self.root, "")
-        self.assertFalse((self.root / "runs").exists())
 
     def test_incompatible_cells_and_concurrency(self):
         original = self.read.side_effect

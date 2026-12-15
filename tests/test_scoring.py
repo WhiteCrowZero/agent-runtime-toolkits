@@ -32,9 +32,9 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         return json.loads(result.stdout)
 
-    def test_tampered_submission_is_not_scored(self):
-        (self.archive.path / "submission/app.tar").write_bytes(b"different")
-        with self.assertRaisesRegex(ArchiveError, "digest"):
+    def test_missing_submission_is_not_scored(self):
+        (self.archive.path / "submission/app.tar").unlink()
+        with self.assertRaisesRegex(ArchiveError, "missing"):
             self.archive.verify()
         result = self.score()
         self.assertEqual(result["status"], "error")

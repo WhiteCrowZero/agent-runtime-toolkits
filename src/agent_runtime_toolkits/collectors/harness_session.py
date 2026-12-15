@@ -11,7 +11,6 @@ from agent_runtime_toolkits.archive.harness_layout import finalize_resources
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.docker_exec import DockerExecMonitor
-from agent_runtime_toolkits.collectors.environment import kernel_id
 from agent_runtime_toolkits.collectors.harness_trace import collect_trace
 from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
 from agent_runtime_toolkits.collectors.session import CollectionSession
@@ -162,9 +161,7 @@ class HarnessSession:
             self.archive.write_json(f"instances/{self.instance}/resources/cgroup-start.json", initial)
             self.start_source = "on_demand"
         self.baseline_ns = time.monotonic_ns()
-        runner = kernel_id()
-        if runner and metadata.get("kernel_id"):
-            self.kernel_relation = "same_boot" if metadata["kernel_id"] == runner else "different_boot"
+        self.kernel_relation = metadata.get("runner_daemon_kernel", "unknown")
         self.start_utc = initial["t_utc_ns"]
         if metadata["container_id"] != container or metadata["pid"] != pid:
             raise DockerError("Cgroup reader observed a different task container")

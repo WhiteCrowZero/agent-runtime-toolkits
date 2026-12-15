@@ -13,9 +13,7 @@ LITE = HERE.parents[1] / "workloads/swe-bench-lite/.venv-lite/bin/python"
 
 
 def score(path: Path, lite_python: Path = LITE) -> dict:
-    run, inputs, hashes = verified_run(path)
-    if not hashes:
-        raise ValueError("Archive has no submission hashes. Use the legacy dataset script explicitly.")
+    run, inputs = verified_run(path)
     if inputs.get("dataset") == "terminal-bench-2.1" and inputs.get("task_id") == "log-summary-date-ranges":
         kind, script, python = "summary_csv", "tb21_log_summary", sys.executable
     elif inputs.get("dataset") == "swe-bench-lite":

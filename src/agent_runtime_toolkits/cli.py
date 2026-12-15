@@ -52,7 +52,6 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     batch.set_defaults(command="batch")
     batch.add_argument("path", type=Path)
     batch.add_argument("--plan", action="store_true")
-    batch.add_argument("--expect-plan", help="Require a matching v2 plan SHA-256 before execution")
     batch.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
     batch.add_argument("--image", default="python:3.12-slim")
     concurrent = commands.add_parser("harbor-async", help="Run sealed Harbor recordings alone and concurrently")
@@ -203,8 +202,6 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
             return code
         elif args.command == "batch":
             batch = load_batch(args.path, args.data_root)
-            if args.expect_plan is not None and batch.plan.get("plan_sha256") != args.expect_plan:
-                raise ConfigError("Expected plan fingerprint does not match")
             if args.plan:
                 _print_json(batch.plan)
             else:

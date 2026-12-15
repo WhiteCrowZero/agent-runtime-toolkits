@@ -2,7 +2,6 @@
 
 import csv
 from dataclasses import dataclass, field
-from hashlib import sha256
 from pathlib import Path
 import re
 from typing import Protocol
@@ -29,8 +28,7 @@ class TaskSpec:
     @property
     def inputs(self):
         return {**self.metadata, "dataset": self.dataset, "task_id": self.task_id,
-                "submission_type": self.submission_type, "scorer": self.scorer,
-                "sha256": {name: sha256(data).hexdigest() for name, data in self.files.items()}}
+                "submission_type": self.submission_type, "scorer": self.scorer}
 
 
 class WorkloadAdapter(Protocol):

@@ -1,4 +1,3 @@
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -37,7 +36,7 @@ class TaskTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ConfigError):
                 resolve_task(CONFIG, task_config=TASK, **{key: "override"})
 
-    def test_task_contract_and_drift(self):
+    def test_task_contract_and_local_edits(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
 
@@ -65,11 +64,9 @@ task_dir = "."
 image_digest = "sha256:{'1' * 64}"
 task_timeout_s = 300
 model_step_limit = 12
-[sha256]
 """
             for name, content in data.items():
                 (root / name).write_text(content)
-                spec += f'"{name}" = "{sha256(content.encode()).hexdigest()}"\n'
             path = root / "task-config.toml"
             path.write_text(spec)
             task = resolve_task(CONFIG, task_config=path)
@@ -87,8 +84,7 @@ model_step_limit = 12
             self.assertEqual(set(task.files), {"instruction.md", "task.toml"})
             self.assertIsNotNone(task.save_submission)
             (root / "instruction.md").write_text("changed")
-            with self.assertRaisesRegex(ConfigError, "SHA-256"):
-                resolve_task(CONFIG, task_config=path)
+            self.assertEqual(resolve_task(CONFIG, task_config=path).instruction, "changed")
             path.write_text(spec.replace("log-summary-date-ranges", "another-task"))
             with self.assertRaises(ConfigError):
                 resolve_task(CONFIG, task_config=path)
@@ -138,8 +134,7 @@ model_step_limit = 12
             (base / "task.toml").write_text(
                 '[task]\nname="terminal-bench/fix-git"\n[agent]\ntimeout_sec=90\n[environment]\n'
                 'docker_image="fixture:1"\ncpus=2\nmemory_mb=500\n')
-            spec = {**load_spec(TASK), "task_dir": ".", "task_id": "fix-git", "image_digest": "sha256:" + "1"*64,
-                    "sha256": {p.name: sha256(p.read_bytes()).hexdigest() for p in base.iterdir()}}
+            spec = {**load_spec(TASK), "task_dir": ".", "task_id": "fix-git", "image_digest": "sha256:" + "1"*64}
             public = read_task(base / "task.toml", spec)
             self.assertFalse(hasattr(public, "config"))
             for filename in ("mini-swe-agent", "openhands", "pi"):

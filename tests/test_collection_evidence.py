@@ -111,7 +111,7 @@ class CollectionEvidence(unittest.TestCase):
         fields = result["field_quality"]["request"]["fields"]
         self.assertEqual(fields["cached_tokens"], {"valid": 1, "missing": {"sdk_zero_or_missing": 1}})
 
-    def test_pack_rejects_shadow_stream_and_changed_evidence(self):
+    def test_pack_rejects_shadow_stream(self):
         archive = RunArchive.create(self.root, "test", [])
         archive.transition("finalizing")
         path = archive.path / "system.jsonl"
@@ -125,25 +125,6 @@ class CollectionEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             open_stream(path)
         path.unlink()
-        archive.write_bytes("collector.jsonl", b"")
-        for name in ("inputs", "config.resolved", "result", "environment"):
-            archive.write_json(name + ".json", {})
-        archive.write_bytes("instances/test/trace/tool-calls.jsonl", b"[]")
-        archive.seal(
-            tuple(
-                p.relative_to(archive.path).as_posix()
-                for p in archive.path.rglob("*")
-                if p.is_file() and p.name != "manifest.json"
-            )
-        )
-        archive.verify()
-        for name in ("instances/test/trace/tool-calls.jsonl", "system.jsonl.gz"):
-            target = archive.path / name
-            data = target.read_bytes()
-            target.write_bytes(data[:-1])
-            with self.assertRaisesRegex(ArchiveError, "digest"):
-                archive.verify()
-            target.write_bytes(data)
 
     def test_secret_in_stdin_or_command_makes_replay_unavailable(self):
         path = self.root / "observer.jsonl"

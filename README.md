@@ -112,7 +112,7 @@ uv run --locked agent-runtime-toolkits harness run "$agent" --task-config config
 uv run --locked agent-runtime-toolkits harness run "$agent" --task-config configs/tasks/swe-lite.toml --task-id django__django-11049
 ```
 
-需要本地 `python:3.12-slim`、任务镜像以及各数据集 `dataset_root` 中的 `first-batch/pulled-images.tsv`。TB2.1 从 `../workloads/terminal-bench-2.1/terminal-bench-2-1/<task_id>/` 读取任务。Lite 使用 `../workloads/swe-bench-lite/.venv-lite/bin/python` 中的 PyArrow 读取本地测试集 Parquet。默认按项目固定的 SHA-256 校验该文件，自定义 Lite 任务配置可用 `test_sha256` 指定其他版本的摘要。
+需要本地 `python:3.12-slim`、任务镜像以及各数据集 `dataset_root` 中的 `first-batch/pulled-images.tsv`。TB2.1 从 `../workloads/terminal-bench-2.1/terminal-bench-2-1/<task_id>/` 读取任务。Lite 使用 `../workloads/swe-bench-lite/.venv-lite/bin/python` 中的 PyArrow 读取本地测试集 Parquet。旧版自定义任务配置请移除 Lite 的 `test_sha256` 和 TB2.1 的 `[sha256]` 表。
 
 ### 批量运行
 
@@ -139,7 +139,7 @@ uv run --locked agent-runtime-toolkits batch configs/matrices/batch-task.toml
 uv run --locked art run configs/matrices/three-by-two.toml --plan
 ```
 
-`art run` 与 `agent-runtime-toolkits batch` 等价。原有 `agent-runtime-toolkits run` 保留校准含义，短命令为 `art calibrate`。预览不会启动 Docker、写运行目录或请求模型。检查 `cells` 中的版本、镜像、资源来源和错误，能力不足的组合列在 `skipped`。执行时可以用 `--expect-plan <预览中的 plan_sha256>` 锁定已检查的 v2 计划。去掉 `--plan` 会实际调用模型，预热同样消耗额度。
+`art run` 与 `agent-runtime-toolkits batch` 等价。原有 `agent-runtime-toolkits run` 保留校准含义，短命令为 `art calibrate`。预览不会启动 Docker、写运行目录或请求模型。检查 `cells` 中的版本、镜像、资源来源和错误，能力不足的组合列在 `skipped`。每次命令按当前配置生成一次计划，执行时直接使用该计划。去掉 `--plan` 会实际调用模型，预热同样消耗额度。
 
 **测量边界**　当前资源限额仍只约束任务容器。主机进程树、容器样本、模型请求及工具快照分别归档。检查 `result.json` 中的 `released`、`collection_status`、`coverage.trace.issues`。启动了主机进程但未通过容器核验时不会放行工具。批次中 `completed` 只表示执行完成并保存提交。用[独立评分入口](scoring/README.md)检查实际答案。
 
@@ -160,7 +160,7 @@ ref='<experiment_id>/<run_id>'
 .venv/bin/art replay-tools "$ref"
 ```
 
-命令用本机已有的同一镜像 ID 创建新断网容器，直接重跑可验证的串行 Docker 执行步骤，不启动原 SDK 或模型。运行归档在 `runs/tool-replay/<新 run_id>/`。先看 `result.replay_status`，不匹配时查 `instances/tool-worker/native/tool-receipt.json`。数据集结果可再用 `.venv/bin/python scoring/score.py runs/tool-replay/<新 run_id>` 评分。[适用范围与拒绝条件](docs/data-contract.md#9-纯工具回放)。
+命令用本机已有的同一镜像 ID 创建新断网容器，直接重跑可验证的串行 Docker 执行步骤，不启动原 SDK 或模型。运行归档在 `runs/tool-replay/<新 run_id>/`。`matched` 表示工具输出和退出码匹配，数据集提交已保存。提交内容由评分脚本检查。不匹配时查 `instances/tool-worker/native/tool-receipt.json`。数据集结果可再用 `.venv/bin/python scoring/score.py runs/tool-replay/<新 run_id>` 评分。[适用范围与拒绝条件](docs/data-contract.md#9-纯工具回放)。
 
 **保留 Harness 的固定响应回放。** 下列录制命令会实际请求配置的模型，归档存储响应正文，仅用于可公开的任务。回放使用同一模型名、协议、Harness、镜像和干净初始工作区。把示例引用替换为录制返回的 `reference`。
 
@@ -274,7 +274,7 @@ uv run --project "$project" --offline --locked agent-runtime-toolkits --data-roo
 
 ## 当前能力边界
 
-当前 CLI 能执行校准、Harness 任务、批量矩阵、录制/回放和指定的并发实验，并把每次运行的数据写入归档。可用 `inspect` 查看单次归档、用 `verify` 检查封存记录。CLI 不提供通用的离线 `compare` 或 `export` 命令；需要分析时直接读取归档中的原始记录或使用外部分析工具。当前不生成归一化的 `resource-samples.jsonl`。
+当前 CLI 能执行校准、Harness 任务、批量矩阵、录制/回放和指定的并发实验，并把每次运行的数据写入归档。可用 `inspect` 查看单次归档、用 `verify` 检查文件清单、轨迹关联和采集质量。项目不计算本地文件的内容摘要，无法据此判断文件封存后是否被修改。CLI 不提供通用的离线 `compare` 或 `export` 命令；需要分析时直接读取归档中的原始记录或使用外部分析工具。当前不生成归一化的 `resource-samples.jsonl`。
 
 WSL2 结果用于功能和采集链路验证。涉及边缘设备性能的结论应单独标注并基于对应 Linux 真机证据。历史实验记录见[进度文档](docs/progress.md)，其中曾使用但现已移除的命令不属于当前 CLI。
 

@@ -91,7 +91,7 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_harness_config(cfg)
 
-    def test_changed_resource_stream_is_detected_after_seal(self):
+    def test_missing_resource_stream_is_detected_after_seal(self):
         a = self.archive
         a.transition("preparing")
         a.transition("finalizing")
@@ -102,6 +102,7 @@ class CollectionTests(unittest.TestCase):
         a.write_bytes("system.jsonl", b'{"seq":1}\n')
         a.seal(tuple(p.name for p in a.path.iterdir() if p.name != "manifest.json"))
         a.verify()
-        (a.path / "system.jsonl").write_bytes(b"")
-        with self.assertRaisesRegex(ArchiveError, "digest"):
+        self.assertNotIn("evidence_sha256", a._manifest())
+        (a.path / "system.jsonl").unlink()
+        with self.assertRaisesRegex(ArchiveError, "missing"):
             a.verify()

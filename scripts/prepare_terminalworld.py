@@ -1,7 +1,6 @@
 """Prepare the first 20 local TerminalWorld tasks. Docker runs only with --build."""
 
 import argparse
-from hashlib import sha256
 from pathlib import Path
 import re
 import subprocess
@@ -37,15 +36,10 @@ def describe(directory):
     for source in re.findall(r"^COPY\s+(\S+)", dockerfile, re.M | re.I):
         if not (context / source).is_file():
             raise ValueError(f"{directory}: missing COPY input {source}")
-    digest = sha256()
-    for file in sorted(context.rglob("*")):
+    for file in context.rglob("*"):
         if file.is_symlink():
             raise ValueError(f"Unexpected build context symlink: {file}")
-        if file.is_file():
-            digest.update(file.relative_to(context).as_posix().encode() + b"\0")
-            digest.update(str(file.stat().st_mode).encode() + b"\0")
-            digest.update(sha256(file.read_bytes()).digest())
-    tag = f"art-terminalworld/{directory.name}:{digest.hexdigest()[:16]}"
+    tag = f"art-terminalworld/{directory.name}:local"
     return (directory.name, tag, env["cpus"], env["memory_mb"], env.get("gpus", 0),
             storage, bases[0], task["metadata"]["category"])
 
@@ -91,13 +85,10 @@ def build(batch, rows):
     built = ["image\timage_id"]
     failed = []
     for index, (task, tag, *_) in enumerate(rows, 1):
-        identifier = image_id(tag)
-        print(f"[{index}/{len(rows)}] {'reuse' if identifier else 'build'} {tag}", flush=True)
-        if not identifier:
-            context = batch.parent / "harbor-compatible" / task / "environment"
-            result = subprocess.run(["docker", "build", "--tag", tag, str(context)])
-            if result.returncode == 0:
-                identifier = image_id(tag)
+        print(f"[{index}/{len(rows)}] build {tag}", flush=True)
+        context = batch.parent / "harbor-compatible" / task / "environment"
+        result = subprocess.run(["docker", "build", "--tag", tag, str(context)])
+        identifier = image_id(tag) if result.returncode == 0 else None
         if identifier:
             built.append(f"{tag}\t{identifier}")
         else:
@@ -113,7 +104,7 @@ def build(batch, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="TerminalWorld dataset root")
-    parser.add_argument("--build", action="store_true", help="build missing images serially, reusing existing tags")
+    parser.add_argument("--build", action="store_true", help="build images serially using the Docker build cache")
     args = parser.parse_args()
     batch, rows = prepare(args.root.resolve())
     return build(batch, rows) if args.build else 0

@@ -9,19 +9,15 @@ from unittest.mock import patch
 from agent_runtime_toolkits.batch import load_batch, run_batch
 from agent_runtime_toolkits.harnesses.config import load_harness_config
 from agent_runtime_toolkits.tasks import load_spec
-from agent_runtime_toolkits.tasks.swe_lite import TEST_SHA256
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class HarnessBatchTests(unittest.TestCase):
-    def test_lite_keeps_default_or_explicit_dataset_pin(self):
-        config = ROOT / "configs/tasks/swe-lite.toml"
-        self.assertEqual(load_spec(config)["test_sha256"], TEST_SHA256)
-        with TemporaryDirectory() as tmp:
-            custom = Path(tmp) / "custom.toml"
-            custom.write_text(config.read_text() + f'\ntest_sha256 = "{"a" * 64}"\n')
-            self.assertEqual(load_spec(custom)["test_sha256"], "a" * 64)
+    def test_lite_uses_local_dataset(self):
+        spec = load_spec(ROOT / "configs/tasks/swe-lite.toml")
+        self.assertIn("dataset_root", spec)
+        self.assertNotIn("test_sha256", spec)
 
     def test_list_continues_after_missing_task_and_timeout_without_grading(self):
         with TemporaryDirectory() as tmp:

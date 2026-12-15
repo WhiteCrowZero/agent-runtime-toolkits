@@ -46,14 +46,14 @@ runs/<experiment_id>/
 | `manifest.json` | 运行与实例标识、生命周期、时钟锚点、布局版本、文件清单和封存核对用的快照总行数。 |
 | `config.resolved.json` | 解析后的实验参数，含 Harness 路径和版本、模型、工作区、镜像名、采样周期、请求的资源预算及原生配置路径。新外部 Harness 运行的 `model_name` 为原始模型 ID，`model` 保存 `name`、`protocol`、`base_url`、每百万 token 的美元估价 `input_per_million` 和 `output_per_million`，以及 `price_source`（`env`、`estimate` 或 `fallback_estimate`）。不保存密钥值。 |
 | `environment.json` | 实测主机环境、Docker 引擎与本地镜像身份。 |
-| `inputs.json` | 自定义任务存题面与文件验收条件。数据集任务存身份、题面引用和输入摘要。 |
+| `inputs.json` | 自定义任务存题面与文件验收条件。数据集任务存身份、题面引用和提交类型。 |
 | `result.json` | 执行、验收、采集结论和错误，含运行总耗时、资格标记与唯一的 `coverage`。 |
 
 - 归档引用使用相对于归档根的路径或稳定标识。迁移或外部分析应保留运行 ID 与输入来源，避免把派生数据误认为原始证据。
 
 ### 外部 Harness 数据集运行与批次
 
-- 新运行的 `inputs.json` 记录 `dataset`、`task_id`、题面引用 `instruction_source` 和 `task/` 文件的 SHA-256。`environment.json` 记录任务和采集镜像身份。`config.resolved.json` 中的 `container_cwd` 指向镜像内部，`workspace` 为 null。
+- 新运行的 `inputs.json` 记录 `dataset`、`task_id` 和题面引用 `instruction_source`。`environment.json` 记录任务和采集镜像身份。`config.resolved.json` 中的 `container_cwd` 指向镜像内部，`workspace` 为 null。
 - 采集结束后的 `save_submission` 区间不计入 `timing.run_wall_ns`。即使超时或出错，若容器仍可用也会尝试保留部分成果。`submission_status` 取 `saved`、`error` 或 `not_saved`，只读取成功保存的产物。`saved` 允许空补丁或缺少目标文件。
 - TB2.1 归档题面和任务 TOML。日志题只导出 `submission/summary.csv`，不重复保存输入日志。其余题沿用 `submission/app.tar`，`build-pmars` 另存 `submission/local-bin.tar`。这些文件只代表指定导出范围。
 - Lite 的 `task/instance.json` 包含题面、仓库、版本、实例 ID 和 `base_commit`。`submission/baseline.json` 保存干净镜像 HEAD，`submission/model.patch` 是相对此提交的 Git 补丁，包含未被忽略的新文件。运行阶段不加载参考解、测试补丁或评分脚本。
@@ -130,7 +130,7 @@ runs/<experiment_id>/
 
 **工具快照流。** 一行对应一次快照，外层含 `seq`、运行和实例 ID、快照 ID、关联的工具事件、调用、轮次、请求和边界。完整原始对象保留在 `snapshot`，例如 `snapshot.files["memory.current"].text`。按 `snapshot.t_mono_ns` 及快照 ID 排序。以关联键为准，行的相邻关系不能证明配对。无工具时该流为空。未收到回执的调用对应 ID 为 null，迟到且无法关联的快照保留原值，关联字段为 null。
 
-运行中的 `control/` 用于采集同步。每次请求仍通过单文件原子发布确认。停止采集后，以 gzip 级别 1 压缩四条高频流。解压后的 SHA-256 与原文件相等才替换，按解压后的行序引用。`result.packing` 记录每个文件的压缩前后大小以及整体打包的 CPU 和墙钟纳秒，均在监督窗口之外。封存前核对快照集合、原始内容、关联键与顺序，再发布 JSONL 并清理已经核对的临时文件。快照核对失败时保留单文件，标记采集不完整。异常中断时检查 `control/` 以及 `coverage.trace.issues`。正常封存的 `manifest.tool_snapshot_count` 含未关联记录。封存前和 CLI `verify` 均检查明细与时间线的对应关系、快照行数、顺序和工具引用，原始内容的逐条比对只在封存前执行。
+运行中的 `control/` 用于采集同步。每次请求仍通过单文件原子发布确认。停止采集后，以 gzip 级别 1 压缩四条高频流。压缩写入成功后替换原文件，按解压后的行序引用。`result.packing` 记录每个文件的压缩前后大小以及整体打包的 CPU 和墙钟纳秒，均在监督窗口之外。封存前核对快照集合、原始内容、关联键与顺序，再发布 JSONL 并清理已经核对的临时文件。快照核对失败时保留单文件，标记采集不完整。异常中断时检查 `control/` 以及 `coverage.trace.issues`。正常封存的 `manifest.tool_snapshot_count` 含未关联记录。封存前和 CLI `verify` 均检查明细与时间线的对应关系、快照行数、顺序和工具引用，原始内容的逐条比对只在封存前执行。
 
 **主机内存。** 所有值以字节保存。保留 `rss_bytes`，从 Linux `/proc/<pid>/status` 取 `rss_anon_bytes`、`rss_file_bytes`、`rss_shmem_bytes`。从 `smaps_rollup` 取 `pss_bytes`，以 Private_Clean、Private_Dirty 和可用的 Private_Hugetlb 之和计算 `uss_bytes`。`swap_bytes` 优先取 rollup 的 Swap，缺少时使用 status 的 VmSwap，`swap_source` 区分口径。无法读取的项为 null，`memory_availability` 按来源标明原因。进程退出或权限不足时保留可读项。读取并非原子操作，`read_duration_ns` 记录遍历时间。RSS 包含共享页，容器限制仅约束任务容器，主机和容器分别分析。
 
@@ -169,9 +169,9 @@ runs/<experiment_id>/
 
 ## 6. 多 Harness 矩阵与评分
 
-矩阵 v2 的单元记录 `capabilities`，包括环境能力和模型、工具插桩声明。批次的 `plan.json` 中，`cells` 保存单元配置，`attempts` 按 `cell` 引用，`seq` 在批次内唯一，`round` 从 1 开始。`skipped` 单列不满足环境能力的组合。加载失败的题保留单元和尝试记录。计划指纹 `plan_sha256` 是移除该键后的计划按键排序、紧凑 JSON 编码的 SHA-256，覆盖矩阵文件、配置和清单摘要、已解析输入、模型公开参数、Harness 版本与镜像引用。计划不保存密钥。`config.resolved.json.batch` 保存尝试身份及 v2 计划指纹。运行结果另查 `attempts.jsonl` 的 `reference`，用同一批次的 `seq` 关联。
+矩阵 v2 的单元记录 `capabilities`，包括环境能力和模型、工具插桩声明。批次的 `plan.json` 中，`cells` 保存单元配置，`attempts` 按 `cell` 引用，`seq` 在批次内唯一，`round` 从 1 开始。`skipped` 单列不满足环境能力的组合。加载失败的题保留单元和尝试记录。计划不保存密钥。`config.resolved.json.batch` 保存批次和尝试身份。运行结果另查 `attempts.jsonl` 的 `reference`，用同一批次的 `seq` 关联。
 
-`inputs.json` 新增 `submission_type` 和 `scorer`。TB2.1 日志题使用 `summary_csv` 和 `tb21_log_summary`，其余题为 `app_tar`，未支持题的 scorer 为 null。Lite 为 `git_patch` 和 `swe_lite`。封存时对提交目录内已写完的文件逐一计算 SHA-256，保存在 `manifest.submission_sha256` 的相对路径映射中，排除 `.partial`。这项摘要仅覆盖提交文件。新 `verify` 复核该映射；不向旧档补写字段。独立评分把新报告放在 `runs/scores/<experiment_id>/<run_id>/<score_id>/`。评分成功执行时 `passed/failed` 对应 1/0，`unsupported`、`not_saved` 和 `error` 均无 reward。
+`inputs.json` 新增 `submission_type` 和 `scorer`。TB2.1 日志题使用 `summary_csv` 和 `tb21_log_summary`，其余题为 `app_tar`，未支持题的 scorer 为 null。Lite 为 `git_patch` 和 `swe_lite`。提交文件列在 `manifest.artifacts` 中。评分时只检查封存状态、提交状态和评分需要的文件。独立评分把新报告放在 `runs/scores/<experiment_id>/<run_id>/<score_id>/`。评分成功执行时 `passed/failed` 对应 1/0，`unsupported`、`not_saved` 和 `error` 均无 reward。
 
 ## 7. 外部 Harness 的采集会话
 
@@ -185,13 +185,13 @@ runs/<experiment_id>/
 | `result.json.coverage.collection` | `required/available/missing` 表示档位要求和来源可用性。`receipts` 用来源名称索引根目录 `collector.jsonl` 的行号，从 1 开始。插件质量在 `coverage.trace`。 |
 | `resources/host-samples.jsonl.gz`、`resources/container-samples.jsonl.gz` | 主机进程用 PID 和创建时间识别，按启动进程树标为 Harness。容器使用 daemon PID、start_ticks 和容器元数据中的 cgroup，容器初始进程标为 Environment，其他成员标为 Tool，纯工具回放的主机进程树标为 Replay。角色描述归属范围，不能定位到具体命令。PID 命名空间和诊断 I/O 不可读时保留原因。容器成员读取失败或 PID 被复用时留在 skipped_processes。process_count 和 thread_count 分别来自 cgroup.procs 和 cgroup.threads，pids.current 独立保留。 |
 | `collector.jsonl` 中的 container 行 | `sampled_memory_max_bytes` 是周期点中的 memory.current 最大值，`kernel_memory_peak_bytes` 是测量窗口内读到的内核历史高水位。终态独立快照仍可回查。容器网络计数属于对应网络命名空间。 |
-| `manifest.evidence_sha256` | 新会话对配置、环境、输入描述、任务文件、结果、整机流、回执、native、resources、trace 和回放文件计算摘要。校验发现封存后内容变动即失败。摘要不提供签名认证，也不证明部分采集的原始行都有效。 |
+| `manifest.artifacts` | 保存文件相对路径。新归档不保存本地文件内容摘要。`verify` 检查清单、文件存在性和适用的采集结构，忽略历史摘要。 |
 
 周期回执的 `samples` 计文件中所有点，`measured` 限于闭区间 `window_start_ns` 到 `window_end_ns`。整机和主机进程树用采样启动至监督结束的主机单调时钟，容器用首个快照至监督结束的 UTC。期望点数为区间长度除以周期向下取整，至少 1，覆盖率上限 1。记录平均与最大间隔、首尾空窗、读取耗时。无点、覆盖低于 95%、时钟倒序或空窗超过三个周期会标记问题。
 
 - `sample_fields` 按窗口内样本计，`process_fields` 按可见进程记录计，遍历失败另列 `skipped_processes`。`coverage.trace.field_quality` 按模型请求、上下文和工具执行分别计数。每组的 `expected` 等于每个字段的 `valid` 加各种 `missing` 原因的次数。0 是有效观测。未启用、文件缺失、权限不足、无下一次请求等分开报告。对完整运行，`verify` 从原流重算这些计数。整体 complete 不能代替单个字段的可用性检查。
 - 整机另含 `reclaim` 的累计缺页、回收、重取与 OOM 计数和 `zram` 的压缩前、压缩后及实际占用字节。`runner_process`、`docker_events_process` 记录进程累计 CPU 微秒、RSS、读写字节。Runner 包含采样线程和回环代理，线程 CPU 不可重复相加。`result.runner.cpu_through_supervision_ns` 从构造尝试到监督结束。`replay/receipt.json` 的 `proxy_thread_cpu_ns` 仅计代理线程。
-- `coverage.runner_daemon_kernel` 比较运行器和容器读取器可见的 boot ID 摘要，取 same_boot、different_boot 或 unknown。该信号不能证明容器与主机共享 PID、cgroup 或内存视图。`clock_anchor.read_span_ns` 是取 UTC 前后的单调时钟读数差，锚点取中点。它不包含跨机器时钟误差。
+- `coverage.runner_daemon_kernel` 记录运行器和容器读取器可见的 boot ID 比较结果，取 same_boot、different_boot 或 unknown。该信号不能证明容器与主机共享 PID、cgroup 或内存视图。`clock_anchor.read_span_ns` 是取 UTC 前后的单调时钟读数差，锚点取中点。它不包含跨机器时钟误差。
 - 进程树保留用户态与内核态 CPU、缺页和上下文切换。插桩的 `events.process_delta` 是当前进程的区间增量，CPU 用微秒，缺页与切换用次数。包含同期其他线程，不含子进程。`process_rss_start_bytes` 和 `process_rss_end_bytes` 记录同一进程在开始和结束边界的 RSS。短阶段无周期点时可查这两个近似读数。它们含共享页，不能当作进程树 PSS、区间内峰值或精确分配量。SDK 导入、会话就绪、轨迹写入仅在实际可观测处插桩。Pi 和 OpenHands 的动作解析只覆盖 SDK 暴露的回调或读取阶段。
 - `events.sampled_tree` 与 `coverage.trace.memory_windows` 按主机 PSS/USS 给出完整点数、首尾、峰值时刻和变化量。窗口包括启动至放行、放行后、放行至首请求以及工具结束至下次执行、请求或退出。仅读取全过程在窗口内且没有跳过进程的完整样本。零点无峰值，单点无变化量，不插值。工具后的窗口可能包含其他框架工作，不能直接认定为泄漏。
 - 用量以单次请求为单位，输入包含已计入的缓存读写，输出包含推理 token，不能再加一次。Pi 的 SDK 会将未报告的用量补零，标准表将这些无法区分的零保留为 null 并注明 `sdk_zero_or_missing`，原生账本保留 SDK 值。费用按 `model_turn` 取一次。
@@ -201,7 +201,7 @@ runs/<experiment_id>/
 
 ## 8. 固定模型响应
 
-`config.resolved.json.model_session` 标明 online、record 或 replay。record 显式启用，适用于允许留存模型输出的公开任务。`replay/chat.json` 保存已解析任务和初始文件状态摘要、实际镜像 ID、Harness 版本、协议、模型、顺序请求摘要、响应正文和相对发送时间。请求按解析后的完整 JSON 排序键、紧凑编码并取 SHA-256，消息顺序、工具输出和流式参数都参与匹配。仅普通工作区文件和目录支持录制。工作区重放要求相同相对路径、权限和内容。重新创建的空工作区可直接复用。
+`config.resolved.json.model_session` 标明 online、record 或 replay。record 显式启用，适用于允许留存模型输出的公开任务。`replay/chat.json` 保存实际镜像 ID、Harness 版本、协议、模型、顺序请求摘要、响应正文和相对发送时间。请求按解析后的完整 JSON 排序键、紧凑编码并取 SHA-256，消息顺序、工具输出和流式参数都参与匹配。录制与回放不扫描工作区内容。复现实验时请使用相同的初始工作区。
 
 `replay/receipt.json` 包含输入来源、匹配版本、时间策略、实际请求数、命中数、期望数、上游请求数及失败原因。OpenHands 在录制与回放时以录制引用生成相同的会话 UUID，固定 SDK 自动发送的 prompt_cache_key。在线模式沿用 SDK 的默认会话生成方式。回放只从本地返回记录，首个失配后拒绝后续请求。所有记录均消耗才可标记 matched。SSE 按行保存，要求结束原因和 [DONE]，普通响应按整体保存。recorded 策略按录制时的相对到达时间发出各行或整包，immediate 立即发送。该计时不代表服务端生成时间。旧 Harbor 录制继续由原引擎处理，缺少严格匹配版本的旧记录不进入本流程。
 
@@ -211,4 +211,4 @@ runs/<experiment_id>/
 
 `trace/tool-calls.jsonl` 的 `exec_steps` 按实际执行顺序保存 argv、cwd、环境差异、可用的超时、stdin、退出码和输出证据。Pi 用 `split` 分别记录 stdout 与 stderr 的字节数与 SHA-256，`stdin_b64` 为 null 表示没有输入，写文件时保存具体内容。Mini 的 `merged_text` 在 SDK 解码及换行归一化后比较。OpenHands 的 `merged` 在截断前按合流原始字节比较。Pi 的 edit 通常有两步。未执行的提议和 SDK 的结束动作不补造步骤。
 
-`art replay-tools <experiment_id>/<run_id>` 创建新断网容器，在原镜像 ID 和任务预算下按序执行，不加载模型配置、代理或 SDK。新归档的 `config.resolved.json.tool_source` 指向来源。查 `instances/tool-worker/native/tool-receipt.json` 的匹配调用数、执行数和首个分歧事件、步骤、字段。首个输出或返回码失配停止，最后再核对全部提交 SHA-256 或预期文件。用 `result.replay_status` 判定最终匹配。数据集正确性仍需独立评分。回放不恢复服务状态、时间、随机源或宿主文件，摘要仅校验一致性，不能证明来源可信。
+`art replay-tools <experiment_id>/<run_id>` 创建新断网容器，在原镜像 ID 和任务预算下按序执行，不加载模型配置、代理或 SDK。新归档的 `config.resolved.json.tool_source` 指向来源。查 `instances/tool-worker/native/tool-receipt.json` 的匹配调用数、执行数和首个分歧事件、步骤、字段。首个工具输出或返回码失配时停止。数据集要求提交保存成功，回放不比较两份提交文件的内容。自定义任务仍按预期文件验收。用 `result.replay_status` 判定最终匹配。数据集正确性仍需独立评分。回放不恢复服务状态、时间、随机源或宿主文件，摘要仅校验一致性，不能证明来源可信。

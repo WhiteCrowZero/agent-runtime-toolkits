@@ -1,7 +1,6 @@
 """Lossless storage for high-volume, immutable measurement streams."""
 
 import gzip
-import hashlib
 import shutil
 import time
 from pathlib import Path
@@ -31,10 +30,6 @@ def pack_samples(root: Path, instance: str) -> dict:
         staging = target.with_suffix(".gz.partial")
         with path.open("rb") as raw, gzip.open(staging, "xb", compresslevel=1) as packed:
             shutil.copyfileobj(raw, packed)
-        with path.open("rb") as raw, gzip.open(staging, "rb") as check:
-            digest = hashlib.file_digest(raw, "sha256").digest()
-            if hashlib.file_digest(check, "sha256").digest() != digest:
-                raise ValueError("Compressed sample verification failed")
         sizes[path.name] = dict(raw_bytes=path.stat().st_size, stored_bytes=staging.stat().st_size)
         staging.replace(target)
         path.unlink()

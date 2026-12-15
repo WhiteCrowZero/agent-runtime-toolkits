@@ -84,7 +84,6 @@ def container_state(instance: str) -> dict[str, Any]:
 # The caller supplies an immutable container ID and daemon-side PID. Probe
 # paths are derived inside the daemon's PID and cgroup namespaces.
 CGROUP_READER = r"""
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -92,7 +91,7 @@ import resource
 import sys
 import time
 
-instance, pid_text, *sampling = sys.argv[1:]
+instance, pid_text, runner_boot, *sampling = sys.argv[1:]
 mode = sampling.pop() if sampling and sampling[-1] in ("start", "end", "fixed") else None
 detail = sampling.pop() if len(sampling) == 3 else "standard"
 pid = int(pid_text)
@@ -174,11 +173,14 @@ def read_files(paths):
     return files
 
 def container_metadata():
+    relation = "unknown"
     try:
-        kernel = sha256((proc / "sys/kernel/random/boot_id").read_bytes().strip()).hexdigest()
+        boot = (proc / "sys/kernel/random/boot_id").read_text().strip()
+        if runner_boot and boot:
+            relation = "same_boot" if runner_boot == boot else "different_boot"
     except OSError:
-        kernel = None
-    return {"container_id": instance, **identity, "limits": read_files(limits), "kernel_id": kernel}
+        pass
+    return {"container_id": instance, **identity, "limits": read_files(limits), "runner_daemon_kernel": relation}
 
 def snapshot():
     started = time.monotonic_ns()
@@ -276,6 +278,13 @@ else:
     temporary.replace(control / "sampler-receipt.json")
 """
 
+def _runner_boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
 def read_namespace(image: Image, instance: str, pid: int, *,
                    harness_boundary: Literal["start", "end"] | None = None) -> dict[str, Any]:
     raw = docker(
@@ -283,7 +292,7 @@ def read_namespace(image: Image, instance: str, pid: int, *,
         "--network", "none", "--read-only", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--memory", "64m", "--pids-limit", "16",
         "--label", "agent-runtime-toolkits.role=cgroup-reader",
-        image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid),
+        image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid), _runner_boot_id(),
         *([harness_boundary] if harness_boundary else []),
     )
     try:
@@ -309,6 +318,6 @@ def start_sampler(
         "--label", "agent-runtime-toolkits.role=periodic-reader",
         "--label", f"agent-runtime-toolkits.run={run_id}",
         "--mount", f"type=bind,source={control},target=/control",
-        image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid),
+        image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid), _runner_boot_id(),
         str(interval_ms), str(duration_s), *([profile, "fixed"] if fixed_limits else []),
     ))

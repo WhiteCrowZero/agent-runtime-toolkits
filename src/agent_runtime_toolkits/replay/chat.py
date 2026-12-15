@@ -6,7 +6,6 @@ import time
 from dataclasses import replace
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 from threading import Event, Thread
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -16,22 +15,6 @@ from agent_runtime_toolkits.config import ConfigError
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-
-
-def initial_state(task, workspace: Path):
-    files = []
-    if not task.container_cwd:
-        for path in sorted(workspace.rglob("*")):
-            if path.is_symlink() or not (path.is_dir() or path.is_file()):
-                raise ConfigError("Record/replay requires a workspace of regular files and directories")
-            files.append(
-                (
-                    str(path.relative_to(workspace)),
-                    path.stat().st_mode,
-                    sha256(path.read_bytes()).hexdigest() if path.is_file() else None,
-                )
-            )
-    return digest([task.inputs, task.instruction, task.container_cwd, files])
 
 
 def check_response(frames, streaming):
@@ -151,7 +134,7 @@ class ChatSession:
         self.server.session = self
         return replace(model, base_url=f"http://127.0.0.1:{self.server.server_port}/v1")
 
-    def start(self, archive, model, secret, task, workspace, source, image):
+    def start(self, archive, model, secret, task, source, image):
         if self.mode == "online":
             return
         self.identity = dict(
@@ -160,7 +143,6 @@ class ChatSession:
             protocol=model.protocol,
             model=model.name,
             image_id=image.id,
-            initial_sha256=initial_state(task, workspace),
         )
         if self.mode == "replay":
             try:
@@ -174,11 +156,12 @@ class ChatSession:
                 tape.get("schema_version") != 1
                 or not tape.get("complete")
                 or not tape.get("entries")
-                or tape.get("identity") != self.identity
-                or "replay/chat.json" not in recording.inspect()["manifest"].get("evidence_sha256", {})
+                or not isinstance(tape.get("identity"), dict)
+                or any(tape["identity"].get(k) != v for k, v in self.identity.items())
+                or "replay/chat.json" not in recording._manifest()["artifacts"]
             ):
                 self.failed = "recording_identity_or_completeness"
-                raise ConfigError("Recording input, image, model or Harness mismatch")
+                raise ConfigError("Incomplete recording or mismatched image, model or Harness")
             if not isinstance(tape["entries"], list):
                 raise ConfigError("Invalid recording sequence")
             self.entries = tape["entries"]

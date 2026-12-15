@@ -25,7 +25,7 @@
 - `config.resolved.json`、`inputs.json`、`environment.json`：本次生效配置、任务输入和环境信息。
 - `result.json`：执行、验证、采集与 Replay 状态及汇总。
 - `instances/<instance_id>/`：Agent 原生轨迹、日志、cgroup 快照和资源样本。
-- `manifest.json`：运行生命周期、产物清单和新提交的 SHA-256。外部 Harness 的质量结论放在 `result.json`。
+- `manifest.json`：运行生命周期和产物清单。外部 Harness 的质量结论放在 `result.json`。
 
 `inspect` 查看归档，`verify` 检查已封存归档，`recover` 检查或处理遗留运行。状态字段的具体语义见 [数据契约](data-contract.md)。
 
@@ -39,7 +39,7 @@
 
 1. `tasks.WORKLOADS` 注册两个数据集模块。`TaskSpec` 提供公开题面、输入文件、镜像、目录、资源覆盖、提交与评分标识。`bind_task` 将其与指定 Harness 合并为可执行的 `Task`。数据集模块不导入 Harness 配置，也不加载测试补丁。
 2. `planner.py` 解析单题或矩阵，按能力匹配。v1 单 Harness 矩阵保持原计划格式。v2 只接受任务矩阵，使用非空 `harness_configs` 列表和 `concurrency = 1`。同题加载一次后绑定到各个 Harness。`round_robin` 按轮执行，`by_cell` 按单元执行。重复 ID 保留。单题直接提交一个已解析的尝试，没有额外批次目录。
-3. v2 执行前重新生成计划并核对输入。可选 `--expect-plan` 跨两次命令核对预览指纹。每次启动再检查模型公开参数、Harness 版本和适配器所指默认配置文件摘要。源码检查不覆盖 checkout 的全部文件。预览中的镜像是数据集锁定的引用，实际镜像身份运行时核对和记录。
+3. v2 每次命令只解析一次矩阵。启动时检查模型公开参数和 Harness 版本。预览中的镜像是数据集锁定的引用，实际镜像身份运行时核对和记录。
 4. `executor.Attempt` 管理一次准备、启动、放行、终态、导出、清理和封存。`runtimes/environment.py` 负责断网容器请求、按标签接管、身份复核和回收。容器仍由各桥接器创建，Runner 只接管一次。数据集导出走独立环境句柄，采集已停止。旧 Harbor、校准和 Replay 保留原入口。
 5. `collectors/harness_session.py` 管理主机线程、容器读取器与 Docker 订阅。限额不一致或基线无效时中止等待放行的进程。周期采样启动失败时可用独立起点核验，采集标为部分完成。若写入进程仍可能活跃，保留未封存归档供恢复。
 
@@ -65,7 +65,7 @@ Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机
 
 外部 Harness 启用固定预算模式。常驻采集器在启动时将容器身份和四项限额写入 `container.json`，从周期、工具边界和终态读取列表移除限额。正常起点引用首条周期样本，终态使用独立采样。
 
-结束时 `collectors/harness_trace.py` 合并区间、关联时间窗和快照 ID，将时间线与模型、上下文、工具明细按 `event_id` 分表。采集器停止后，`archive/harness_layout.py` 将周期文件原样移入 `resources/`，合并并逐条核对工具快照。`archive/streams.py` 在测量结束后压缩高频数据，核对解压摘要后删除临时原文。原生轨迹、配置和日志放在 `native/`。封存前检查明细关联。采集质量写入 `result.json` 的 `coverage`，采集器开销留在回执中。执行成功、采集完整且封存成功后，清理本次运行的临时配置、轨迹、边界日志和同步标记。Harbor 实验沿用其原有采集入口和主机进程范围。字段与缺失口径见[数据契约](data-contract.md#3-当前采集数据)。
+结束时 `collectors/harness_trace.py` 合并区间、关联时间窗和快照 ID，将时间线与模型、上下文、工具明细按 `event_id` 分表。采集器停止后，`archive/harness_layout.py` 将周期文件原样移入 `resources/`，合并并逐条核对工具快照。`archive/streams.py` 在测量结束后压缩高频数据，压缩文件写入成功后替换临时原文。原生轨迹、配置和日志放在 `native/`。封存前检查明细关联。采集质量写入 `result.json` 的 `coverage`，采集器开销留在回执中。执行成功、采集完整且封存成功后，清理本次运行的临时配置、轨迹、边界日志和同步标记。Harbor 实验沿用其原有采集入口和主机进程范围。字段与缺失口径见[数据契约](data-contract.md#3-当前采集数据)。
 
 ## 当前代码区域
 

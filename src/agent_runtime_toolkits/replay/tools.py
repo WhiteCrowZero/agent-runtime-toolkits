@@ -3,7 +3,6 @@
 import json
 import re
 import sys
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -56,18 +55,13 @@ class ToolAdapter:
         path = native / "tool-receipt.json"
         return json.loads(path.read_bytes())["status"] if path.is_file() else "incomplete"
 
-    def check_result(self, archive, native, validation):
+    def check_result(self, native, validation, submission):
         status = self.exit_status(native)
         if status != "matched":
             return status
-        if "dataset" not in self.source._read_json("inputs.json"):
-            return "matched" if validation == "passed" else "submission_mismatch"
-        expected = self.source._manifest().get("submission_sha256", {})
-        files = archive.path / "submission"
-        actual = archive._submission_hashes(
-            {p.relative_to(archive.path).as_posix() for p in files.rglob("*") if p.is_file()}
-        )
-        return "matched" if expected == actual else "submission_mismatch"
+        if "dataset" in self.source._read_json("inputs.json"):
+            return "matched" if submission == "saved" else "submission_missing"
+        return "matched" if validation == "passed" else "submission_mismatch"
 
 
 def prepare(source, root):
@@ -90,20 +84,10 @@ def prepare(source, root):
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ConfigError("Missing immutable environment image")
     prefix = "instances/" + cfg["harness_id"] + "/trace/"
-    hashes = manifest["evidence_sha256"]
-    for path in (
-        "inputs.json",
-        "config.resolved.json",
-        "environment.json",
-        "result.json",
-        prefix + "events.jsonl",
-        prefix + "tool-calls.jsonl",
-    ):
-        if path not in hashes:
-            raise ConfigError("Unverified replay inputs")
+    artifacts = set(manifest["artifacts"])
+    if not {prefix + "events.jsonl", prefix + "tool-calls.jsonl"} <= artifacts:
+        raise ConfigError("Missing replay trace")
     payload = source._file(prefix + "tool-calls.jsonl").read_bytes()
-    if sha256(payload).hexdigest() != hashes[prefix + "tool-calls.jsonl"]:
-        raise ConfigError("Changed tool trace")
     calls = list(map(json.loads, payload.splitlines()))
     with source._file(prefix + "events.jsonl").open("rb") as stream:
         events = []
@@ -124,18 +108,15 @@ def prepare(source, root):
         if (
             dataset not in WORKLOADS
             or result.get("submission_status") != "saved"
-            or not manifest.get("submission_sha256")
             or not cfg.get("container_cwd", "").startswith("/")
         ):
             raise ConfigError("Missing supported task environment or reference submission")
         save = WORKLOADS[dataset].save_submission
-        for name, digest in inputs["sha256"].items():
-            if hashes.get("task/" + name) != digest:
-                raise ConfigError("Unverified task file")
-            data = source._file("task/" + name).read_bytes()
-            if sha256(data).hexdigest() != digest:
-                raise ConfigError("Changed task file")
-            files[name] = data
+        # Older archives include file digests. Do not copy them into the new run.
+        inputs.pop("sha256", None)
+        inputs.pop("test_sha256", None)
+        files = {name.removeprefix("task/"): source._file(name).read_bytes()
+                 for name in manifest["artifacts"] if name.startswith("task/")}
     elif (
         cfg["capabilities"]["initial_state"] != "empty_workspace"
         or not inputs.get("expected_file")

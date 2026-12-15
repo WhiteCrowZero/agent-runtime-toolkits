@@ -24,7 +24,6 @@ class Batch:
     plan: dict[str, Any]
     configs: tuple[ExperimentConfig, ...]
     tasks: tuple[Task | None, ...] = ()
-    matrix: Path | None = None
 
 
 def _encode(value: dict[str, Any]) -> bytes:
@@ -116,17 +115,16 @@ def load_batch(path: Path, data_root: Path = Path("runs")) -> Batch:
                 **override,
             })
     plan = ordered_plan(raw, experiment, cells, extra)
-    return Batch(plan, configs, tasks, path.resolve() if version == 2 else None)
+    return Batch(plan, configs, tasks)
 
 
 def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -> tuple[dict[str, Any], int]:
     root, benchmarks = data_root.resolve(), benchmark_root.resolve()
     plan = batch.plan
-    if batch.matrix:
+    v2 = plan.get("schema_version") == 2
+    if v2:
         if not batch.tasks:
             raise ConfigError("No supported Harness/workload cells in plan")
-        if load_batch(batch.matrix, data_root).plan != plan:
-            raise ConfigError("Matrix inputs changed since planning")
         for cell in plan["cells"]:
             if "model_error" in cell or "source_error" in cell:
                 raise ConfigError(cell.get("source_error") or cell["model_error"])
@@ -152,8 +150,7 @@ def run_batch(batch: Batch, data_root: Path, benchmark_root: Path, image: str) -
                 statuses["attempted"] += 1
                 try:
                     context = {**row, "batch_id": batch_id, "experiment_id": plan["experiment_id"]}
-                    if batch.matrix:
-                        context["plan_sha256"] = plan["plan_sha256"]
+                    if v2:
                         context["planned_cell"] = plan["cells"][planned["cell"] - 1]
                     if batch.tasks:
                         task = batch.tasks[planned["cell"] - 1]
