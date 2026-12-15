@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from agent_runtime_toolkits.archive.store import RunArchive
+from agent_runtime_toolkits.archive.streams import open_stream
 from agent_runtime_toolkits.batch import load_batch, run_batch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,7 +96,7 @@ def local_matrix(root, port):
     path = Path("configs/matrices/three-by-two.toml")
     (root / path).write_text((ROOT / path).read_text().replace("warmups = 1", "warmups = 0")
                              .replace("repetitions = 2", "repetitions = 1")
-                             .replace("three-harness-two-tasks", "p2-loopback"))
+                             .replace("three-harness-two-tasks", "collection-3x2"))
     return root / path
 
 
@@ -103,11 +104,17 @@ def local_matrix(root, port):
 class SixCells(unittest.TestCase):
     def check_samples(self, archive, harness, info):
         def rows(path):
-            return [json.loads(line) for line in path.read_bytes().splitlines()]
+            with open_stream(path) as stream:
+                return [json.loads(line) for line in stream]
 
         folder = archive.path / "instances" / harness
         resources = folder / "resources"
         events = {e["event_id"]: e for e in rows(folder / "trace/events.jsonl")}
+        for event in events.values():
+            if event["source"] in ("runner", "harness_plugin"):
+                self.assertGreater(event["process_rss_start_bytes"], 0)
+                self.assertGreater(event["process_rss_end_bytes"], 0)
+                self.assertTrue(all(n >= 0 for n in event["process_delta"].values()))
         snapshots = {s["snapshot_id"]: s["snapshot"] for s in rows(resources / "tool-snapshots.jsonl")}
         periodic = rows(resources / "container-samples.jsonl")
         receipt = json.loads((resources / "sampler-receipt.json").read_bytes())
@@ -116,8 +123,13 @@ class SixCells(unittest.TestCase):
         report = result["coverage"]["collection"]
         self.assertEqual(report["profile"], "standard")
         self.assertEqual(report["missing"], [])
+        self.assertNotIn("sources", report)
+        self.assertIn(result["coverage"]["runner_daemon_kernel"], {"same_boot", "different_boot", "unknown"})
+        report = {**report, "sources": {r["source"]: r for r in rows(archive.path/"collector.jsonl")}}
         system = rows(archive.path / "system.jsonl")
         self.assertTrue(all(s["run_id"] == archive.run_id and s["memory_bytes"]["MemTotal"] > 0 for s in system))
+        self.assertTrue(all(s["runner_process"]["rss_bytes"] > 0 for s in system))
+        self.assertTrue(any(s.get("docker_events_process") for s in system))
         self.assertEqual(len(system), report["sources"]["system"]["samples"])
         for source in ("host", "system", "container"):
             self.assertGreaterEqual(report["sources"][source]["coverage"], .95)
@@ -178,6 +190,10 @@ class SixCells(unittest.TestCase):
                     self.assertEqual(result["validation_status"], "not_run")
                     self.assertTrue(info["manifest"]["submission_sha256"])
                     trace = result["coverage"]["trace"]
+                    self.assertTrue(trace["tool_replay"]["eligible"], trace["tool_replay"])
+                    self.assertEqual(trace["field_quality"]["request"]["fields"]["prompt_tokens"]["valid"], 2)
+                    self.assertTrue(any(w["phase"] == "launch_to_release" and w["sampled_tree"]["complete_points"]
+                                        for w in trace["memory_windows"]))
                     self.assertEqual(trace["context_snapshot_count"], 2)
                     self.assertEqual(trace["model_request_count"], 2)
                     self.assertGreater(trace["host_full_memory_observations"], 0)

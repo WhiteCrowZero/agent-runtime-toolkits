@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import gzip
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -91,7 +92,7 @@ class RealHarnessTests(unittest.TestCase):
                 coverage = result["coverage"]
                 self.assertEqual(coverage["cgroup_end_source"], "last_periodic_sample")
                 resources = instance / "resources"
-                lines = (resources / "container-samples.jsonl").read_text().splitlines()
+                lines = gzip.decompress((resources / "container-samples.jsonl.gz").read_bytes()).decode().splitlines()
                 self.assertEqual(coverage["cgroup_end_line"], len(lines))
                 self.assertFalse((resources / "cgroup-end.json").exists())
                 self.assertTrue((root / ".runtime/harnesses/mini-swe-agent" / archive.run_id / "observer.jsonl").is_file())
@@ -157,9 +158,9 @@ class RealHarnessTests(unittest.TestCase):
             settings = json.loads((archive.path / config["agent_config"]).read_bytes())
             self.assertEqual(settings["model"]["model_kwargs"]["api_base"], config["model"]["base_url"])
             self.assertIn(f"agent-runtime-toolkits.run={archive.run_id}", settings["environment"]["run_args"])
-            self.assertEqual(len((instance / "resources/host-samples.jsonl").read_text().splitlines()),
+            self.assertEqual(len(gzip.decompress((instance / "resources/host-samples.jsonl.gz").read_bytes()).decode().splitlines()),
                              coverage["host_sample_count"])
-            samples = (instance / "resources/container-samples.jsonl").read_text().splitlines()
+            samples = gzip.decompress((instance / "resources/container-samples.jsonl.gz").read_bytes()).decode().splitlines()
             resources = instance / "resources"
             receipt = json.loads((resources / "sampler-receipt.json").read_text())
             self.assertEqual(len(samples), receipt["samples"])
@@ -186,9 +187,9 @@ class RealHarnessTests(unittest.TestCase):
                 self.assertNotIn("collector_group", row)
             self.assertTrue(all(1 <= n <= len(samples) for tool in tools for n in tool["periodic_sample_lines"]))
             self.assertTrue(all("before" not in row and "after" not in row for row in events.values()))
-            self.assertEqual(archive.inspect()["manifest"]["harness_layout_version"], 3)
-            snapshots = {r["snapshot_id"]: r for r in map(json.loads, (
-                instance / "resources/tool-snapshots.jsonl").read_text().splitlines())}
+            self.assertEqual(archive.inspect()["manifest"]["harness_layout_version"], 4)
+            snapshots = {r["snapshot_id"]: r for r in map(json.loads, gzip.decompress((
+                instance / "resources/tool-snapshots.jsonl.gz").read_bytes()).decode().splitlines())}
             self.assertEqual(len(snapshots), 8)
             for call in tools:
                 pair = [snapshots[call[f"{side}_snapshot_id"]] for side in ("before", "after")]

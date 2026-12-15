@@ -7,6 +7,7 @@ from pathlib import Path
 from statistics import median, quantiles
 
 from agent_runtime_toolkits.archive.store import RunArchive
+from agent_runtime_toolkits.archive.streams import open_stream
 
 if __package__:
     from .measure_overhead import MODES
@@ -29,8 +30,8 @@ def paired(pairs):
 
 
 def samples(path):
-    if path.is_file():
-        with path.open("rb") as stream:
+    if path.is_file() or path.with_name(path.name+".gz").is_file():
+        with open_stream(path) as stream:
             for line in stream:
                 yield json.loads(line)
 
@@ -77,7 +78,7 @@ def measurements(data, row):
         for p in processes:
             identity = (p["pid"], p["create_time_s"])
             host[identity] = max(host.get(identity, 0), p["cpu_usec"])
-        if processes and all(p.get("pss_bytes") is not None for p in processes):
+        if processes and not point["skipped_processes"] and all(p.get("pss_bytes") is not None for p in processes):
             peak = max(peak or 0, sum(p["pss_bytes"] for p in processes))
     first = (
         json.loads((folder / "cgroup-start.json").read_bytes())

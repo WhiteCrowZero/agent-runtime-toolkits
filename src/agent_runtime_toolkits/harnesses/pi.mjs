@@ -1,4 +1,5 @@
 // Run via "node --import tsx" from the selected Pi source tree.
+import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -10,11 +11,13 @@ const [configPath, modelName, costLimit, task] = process.argv.slice(2);
 const config = JSON.parse(readFileSync(configPath, "utf8"));
 const runtime = dirname(configPath);
 const observer = new Observer();
+const sdkImport = observer.start("sdk_import");
 const source = resolve("packages/coding-agent/src");
 // The SDK omits the CLI bootstrap, including its environment proxy support.
 const { configureHttpDispatcher } = await import(pathToFileURL(join(source, "core/http-dispatcher.ts")));
 configureHttpDispatcher();
 const pi = await import(pathToFileURL(join(source, "index.ts")));
+observer.end(sdkImport);
 
 // Never propagate the provider key or toolkit control paths to Docker.
 const dockerEnv = { PATH: process.env.PATH, HOME: runtime };
@@ -34,6 +37,23 @@ function dockerTools(container) {
             const child = spawn("docker", ["exec", "-i", "-w", config.cwd, container, ...args],
                 { env: dockerEnv, signal });
             const output = [], errors = [];
+            if (observer.steps) {
+                const step = { argv: args, cwd: config.cwd, env: {}, output_mode: "split",
+                    stdin_b64: input == null ? null : Buffer.from(input).toString("base64") };
+                observer.steps.push(step);
+                for (const name of ["stdout", "stderr"]) {
+                    const hash = createHash("sha256");
+                    step[name + "_bytes"] = 0;
+                    child[name].on("data", chunk => {
+                        step[name + "_bytes"] += chunk.length;
+                        hash.update(chunk);
+                    });
+                    child.once("close", code => {
+                        step[name + "_sha256"] = hash.digest("hex");
+                        step.returncode = code;
+                    });
+                }
+            }
             let size = 0;
             child.stdout.on("data", onData ?? (chunk => {
                 size += chunk.length;
@@ -78,7 +98,16 @@ function dockerTools(container) {
             ...tool,
             execute(id, params, ...rest) {
                 const path = join(root, resolve(config.cwd, params.path));
-                return tool.execute(id, { ...params, path }, ...rest);
+                // Only SDK-generated mutation messages contain our virtual absolute path.
+                // Never rewrite file contents returned by read.
+                return Promise.resolve(tool.execute(id, { ...params, path }, ...rest)).then(result => {
+                    if (tool.name !== "read") {
+                        for (const item of result.content ?? []) {
+                            if (item.type === "text") item.text = item.text.replaceAll(path, remote(path));
+                        }
+                    }
+                    return result;
+                });
             },
         };
     });
@@ -117,12 +146,14 @@ async function run() {
     while (!existsSync(config.ready)) await sleep(50);
     observer.end(waiting);
 
+    const creating = observer.start("session_init");
     const customTools = dockerTools(container);
     const { session } = await pi.createAgentSession({
         cwd: config.cwd, modelRuntime, model, resourceLoader, settingsManager,
         sessionManager: pi.SessionManager.open(join(runtime, "session.jsonl"), runtime, config.cwd),
         tools: customTools.map(tool => tool.name), customTools,
     });
+    observer.end(creating);
     try {
         const agent = session.agent;
         agent.toolExecution = "sequential";
@@ -133,6 +164,7 @@ async function run() {
             limited = toolResults.length > 0 && (observer.turn >= config.stepLimit || observer.cost >= Number(costLimit));
             return limited;
         };
+        observer.end(observer.start("session_ready"));
         await session.prompt(task, { expandPromptTemplates: false });
         if (limited) return "LimitsExceeded";
         if (observer.stopReason !== "stop") {

@@ -5,10 +5,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+import psutil
+
 from agent_runtime_toolkits.archive.harness_layout import finalize_resources
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.docker_exec import DockerExecMonitor
+from agent_runtime_toolkits.collectors.environment import kernel_id
 from agent_runtime_toolkits.collectors.harness_trace import collect_trace
 from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
 from agent_runtime_toolkits.collectors.session import CollectionSession
@@ -112,6 +115,7 @@ class HarnessSession:
         self.issues = []
         self.sources = CollectionSession(archive, interval_ms, profile, self.issues, plugin)
         self.start_utc = None
+        self.kernel_relation = "unknown"
         self.baseline_ns = self.start_source = None
         self.limits_verified = self.terminal = False
         self.oom_killed = False
@@ -129,6 +133,11 @@ class HarnessSession:
         try:
             if self.sources.detailed:
                 self.monitor = DockerExecMonitor(container, since)
+                if type(self.monitor.process.pid) is int:
+                    try:
+                        self.sources.observers["docker_events_process"] = psutil.Process(self.monitor.process.pid)
+                    except psutil.Error:
+                        pass
         except OSError:
             self.issues.append("docker_events_unavailable")
         self.start_source = None
@@ -153,6 +162,9 @@ class HarnessSession:
             self.archive.write_json(f"instances/{self.instance}/resources/cgroup-start.json", initial)
             self.start_source = "on_demand"
         self.baseline_ns = time.monotonic_ns()
+        runner = kernel_id()
+        if runner and metadata.get("kernel_id"):
+            self.kernel_relation = "same_boot" if metadata["kernel_id"] == runner else "different_boot"
         self.start_utc = initial["t_utc_ns"]
         if metadata["container_id"] != container or metadata["pid"] != pid:
             raise DockerError("Cgroup reader observed a different task container")
@@ -214,13 +226,13 @@ class HarnessSession:
                 self.issues.append("docker_events_incomplete")
         self.sources.finish()
 
-    def finalize(self, secret: str, *, finished_ns: int, end_utc_ns: int, expect_model: bool):
+    def finalize(self, secret: str | tuple, *, finished_ns: int, end_utc_ns: int, expect_model: bool):
         count, measured, last, gap = _periodic(self.samples, self.issues, end_utc_ns)
         if self.sampler and (type(self.receipt.get("samples")) is not int or count != self.receipt["samples"]):
             self.issues.append("sampler_record_count_mismatch")
         report = self.sources.report(self.samples, self.receipt, self.start_utc, finished_ns, end_utc_ns, self.monitor)
         coverage = {
-            "collection": report,
+            "collection": report, "runner_daemon_kernel": self.kernel_relation,
             "container_observed": self.container is not None, "limits_verified": self.limits_verified,
             "cgroup_start_source": self.start_source,
             "cgroup_start_line": 1 if self.start_source == "first_periodic_sample" else None,
@@ -255,10 +267,12 @@ class HarnessSession:
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 coverage["trace"]["issues"].append("layout_organization_failed")
                 self.errors.append(f"Harness archive layout failed: {type(exc).__name__}")
-        actual = {"system": bool(report["sources"].get("system", {}).get("measured")),
+        actual = {"system": report["observed"].get("system", False),
                   "container": measured > 0, "host": coverage["host_process_sampling"],
                   "docker_events": self.monitor is not None and not self.monitor.issues,
-                  "plugin": bool(coverage["trace"].get("model_request_count"))}
+                  "plugin": bool(coverage["trace"].get("model_request_count") if expect_model else
+                                 coverage["trace"].get("tool_execution_count"))}
+        report.pop("observed")
         report["available"] = [key for key, value in actual.items() if value]
         report["missing"] = sorted(set(report["required"]) - set(report["available"]))
         complete = (self.limits_verified and self.terminal and not report["missing"]

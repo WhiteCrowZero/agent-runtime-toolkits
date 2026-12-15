@@ -76,10 +76,20 @@ class MiniSweAgentAdapter:
     def build_command(self, source: HarnessSource, *, task: str, model: str,
                       config_path: Path, cost_limit: float) -> tuple[str, ...]:
         bootstrap = (
-            "import runpy, sys; "
+            "import sys; "
             f"sys.path[:0] = {json.dumps([str(source.path / 'src'), str(Path(__file__).resolve().parents[2])])}; "
             "sys.argv[0] = 'mini'; "
-            "runpy.run_module('minisweagent.run.mini', run_name='__main__')"
+            "from agent_runtime_toolkits.collectors.boundaries import observer\n"
+            "with observer.span('sdk_import'):\n"
+            "    from minisweagent.run.mini import app\n"
+            "    from minisweagent.agents.default import DefaultAgent\n"
+            "if observer.path:\n"
+            "    save = DefaultAgent.save\n"
+            "    def observed_save(*args, **kwargs):\n"
+            "        with observer.span('trajectory_write'):\n"
+            "            return save(*args, **kwargs)\n"
+            "    DefaultAgent.save = observed_save\n"
+            "app()"
         )
         return (
             "uv", "run", "--project", str(source.path), "--locked", "--no-sync",

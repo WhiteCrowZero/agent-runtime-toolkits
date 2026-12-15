@@ -56,7 +56,10 @@ class RunArchive:
         now = datetime.now(timezone.utc)
         run_id = f"{now:%Y%m%dt%H%M%Sz}-{uuid4().hex}"
         archive = cls.open(data_root, f"{experiment_id}/{run_id}")
-        archive.path.mkdir(parents=True, exist_ok=False)
+        archive.path.mkdir(mode=0o700, parents=True, exist_ok=False)
+        before = time.monotonic_ns()
+        utc = datetime.now(timezone.utc)
+        after = time.monotonic_ns()
         archive.write_json("manifest.json", {
             "schema_version": 1,
             "experiment_id": experiment_id,
@@ -67,7 +70,8 @@ class RunArchive:
             "writer": writer_identity(),
             "phase_times": {},
             "created_at_utc": now.isoformat(),
-            "clock_anchor": {"t_mono_ns": time.monotonic_ns(), "utc": now.isoformat()},
+            "clock_anchor": {"t_mono_ns": (before + after) // 2, "utc": utc.isoformat(),
+                             "read_span_ns": after - before},
             "instances": instances,
             "artifacts": [],
             "coverage": {},
@@ -177,7 +181,8 @@ class RunArchive:
     def _evidence_hashes(self, names):
         hashes = {}
         for name in sorted(names):
-            if (name in ("collector.jsonl", "system.jsonl", "inputs.json", "result.json", "config.resolved.json")
+            if (name in ("collector.jsonl", "system.jsonl", "system.jsonl.gz", "inputs.json", "environment.json", "result.json", "config.resolved.json")
+                    or name.startswith("task/") or "/native/" in name
                     or name.startswith("replay/") or "/resources/" in name or "/trace/" in name):
                 with self._file(name).open("rb") as stream:
                     hashes[name] = file_digest(stream, "sha256").hexdigest()
@@ -254,17 +259,17 @@ class RunArchive:
         if "evidence_sha256" in manifest or "collector.jsonl" in names:
             if manifest.get("evidence_sha256") != self._evidence_hashes(names):
                 raise ArchiveError("Collection evidence digest mismatch")
-        if manifest.get("harness_layout_version") in (2, 3):
+        if manifest.get("harness_layout_version") in (2, 3, 4):
             from agent_runtime_toolkits.archive.harness_layout import verify_collection, verify_snapshots, verify_trace
             try:
                 count = 0
                 for entry in manifest["instances"]:
                     prefix = f"instances/{entry['instance_id']}"
-                    if f"{prefix}/resources/tool-snapshots.jsonl" not in names:
+                    if not {f"{prefix}/resources/tool-snapshots.jsonl{suffix}" for suffix in ("", ".gz")} & names:
                         raise ArchiveError("Missing snapshot stream in manifest")
-                    if manifest["harness_layout_version"] == 3:
+                    if manifest["harness_layout_version"] in (3, 4):
                         verify_trace(self._file(prefix))
-                        if "evidence_sha256" in manifest:
+                        if manifest["harness_layout_version"] == 4 and "evidence_sha256" in manifest:
                             result = self._read_json("result.json")
                             if result["collection_status"] == "complete":
                                 verify_collection(self._file(prefix), self.run_id, result["coverage"])

@@ -129,6 +129,7 @@ class ChatSession:
             raise ConfigError("Recorded timing requires replay")
         self.mode, self.reference, self.timing = mode, reference, timing
         self.stop = Event()
+        self.cpu_ns = None
         self.requests = self.hits = self.upstream = 0
         self.entries = []
         self.failed = self.server = self.thread = self.identity = None
@@ -185,7 +186,14 @@ class ChatSession:
                 check_response(entry["frames"], entry["streaming"])
         else:
             self.endpoint, self.secret = model.base_url + "/chat/completions", secret
-        self.thread = Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
+        def serve():
+            start = time.thread_time_ns()
+            try:
+                self.server.serve_forever(0.05)
+            finally:
+                self.cpu_ns = time.thread_time_ns() - start
+
+        self.thread = Thread(target=serve, daemon=True)
         self.thread.start()
 
     def match(self, key):
@@ -246,7 +254,7 @@ class ChatSession:
                 requests=self.requests,
                 hits=self.hits,
                 expected=len(self.entries),
-                upstream_requests=self.upstream,
+                upstream_requests=self.upstream, proxy_thread_cpu_ns=self.cpu_ns,
             ),
         )
         return status

@@ -5,17 +5,20 @@ import os
 import time
 from threading import Event, Thread
 
+import psutil
+
 from agent_runtime_toolkits.archive.store import ArchiveError
+from agent_runtime_toolkits.collectors.quality import SampleQuality
 from agent_runtime_toolkits.collectors.system import sample_system
 
 PROFILES = ("off", "basic", "standard", "diagnostic")
 
 
-def summarize(path, issues, source, interval_ms, start, end, *, utc=False):
+def summarize(path, issues, source, interval_ms, start, end, *, utc=False, diagnostic=False):
     """Read every row, keeping memory bounded even for long runs."""
     count = measured = duration = 0
     first = previous = gap = peak = kernel = None
-    missing = {}
+    quality = SampleQuality(source, diagnostic)
     if path.is_file():
         with path.open("rb") as stream:
             for line in stream:
@@ -28,8 +31,7 @@ def summarize(path, issues, source, interval_ms, start, end, *, utc=False):
                     if source == "system":
                         if row["seq"] != count + 1 or not row["cpu"] or not row["memory_bytes"]:
                             issues.append("system_incomplete")
-                        for name in row["unavailable"]:
-                            missing[name] = missing.get(name, 0) + 1
+
                     count += 1
                     if start is None or not start <= stamp <= end:
                         continue
@@ -38,9 +40,7 @@ def summarize(path, issues, source, interval_ms, start, end, *, utc=False):
                         peak = max(peak or 0, int(files["memory.current"]["text"]))
                         if files.get("memory.peak", {}).get("availability") == "ok":
                             kernel = max(kernel or 0, int(files["memory.peak"]["text"]))
-                        for name, item in files.items():
-                            if item["availability"] != "ok":
-                                missing[name] = missing.get(name, 0) + 1
+                    quality.observe(row)
                     if previous is not None:
                         if stamp <= previous:
                             issues.append(source + "_clock_regression")
@@ -61,6 +61,7 @@ def summarize(path, issues, source, interval_ms, start, end, *, utc=False):
     result = dict(
         samples=count,
         measured=measured,
+        window_start_ns=start, window_end_ns=end,
         expected=expected,
         coverage=coverage,
         requested_interval_ms=interval_ms,
@@ -69,7 +70,7 @@ def summarize(path, issues, source, interval_ms, start, end, *, utc=False):
         tail_gap_ns=tail,
         mean_interval_ns=(previous - first) // (measured - 1) if measured > 1 else None,
         read_duration_ns=duration if measured else None,
-        unavailable_counts=missing,
+        **quality.report(),
     )
     if source == "container":
         result.update(sampled_memory_max_bytes=peak, kernel_memory_peak_bytes=kernel)
@@ -84,6 +85,7 @@ class CollectionSession:
         self.issues = issues
         self.stop = Event()
         self.workers = {}
+        self.observers = {}
         self.cpu_ns = {}
         self.start_ns = None
         self.detailed = profile in ("standard", "diagnostic")
@@ -108,6 +110,9 @@ class CollectionSession:
 
     def start(self):
         if self.periodic:
+            self.observers["runner_process"] = psutil.Process()
+            if self.detailed:
+                self.observers["docker_events_process"] = None
             path = self.archive.path / "system.jsonl"
             self.register(
                 "system",
@@ -118,6 +123,7 @@ class CollectionSession:
                 self.interval_ms,
                 self.archive.run_id,
                 self.profile == "diagnostic",
+                self.observers,
             )
         self.start_ns = time.monotonic_ns()
         for _, thread in self.workers.values():
@@ -133,6 +139,7 @@ class CollectionSession:
 
     def report(self, samples, receipt, start_utc, end_ns, end_utc, monitor):
         sources = {}
+        receipts = {}
         required = (["system", "container"] if self.periodic else []) + (
             ["host", "docker_events"] if self.detailed else []
         )
@@ -141,7 +148,7 @@ class CollectionSession:
         with self.archive.jsonl("collector.jsonl") as append:
 
             def emit(name, scope, clock, cpu, rss, written, quality):
-                append(
+                receipts[name] = append(
                     dict(
                         schema_version=1,
                         run_id=self.archive.run_id,
@@ -156,7 +163,7 @@ class CollectionSession:
                 )
 
             for name, (path, _) in self.workers.items():
-                q = summarize(path, self.issues, name, self.interval_ms, self.start_ns, end_ns)
+                q = summarize(path, self.issues, name, self.interval_ms, self.start_ns, end_ns, diagnostic=self.profile == "diagnostic")
                 sources[name] = q
                 emit(
                     name,
@@ -168,7 +175,7 @@ class CollectionSession:
                     q,
                 )
             if self.periodic:
-                q = summarize(samples, self.issues, "container", self.interval_ms, start_utc, end_utc, utc=True)
+                q = summarize(samples, self.issues, "container", self.interval_ms, start_utc, end_utc, utc=True, diagnostic=self.profile == "diagnostic")
                 sources["container"] = q
                 written = sum(
                     f.stat().st_size
@@ -198,7 +205,8 @@ class CollectionSession:
         return dict(
             profile=self.profile,
             required=required,
-            sources=sources,
+            receipts=receipts,
+            observed={k: bool(v["measured"]) for k, v in sources.items()},
             units={
                 "clock": "ns",
                 "cpu_ticks_per_s": os.sysconf("SC_CLK_TCK"),

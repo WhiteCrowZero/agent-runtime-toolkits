@@ -76,6 +76,8 @@ def plan_tasks(path: Path, raw: dict):
         if v2:
             inputs[name] = sha256(config_path.read_bytes()).hexdigest()
             route["streaming"] = adapter.streaming
+            route["capabilities"] = dict(environment=sorted(adapter.capabilities),
+                                         observes_model=adapter.observes_model, observes_tools=adapter.observes_tools)
             try:
                 source = adapter.inspect_source(config.source_path)
                 route["harness_version"] = source.version

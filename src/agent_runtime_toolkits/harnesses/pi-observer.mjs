@@ -44,12 +44,30 @@ function contextSize(messages) {
     }
     return {
         message_count: messages.length, message_count_by_role: counts, message_bytes_by_role: sizes,
+        _tool_inputs: messages.filter(m => m.role === "tool" && m.tool_call_id && m.content != null)
+            .map(m => [m.tool_call_id, bytes(m.content)]),
         context_bytes: Object.values(sizes).reduce((a, b) => a + b, 0) + 2 + Math.max(0, messages.length - 1),
         encoding: "compact_json_utf8", scope: "prepared_messages",
     };
 }
 
+function residentBytes() {
+    try {
+        return process.memoryUsage.rss();
+    } catch {
+        return null;
+    }
+}
+
+function counters() {
+    const r = process.resourceUsage();
+    return { user_cpu_us: r.userCPUTime, system_cpu_us: r.systemCPUTime,
+        minor_faults: r.minorPageFault, major_faults: r.majorPageFault,
+        voluntary_switches: r.voluntaryContextSwitches, involuntary_switches: r.involuntaryContextSwitches };
+}
+
 export class Observer {
+    initial = new Map();
     turn = 0;
     cost = 0;
     executions = 0;
@@ -57,15 +75,21 @@ export class Observer {
     start(phase, parent = null, fields = {}) {
         if (!process.env.ART_BOUNDARIES) return null;
         const id = randomUUID().replaceAll("-", "");
+        const rss = residentBytes();
+        this.initial.set(id, counters());
         emit({ event_id: id, phase, source: "harness_plugin", parent_event_id: parent,
             turn_id: this.turn || null, request_id: this.turn ? this.turn + ".1" : null,
-            start_ns: now(), ...fields });
+            start_ns: now(), process_rss_start_bytes: rss, ...fields });
         return id;
     }
 
     end(id, fields = {}) {
         if (!id) return;
-        emit({ event_id: id, end_ns: now(), status: "ok", ...fields });
+        const end_ns = now(), delta = counters(), initial = this.initial.get(id);
+        if (!initial) return;
+        for (const key of Object.keys(delta)) delta[key] -= initial[key];
+        this.initial.delete(id);
+        emit({ event_id: id, end_ns, process_delta: delta, process_rss_end_bytes: residentBytes(), status: "ok", ...fields });
     }
 
     payload(payload, model) {
@@ -78,7 +102,7 @@ export class Observer {
             : { status: "unavailable" });
         this.first = null;
         this.requestStart = now();
-        this.request = this.start("model_request", this.modelTurn, { model, attempt: 1 });
+        this.request = this.start("model_request", this.modelTurn, { model, attempt: 1, streaming: true });
         return payload;
     }
 
@@ -109,7 +133,8 @@ export class Observer {
                 first_content_ns: this.first?.delay ?? null, first_content_event: this.first?.type ?? null,
                 usage_source: "pi_sdk", cache_source: "pi_sdk", status, response_id: msg.responseId, prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
                 completion_tokens: usage.output, total_tokens: usage.totalTokens, cached_tokens: usage.cacheRead,
-                reasoning_tokens: usage.reasoning, cost: usage.cost.total,
+                cache_write_tokens: usage.cacheWrite, usage_semantics: "sdk_normalized",
+                reasoning_tokens: usage.reasoning,
             });
             const calls = msg.content.filter(block => block.type === "toolCall").map(block => block.id);
             this.end(this.start("parse_actions", this.modelTurn), { tool_call_ids: calls });
@@ -123,13 +148,16 @@ export class Observer {
             this.before = await snapshot();
             this.beforeWait = now() - start;
             this.executions = 0;
+            this.steps = [];
             this.returncode = undefined;
             this.tool = this.start("tool_execute", this.dispatch, {
-                ...fields, before: this.before, command_bytes: bytes(event.args?.command ?? event.args ?? {}),
+                ...fields, before: this.before, command_bytes: event.args?.command == null ? null : bytes(event.args.command),
+                argument_bytes: bytes(event.args ?? {}),
             });
         } else if (event.type === "tool_execution_end") {
             const status = event.isError ? "error" : "ok";
-            this.end(this.tool, { status, returncode: this.returncode, docker_exec_expected: this.executions });
+            this.end(this.tool, { status, returncode: this.returncode, docker_exec_expected: this.executions,
+                exec_steps: this.steps, combined_output_bytes: this.steps.reduce((n, s) => n + s.stdout_bytes + s.stderr_bytes, 0) });
             const start = now();
             const after = await snapshot();
             this.end(this.dispatch, { status, before: this.before, before_wait_ns: this.beforeWait,

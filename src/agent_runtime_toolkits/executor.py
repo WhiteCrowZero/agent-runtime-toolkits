@@ -12,6 +12,7 @@ from tempfile import TemporaryFile
 from uuid import uuid4
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.archive.streams import pack_samples
 from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.environment import discover
 from agent_runtime_toolkits.collectors.harness_session import HarnessSession
@@ -44,13 +45,16 @@ def _terminate(process):
 
 class Attempt:
     def __init__(self, task: Task, root: Path, workspace: Path | None, harness_path: Path | None, batch: dict | None,
-                 chat: ChatSession | None = None):
+                 chat: ChatSession | None = None, *, tools=None):
+        self.runner_cpu_start = time.process_time_ns()
         self.task = task
         config = self.config = task.config
         self.chat = chat or ChatSession()
         self.replay_status = "not_applicable"
-        self.model, self.secret = load_model(config.project_root / ".env", offline=self.chat.mode == "replay")
-        self.adapter = get_adapter(config.harness_id)
+        self.tools = tools
+        self.model, self.secret = (None, "") if tools else load_model(
+            config.project_root / ".env", offline=self.chat.mode == "replay")
+        self.adapter = tools or get_adapter(config.harness_id)
         self.source = self.adapter.inspect_source(harness_path.resolve() if harness_path else config.source_path)
         if batch and "planned_cell" in batch:
             batch = dict(batch)
@@ -66,6 +70,7 @@ class Attempt:
         if self.workspace == Path("/"):
             raise ConfigError("Workspace must resolve to a writable directory")
         self.workspace.mkdir(parents=True, exist_ok=True)
+        self.empty_workspace = not any(self.workspace.iterdir())
         self.instance = config.harness_id
         self.archive = RunArchive.create(root, experiment, [{"instance_id": self.instance, "harness": self.instance}],
                                          backend="docker")
@@ -81,7 +86,7 @@ class Attempt:
         self.errors = []
         self.session = HarnessSession(self.archive, self.instance, self.runtime, self.recorder,
                                       config.collection_interval_ms, self.errors, config.collection_profile,
-                                      config.observe_plugin)
+                                      config.observe_plugin and (self.adapter.observes_model or self.adapter.observes_tools))
         self.engine = {}
         self.image = self.reader = self.process = None
         self.released_ns = self.launch_ns = None
@@ -94,17 +99,17 @@ class Attempt:
     def redact(self, data: bytes) -> bytes:
         if self.chat.token:
             data = data.replace(self.chat.token.encode(), b"[REDACTED]")
-        return data.replace(self.secret.encode(), b"[REDACTED]")
+        return data.replace(self.secret.encode(), b"[REDACTED]") if self.secret else data
 
     def prepare(self):
         config = self.config
-        self.runtime.mkdir(parents=True)
+        self.runtime.mkdir(mode=0o700, parents=True)
         (self.runtime / "global").mkdir()
         self.session.control.mkdir(parents=True)
         if self.adapter.observes_tools and self.session.sources.plugin:
             (self.session.snapshots / "pending").mkdir(parents=True)
         inputs = dict(self.task.inputs)
-        if not inputs.get("instruction_source"):
+        if not inputs.get("instruction_source") and not self.tools:
             inputs["task"] = self.redact(self.task.instruction.encode()).decode()
         self.archive.write_json("inputs.json", inputs)
         for name, data in self.task.files.items():
@@ -123,13 +128,20 @@ class Attempt:
                 **({"batch": self.batch} if self.batch else {}),
                 "harness_source": {"path": str(self.source.path), "version": self.source.version},
                 "agent_config": rel, "task_timeout_s": config.task_timeout_s,
-                "model_session": self.chat.metadata,
+                "model_session": self.chat.metadata if not self.tools else None,
+                "tool_source": self.tools.source.reference if self.tools else None,
+                "capabilities": {"environment": sorted(self.adapter.capabilities),
+                                 "observes_model": self.adapter.observes_model,
+                                 "observes_tools": self.adapter.observes_tools,
+                                 "initial_state": "image" if self.benchmark else
+                                     "empty_workspace" if self.empty_workspace else "external_workspace"},
                 "observe_plugin": self.session.sources.plugin,
                 "collection_profile": config.collection_profile,
                 "collection_interval_ms": config.collection_interval_ms,
-                "model_name": self.model.name, "model": asdict(self.model), "model_cost_limit": config.model_cost_limit,
+                "model_name": self.model.name if self.model else None,
+                "model": asdict(self.model) if self.model else None, "model_cost_limit": config.model_cost_limit,
                 "model_step_limit": config.model_step_limit, "resources": asdict(config.resources),
-                "resource_scope": "task_container", "budget_sources": self.task.budget_sources,
+                "resource_scope": "task_container", "budget_sources": ({k: "source_run" for k in self.task.budget_sources} if self.tools else self.task.budget_sources),
                 "streaming": self.adapter.streaming, "environment_image": config.environment_image,
                 "workspace": None if self.task.container_cwd else str(self.workspace), "smoke": self.task.smoke,
                 **({"container_cwd": self.task.container_cwd} if self.benchmark else {}),
@@ -142,7 +154,7 @@ class Attempt:
         if self.engine["cgroup_version"] != "2":
             raise DockerError("Harness runs require Docker cgroup v2")
         self.image = local_image(config.environment_image)
-        self.reader = local_image("python:3.12-slim") if self.benchmark else self.image
+        self.reader = local_image("python:3.12-slim") if self.benchmark or self.tools else self.image
 
         self.chat.start(self.archive, self.model, self.secret, self.task, self.workspace, self.source, self.image)
 
@@ -153,14 +165,14 @@ class Attempt:
             if name in os.environ:
                 base[name] = os.environ[name]
         env = self.adapter.build_environment(base_env=base, runtime_dir=self.runtime, config_path=self.agent_config,
-                                             model_name=self.model.name, api_key=self.chat.token or self.secret)
+                                             model_name=self.model.name if self.model else None, api_key=self.chat.token or self.secret)
         if self.chat.token:
             env.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT="1")
             if self.instance == "openhands":
                 env["ART_OPENHANDS_TAPE"] = self.chat.reference or self.archive.reference
         if self.session.sources.plugin:
             env.update(ART_BOUNDARIES=str(self.runtime / "observer.jsonl"), ART_TOOL_SNAPSHOTS=str(self.session.snapshots))
-        command = self.adapter.build_command(self.source, task=self.task.instruction, model=self.model.name,
+        command = self.adapter.build_command(self.source, task=self.task.instruction, model=self.model.name if self.model else None,
                                              config_path=self.agent_config, cost_limit=self.config.model_cost_limit)
         with self.recorder.span("launch"):
             self.process = subprocess.Popen(command, cwd=self.source.path, env=env, stdout=stdout, stderr=stderr,
@@ -229,6 +241,7 @@ class Attempt:
             self.exit_code = self.process.returncode
         self.finished_ns = time.monotonic_ns()
         self.end_utc_ns = time.time_ns()
+        self.runner_cpu_ns = time.process_time_ns() - self.runner_cpu_start
         try:
             self.session.finish()
             if self.session.oom_killed and self.execution not in ("timeout", "cancelled"):
@@ -262,12 +275,31 @@ class Attempt:
                            "local_image": asdict(self.image) if self.image else None,
                            **({"reader_image": asdict(self.reader) if self.reader else None} if self.benchmark else {})})
         released = self.released_ns is not None
-        coverage, complete = self.session.finalize(self.secret, finished_ns=self.finished_ns,
+        coverage, complete = self.session.finalize((self.secret, self.chat.token), finished_ns=self.finished_ns,
                                                    end_utc_ns=self.end_utc_ns,
                                                    expect_model=released and self.session.sources.plugin and self.adapter.observes_model)
         complete = complete and released
+        if self.tools:
+            self.replay_status = self.tools.check_result(archive, archive.path / self.native, self.validation)
+            if self.replay_status != "matched" and self.execution in ("completed", "exited_error"):
+                self.execution = "replay_failed"
+                self.errors.append("Tool replay: " + self.replay_status)
+        else:
+            trace = coverage["trace"]
+            reasons = trace.pop("_tool_replay_reasons", ["trace_unavailable"])
+            if not self.session.sources.plugin:
+                reasons.append("plugin_disabled")
+            if not complete or self.execution != "completed":
+                reasons.append("incomplete_run")
+            if self.benchmark:
+                if self.submission != "saved":
+                    reasons.append("missing_submission")
+            elif not self.empty_workspace or self.validation != "passed":
+                reasons.append("external_or_unvalidated_workspace")
+            trace["tool_replay"] = {"eligible": not reasons, "reasons": sorted(set(reasons))}
+
         warmup = bool(self.batch and self.batch["warmup"])
-        eligible = (self.session.sources.periodic and not warmup and not self.task.smoke and self.execution == "completed"
+        eligible = (not self.tools and self.session.sources.periodic and not warmup and not self.task.smoke and self.execution == "completed"
                     and self.validation == "passed" and complete)
         result = {
             "schema_version": 1, "execution_status": self.execution, "validation_status": self.validation,
@@ -276,6 +308,8 @@ class Attempt:
             "exit_code": self.exit_code, "signal": -self.exit_code if self.exit_code and self.exit_code < 0 else None,
             "flags": {"measurement_eligible": eligible, "smoke": self.task.smoke,
                       **({"warmup": warmup} if self.batch else {}), "task_oom_killed": self.session.oom_killed},
+            "runner": {"cpu_through_supervision_ns": self.runner_cpu_ns,
+                       "scope": "runner_process_including_threads"},
             "timing": {"run_wall_ns": self.finished_ns - self.started_ns,
                        "start_mono_ns": self.started_ns - self.anchor,
                        "end_utc_ns": self.end_utc_ns,
@@ -287,6 +321,8 @@ class Attempt:
         if self.benchmark:
             result["submission_status"] = self.submission
             result["harness_exit_status"] = self.adapter.exit_status(archive.path / self.native)
+        if archive._manifest().get("harness_layout_version") == 4:
+            result["packing"] = pack_samples(archive.path, self.instance)
         archive.write_json("result.json", result)
         artifacts = tuple(p.relative_to(archive.path).as_posix() for p in archive.path.rglob("*")
                           if p.is_file() and p != archive.path / "manifest.json")

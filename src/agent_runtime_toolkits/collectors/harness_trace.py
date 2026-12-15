@@ -1,5 +1,6 @@
 """Join external observation and optional plugin intervals for a single Harness process."""
 
+import base64
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -8,9 +9,12 @@ from pathlib import Path
 import re
 
 from agent_runtime_toolkits.archive.store import RunArchive
+from agent_runtime_toolkits.collectors.attribution import annotate_memory, link_contexts, memory_windows
+from agent_runtime_toolkits.collectors.quality import trace_quality
+from agent_runtime_toolkits.replay.steps import eligibility
 
 
-def _read_spans(path: Path, secret: str, issues: list) -> list[dict]:
+def _read_spans(path: Path, secret: str | tuple, issues: list) -> list[dict]:
     rows = {}
     if not path.is_file():
         return []
@@ -26,13 +30,22 @@ def _read_spans(path: Path, secret: str, issues: list) -> list[dict]:
             except (KeyError, TypeError, ValueError):
                 issues.append("invalid_boundary")
     # Redact after decoding, including JSON-escaped secrets.
-    def clean(value):
+    secrets = [s for s in (secret if isinstance(secret, tuple) else (secret,)) if s]
+    def clean(value, key=None):
         if isinstance(value, str):
-            return value.replace(secret, "[REDACTED]") if secret else value
+            if key == "stdin_b64":
+                try:
+                    decoded = base64.b64decode(value, validate=True)
+                except ValueError:
+                    return "[REDACTED]"
+                return "[REDACTED]" if any(s.encode() in decoded for s in secrets) else value
+            for s in secrets:
+                value = value.replace(s, "[REDACTED]")
+            return value
         if isinstance(value, list):
             return [clean(item) for item in value]
         if isinstance(value, dict):
-            return {k: clean(v) for k, v in value.items()}
+            return {(clean(k) if key == "env" else k): clean(v, k) for k, v in value.items()}
         return value
     return [clean(row) for row in rows.values()]
 
@@ -106,7 +119,8 @@ def _snapshot_id(control, name):
 
 
 _INTERVAL_FIELDS = {
-    "common_phase", "clock_mapping_error_ns", "kind", "phase", "source", "parent_event_id", "status", "error_type", "origin_t", "timing_quality",
+    "process_rss_start_bytes", "process_rss_end_bytes",
+    "process_delta", "common_phase", "clock_mapping_error_ns", "kind", "phase", "source", "parent_event_id", "status", "error_type", "origin_t", "timing_quality",
     "t_mono_ns", "start_mono_ns", "end_mono_ns", "duration_ns",
 }
 _JOIN_KEYS = {"event_id", "turn_id", "request_id", "tool_call_id"}
@@ -201,9 +215,9 @@ def _link_samples(calls, events, path: Path, utc_ns: int, issues: list[str], tas
                     samples_with_extra_process=sum(extra_process[lo:hi]) if task_pid is not None else None)
 
 
-def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str,
+def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str | tuple,
                   executions: list[dict], issues: list[str], task_pid: int | None = None) -> dict:
-    """Seal content-free, run-relative event streams. Raw resource snapshots stay independent."""
+    """Seal redacted, run-relative event streams. Raw resource snapshots stay independent."""
     anchor = archive.inspect()["manifest"]["clock_anchor"]
     utc = datetime.fromisoformat(anchor["utc"])
     utc_ns = int(utc.timestamp()) * 10**9 + utc.microsecond * 1000
@@ -220,10 +234,31 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     for request in requests:
         request.setdefault("first_content_ns", None)
         request.setdefault("first_content_event", None)
+        if request["first_content_ns"] is None:
+            request.setdefault("first_content_ns_reason", "no_content_delta" if request.get("streaming") else "non_streaming")
+        if request.get("usage_semantics") == "sdk_normalized":
+            # Pi fills missing provider counts with zero. Keep its actual ledger in the native session.
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens",
+                        "cache_write_tokens", "reasoning_tokens"):
+                if request.get(key) == 0:
+                    request[key] = None
+                    request[key + "_reason"] = "sdk_zero_or_missing"
         request.setdefault("usage_source", "sdk_response" if request.get("prompt_tokens") is not None else None)
         request.setdefault("cache_source", "prompt_tokens_details" if request.get("cached_tokens") is not None else None)
     contexts = [_take_details(row) for row in groups["context_measure"]]
+    for ctx in contexts:
+        if ctx.get("trajectory_bytes_at_request") is None:
+            ctx.setdefault("trajectory_bytes_at_request_reason", "not_written" if "trajectory_bytes_at_request" in ctx else "not_reported")
     calls = _tool_rows(groups, control)
+    docker = {e["event_id"]: e for e in groups["docker_exec"]}
+    for call in calls:
+        keys = [call["docker_exec_id"]] if "docker_exec_id" in call else call.get("docker_exec_ids", [])
+        steps = call.get("exec_steps") or call.get("outputs") or []
+        if keys and steps and [docker[k].get("returncode") for k in keys] != [s.get("returncode") for s in steps]:
+            issues.append("docker_exit_disagreement")
+    link_contexts(contexts, calls, events)
+    windows = memory_windows(events)
+    annotate_memory(events + windows, control / "host-samples.jsonl", anchor["t_mono_ns"])
     _link_samples(calls, groups["tool_execute"], control / "samples.raw.jsonl", utc_ns, issues, task_pid)
     for name, records in (("events", events), ("tool-calls", calls),
                           ("model-requests", requests), ("context-snapshots", contexts)):
@@ -239,14 +274,19 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
         issues.append("incomplete_interval")
     if any(not call["before_snapshot_id"] or not call["after_snapshot_id"] for call in calls):
         issues.append("missing_tool_snapshots")
+    if calls and any(not e.get("parent_event_id") for e in groups["docker_exec"]):
+        issues.append("unattributed_docker_exec")
     if any("docker_exec_id" not in call and "docker_exec_ids" not in call for call in calls):
         issues.append("unmatched_docker_exec")
     if any(c.get("observation_event_id") is None for c in calls):
         issues.append("missing_tool_observation")
     measured = {c["request_id"] for c in contexts if "message_count" in c}
-    if {r["request_id"] for r in requests} - measured:
+    if any(c.get("message_count") is None for c in contexts) or {r["request_id"] for r in requests} - measured:
         issues.append("missing_context")
     return {
+        **({"_tool_replay_reasons": eligibility(calls,groups["tool_execute"])} if instance != "tool-worker" else {}),
+        "memory_windows": windows,
+        "field_quality": trace_quality(requests, contexts, calls),
         "phase_union_ns": {phase: interval_union(rows) for phase, rows in groups.items() if rows},
         "plugin_snapshot_wait_ns": (sum(c["before_wait_ns"] + c["after_wait_ns"] for c in calls)
                                     if calls and all(type(c.get(k)) is int for c in calls

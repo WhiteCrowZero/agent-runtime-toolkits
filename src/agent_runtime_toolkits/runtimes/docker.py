@@ -84,6 +84,7 @@ def container_state(instance: str) -> dict[str, Any]:
 # The caller supplies an immutable container ID and daemon-side PID. Probe
 # paths are derived inside the daemon's PID and cgroup namespaces.
 CGROUP_READER = r"""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -147,7 +148,8 @@ def processes(files):
             if fields[19] != latest[19]:
                 raise ValueError("reused pid")
             stats.append({
-                "role": "Tool", "role_basis": "task_container_cgroup", **extra,
+                "role": "Environment" if int(identifier) == pid else "Tool",
+                "role_basis": "container_init" if int(identifier) == pid else "task_container_cgroup", **extra,
                 "pid": int(identifier), "parent_pid": int(fields[1]),
                 "name": head.partition(" (")[2],
                 "start_ticks": int(fields[19]), "thread_count": int(fields[17]),
@@ -172,7 +174,11 @@ def read_files(paths):
     return files
 
 def container_metadata():
-    return {"container_id": instance, **identity, "limits": read_files(limits)}
+    try:
+        kernel = sha256((proc / "sys/kernel/random/boot_id").read_bytes().strip()).hexdigest()
+    except OSError:
+        kernel = None
+    return {"container_id": instance, **identity, "limits": read_files(limits), "kernel_id": kernel}
 
 def snapshot():
     started = time.monotonic_ns()

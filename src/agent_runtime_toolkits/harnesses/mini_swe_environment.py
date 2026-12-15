@@ -1,5 +1,6 @@
 """Run the upstream Mini-SWE Docker environment under toolkit lifecycle control."""
 
+from hashlib import sha256
 from pathlib import Path
 import time
 
@@ -24,6 +25,14 @@ class ObservedDockerEnvironment(DockerEnvironment):
     def cleanup(self):
         """The toolkit removes this labeled container after the final snapshot."""
 
+    def _check_finished(self, output):
+        # Capture the decoded, newline-normalized value before Mini turns submission into an exception.
+        if observer.path and self._step is not None:
+            data = output["output"].encode()
+            self._step.update(output_bytes=len(data), output_sha256=sha256(data).hexdigest(),
+                              returncode=output["returncode"])
+        return super()._check_finished(output)
+
     def execute(self, action, cwd="", *, timeout=None):
         call_id = action.get("tool_call_id")
         with observer.span("tool_dispatch", tool_call_id=call_id, tool="bash") as dispatch:
@@ -33,11 +42,19 @@ class ObservedDockerEnvironment(DockerEnvironment):
             try:
                 with observer.span("tool_execute", tool_call_id=call_id, tool="bash",
                                    before=dispatch["before"], command_bytes=byte_count(action.get("command", ""))) as result:
+                    self._step = None
+                    if observer.path:
+                        self._step = dict(argv=[*self.config.interpreter, action.get("command", "")],
+                                          cwd=cwd or self.config.cwd, env=self.config.env,
+                                          timeout_s=timeout or self.config.timeout, output_mode="merged_text")
+                        result["exec_steps"] = [self._step]
+                        result["argument_bytes"] = byte_count({"command": action.get("command", "")})
                     try:
                         output = super().execute(action, cwd, timeout=timeout)
                     except Submitted:
                         # Mini raises before appending the output, then pads observations with -1.
-                        result.update(status="submitted", returncode=0)
+                        result.update(status="submitted", returncode=0,
+                                      combined_output_bytes=(self._step or {}).get("output_bytes"))
                         dispatch["status"] = "submitted"
                         raise
                     code = output.get("returncode")

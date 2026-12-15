@@ -61,16 +61,22 @@ CPU 时间可以跨核累加。阶段在时间上重叠时，使用区间交集�
 
 扰动实验先启动一次临时本地上游，录制两轮模型交互，随后关闭上游。每次回放使用新工作区、相同任务、镜像、模型输入和即时发送策略。按轮交替正序与逆序，每档预热一次，正式测量五对。主任务触页保持 16 MiB 并写文件，留出任务计算整数和并核对输出文件。主判据是 `run_wall_ns`，含启动与容器准备，另列放行到监督结束时长。参照档也会等待资源核验并采独立起止快照，因此估计值包含读取器启动方式差异。
 
-`journal.jsonl` 标明预热、配对编号和运行引用。报告列出尝试、执行并验证成功、采集和回放有效的次数。失败不进入配对差值，保留在分母。每对先计算绝对差和相对差，再报告中位数与包含端点法的四分位距。参照为零时只报告绝对差。主机 CPU 是按 PID 和启动时间汇总的最后可见累计量，短命进程可能漏采。主机峰值为当次采样中可见进程 PSS 均可读时的合计最大值。无主机采样时留空。容器 CPU 来自起止快照差，峰值取独立终态高水位。采集器 CPU 只合计有回执的周期源和订阅读取线程，RSS 仅对应常驻容器读取器。插件对照单独比较相同周期下开关语义观测的差异。
+`journal.jsonl` 标明预热、配对编号和运行引用。报告列出尝试、执行并验证成功、采集和回放有效的次数。失败不进入配对差值，保留在分母。每对先计算绝对差和相对差，再报告中位数与包含端点法的四分位距。参照为零时只报告绝对差。主机 CPU 是按 PID 和启动时间汇总的最后可见累计量，短命进程可能漏采。主机峰值仅统计未跳过进程且可见进程 PSS 均可读时的合计最大值。无主机采样时留空。容器 CPU 来自起止快照差，峰值取独立终态高水位。采集器 CPU 只合计有回执的周期源和订阅读取线程，RSS 仅对应常驻容器读取器。插件对照单独比较相同周期下开关语义观测的差异。
 
 候选标准档须有至少五个有效配对、所有正式尝试成功且各周期源覆盖率达到 95%，耗时相对增幅中位数不超过 10%。优先选择满足条件的 200 ms，若不满足则考察 500 ms。独立留出任务按相同判据复核。50 ms 用于诊断。门槛仅用于筛选本地试验配置，换设备、内核、任务或 SDK 后应重新验证。
 
 ## 6. 从一次工具执行追查采集证据
 
-以[运行记录](progress.md)中批次 `20261215t011320z-06081343eff741d5b85b1575adfda393` 的第 4 次尝试为例。在 `attempts.jsonl` 取 `reference`，打开 `runs/<reference>/instances/pi/`。
+以标准档下 Pi × SWE-bench Lite 的编辑动作为例。从批次的 `attempts.jsonl` 取该次尝试的 `reference`，打开 `runs/<reference>/instances/pi/`。
 
 1. 在 `trace/tool-calls.jsonl` 选取 `tool=edit`。用同一次运行、同一实例的 `event_id` 查 `trace/events.jsonl` 中的执行区间。用 `turn_id` 和 `request_id` 回查模型请求。重复的 `tool_call_id` 不能单独定位一次执行。
-2. 按 `before_snapshot_id` 和 `after_snapshot_id` 查 `resources/tool-snapshots.jsonl`，核验两条记录的 `tool_event_id`。以执行事件 ID 为 `parent_event_id` 查 Docker exec。这次编辑对应两次 exec，合计为一次工具执行。
-3. 按 `periodic_sample_lines` 取 `resources/container-samples.jsonl` 从 1 开始的第 6、7、8 行。检查进程的 PID 和 `start_ticks`。容器按 UTC 映射，时钟误差未知时保留不确定性。
-4. 对主机单调时钟事件，用 `origin_t.start_ns` 和 `origin_t.end_ns` 选取 `resources/host-samples.jsonl` 和运行根目录 `system.jsonl` 中的 `t_mono_ns`。此次执行持续约 610 ms，两条流各有 3 个点。短命工具可能没有落入区间的周期点，此时保留空集并检查前后快照。
+2. 按 `before_snapshot_id` 和 `after_snapshot_id` 查 `resources/tool-snapshots.jsonl.gz`，核验两条记录的 `tool_event_id`。以执行事件 ID 为 `parent_event_id` 查 Docker exec。这次编辑对应两次 exec，合计为一次工具执行。
+3. 解压 `resources/container-samples.jsonl.gz`，按 `periodic_sample_lines` 从 1 开始取行，检查进程的 PID 和 `start_ticks`。容器按 UTC 映射，时钟误差未知时保留不确定性。
+4. 对主机单调时钟事件，用 `origin_t.start_ns` 和 `origin_t.end_ns` 选取 `resources/host-samples.jsonl.gz` 和运行根目录 `system.jsonl.gz` 中的点。复算内存窗口时要包含整个读取区间。短命工具可能没有周期点，此时保留空集并检查前后快照。
 5. 用 `result.json` 的 `coverage.collection`、`coverage.trace.issues` 和根目录 `collector.jsonl` 检查来源、间隙和缺失原因。整机读数包含其他进程，容器也可能存在并行工作。仅凭区间重叠无法将计数增量全部归给该工具。
+
+## 7. 区分框架开销和工具负载
+
+先按镜像 ID、题面与输入摘要、工作目录、任务容器预算、机器、采样档位和周期分组。分别查看放行前、模型等待、工具执行及工具后的 `sampled_tree`，对照区间 CPU 增量。若进程树采样落空，回查快照只可解释任务组计数变化，不能据此推断框架进程内存。用 `next_context_bytes` 与后续请求大小、轨迹增长和 PSS/USS 变化核查上下文累积。整机回收、缺页、swap、PSI、限流和 OOM 是压力证据，需与运行器及采集器自身开销同时看。
+
+`replay-tools` 用于核验同一工具负载的执行结果和任务组开销。逐项核对输出和返回码、最终提交以及独立评分。需要保留调度、解析和上下文构建时，使用严格的模型响应回放。两种实验的启动、等待和工作进程不同，不能直接相减总耗时作为框架净开销。失败和分歧留在尝试分母中，按缺失原因筛选每项指标的可用样本。

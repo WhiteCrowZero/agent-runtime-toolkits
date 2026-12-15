@@ -1,10 +1,18 @@
 """Passive discovery for the scaffold's doctor command."""
 
 import os
+from hashlib import sha256
 from pathlib import Path
 import platform
 import shutil
 import sys
+
+
+def kernel_id():
+    try:
+        return sha256(Path("/proc/sys/kernel/random/boot_id").read_bytes().strip()).hexdigest()
+    except OSError:
+        return None
 
 
 def discover() -> dict[str, object]:
@@ -16,6 +24,9 @@ def discover() -> dict[str, object]:
     )
     return {
         "system": platform.system(),
+        "kernel_id": kernel_id(),
+        "logical_cpus": os.cpu_count(),
+        "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
         "release": platform.release(),
         "architecture": platform.machine(),
         "python": platform.python_version(),

@@ -18,6 +18,7 @@ def _usage(response):
         "provider_request_id": response.get("request_id"), "response_id": response.get("id"),
         "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
         "total_tokens": usage.get("total_tokens"), "cached_tokens": detail("prompt_tokens_details", "cached_tokens"),
+        "cache_write_tokens": detail("prompt_tokens_details", "cache_write_tokens"),
         "reasoning_tokens": detail("completion_tokens_details", "reasoning_tokens"),
     }
 
@@ -39,6 +40,9 @@ class ObservedLiteLLMModel(LitellmModel):
         return {"cost": cost}
 
     def query(self, messages, **kwargs):
+        if not observer.turn:
+            with observer.span("session_ready"):
+                pass
         observer.turn += 1
         self.attempt = 0
         observer.request_id = None

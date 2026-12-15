@@ -2,8 +2,10 @@
 
 import json
 import time
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
+
+import psutil
 
 
 def _memory(text):
@@ -66,14 +68,29 @@ def system_sample(proc=Path("/proc"), sys=Path("/sys"), *, diagnostic=False):
 
     collect("cpu", lambda: _cpu((proc / "stat").read_text()))
     collect("memory_bytes", lambda: _memory((proc / "meminfo").read_text()))
+    @cache
+    def vmstat():
+        return dict(map(str.split, (proc / "vmstat").read_text().splitlines()))
+
     collect(
         "swap_pages",
         lambda: {
             k: int(v)
-            for k, v in map(str.split, (proc / "vmstat").read_text().splitlines())
+            for k, v in vmstat().items()
             if k in ("pswpin", "pswpout")
         },
     )
+    collect("reclaim", lambda: {
+        k: int(v) for k, v in vmstat().items()
+        if k in ("pgfault", "pgmajfault", "oom_kill", "pgscan_direct", "pgscan_kswapd",
+                 "pgsteal_direct", "pgsteal_kswapd", "workingset_refault_anon", "workingset_refault_file")})
+    def zram():
+        paths = list((sys/"block").glob("zram*/mm_stat"))
+        if not paths:
+            raise FileNotFoundError
+        return {p.parent.name: dict(zip(("original_bytes", "compressed_bytes", "memory_used_bytes"),
+                                        map(int, p.read_text().split()[:3]), strict=True)) for p in paths}
+    collect("zram", zram)
     for kind in ("cpu", "memory", "io"):
         collect(kind + "_pressure", lambda: _psi((proc / "pressure" / kind).read_text()))
     collect("disk", disk)
@@ -93,11 +110,36 @@ def system_sample(proc=Path("/proc"), sys=Path("/sys"), *, diagnostic=False):
     return result
 
 
-def sample_system(path, stop, interval_ms, run_id, diagnostic):
+def _observer(process):
+    """Process totals include all threads. Never add thread CPU to these totals."""
+    try:
+        with process.oneshot():
+            cpu = process.cpu_times()
+            record = dict(pid=process.pid, create_time_s=process.create_time(),
+                          rss_bytes=process.memory_info().rss,
+                          user_cpu_us=round(cpu.user*1e6), system_cpu_us=round(cpu.system*1e6))
+            try:
+                io = process.io_counters()
+                record.update(read_bytes=io.read_bytes, write_bytes=io.write_bytes)
+            except (psutil.Error, OSError, AttributeError) as exc:
+                record["io_reason"] = type(exc).__name__
+        if process.is_running():
+            return record, None
+        return None, "exited_or_reused"
+    except (psutil.Error, OSError) as exc:
+        return None, type(exc).__name__
+
+
+def sample_system(path, stop, interval_ms, run_id, diagnostic, observers):
     with path.open("x", encoding="utf-8") as stream:
         seq = 0
         while not stop.is_set():
             row = system_sample(diagnostic=diagnostic)
+            for name, process in observers.copy().items():
+                row[name], reason = _observer(process) if process else (None, "not_active")
+                if reason:
+                    row["unavailable"][name] = reason
+            row["read_duration_ns"] = time.monotonic_ns() - row["t_mono_ns"]
             seq += 1
             stream.write(json.dumps(dict(row, schema_version=1, run_id=run_id, seq=seq)) + "\n")
             stream.flush()

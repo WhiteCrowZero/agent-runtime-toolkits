@@ -1,5 +1,6 @@
 """Sample a launched process and its descendants outside the measured tree."""
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,13 @@ def identity(pid, proc=Path("/proc"), *, diagnostic=False):
         except (OSError, StopIteration) as exc:
             info[name] = None
             info[name + "_reason"] = type(exc).__name__
+    try:
+        stat = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(") ")[2].split()
+        info.update(minor_faults=int(stat[7]), major_faults=int(stat[9]))
+    except (OSError, ValueError, IndexError) as exc:
+        for key in ("minor_faults", "major_faults"):
+            info[key] = None
+            info[key + "_reason"] = type(exc).__name__
     if diagnostic:
         try:
             info["io"] = {k: int(v) for k, v in (line.split(":") for line in
@@ -85,12 +93,12 @@ def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
             start = time.monotonic_ns()
             utc = time.time_ns()
             records = []
-            skipped = 0
+            reasons = Counter()
             try:
                 children = root.children(recursive=True)
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+            except (psutil.NoSuchProcess, psutil.AccessDenied) as exc:
                 children = []
-                skipped += 1
+                reasons[type(exc).__name__] += 1
             for process in (root, *children):
                 try:
                     with process.oneshot():
@@ -101,19 +109,29 @@ def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
                             "rss_bytes": process.memory_info().rss, "thread_count": process.num_threads(),
                         }
                     if instance_id is not None:
+                        record.update(user_cpu_us=round(cpu.user*1e6), system_cpu_us=round(cpu.system*1e6))
+                        try:
+                            cs = process.num_ctx_switches()
+                            record.update(voluntary_switches=cs.voluntary, involuntary_switches=cs.involuntary)
+                        except (psutil.Error, OSError) as exc:
+                            for key in ("voluntary_switches", "involuntary_switches"):
+                                record[key] = None
+                                record[key + "_reason"] = type(exc).__name__
                         record.update(process_memory(process.pid))
                         record.update(identity(process.pid, diagnostic=diagnostic))
+                        if instance_id == "tool-worker":
+                            record.update(role="Replay", role_basis="tool_worker_process_tree")
                         if not process.is_running():
-                            skipped += 1
+                            reasons["exited_or_reused"] += 1
                             continue
                     records.append(record)
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    skipped += 1
+                except (psutil.NoSuchProcess, psutil.AccessDenied) as exc:
+                    reasons[type(exc).__name__] += 1
             stream.write(json.dumps({
                 "source": "psutil", "scope": "harness_host_process_tree" if instance_id else "harbor_host_process_tree",
                 "instance_id": instance_id, "t_mono_ns": start, "t_utc_ns": utc,
                 "read_duration_ns": time.monotonic_ns() - start,
-                "root_pid": pid, "skipped_processes": skipped, "processes": records,
+                "root_pid": pid, "skipped_processes": sum(reasons.values()), "skipped_reasons": dict(reasons), "processes": records,
             }) + "\n")
             stream.flush()
             stop.wait(max(0, period - (time.monotonic_ns() - start) / 1_000_000_000))

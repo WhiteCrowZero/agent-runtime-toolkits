@@ -1,6 +1,7 @@
 """OpenHands SDK subprocess. Imported only by the external checkout's Python."""
 
 from collections import deque
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -10,12 +11,13 @@ import sys
 import time
 from uuid import NAMESPACE_URL, uuid5
 
-from openhands.sdk import LLM, Action, Agent, Conversation, Observation, Tool, ToolDefinition
-from openhands.sdk.event import ActionEvent
-from openhands.sdk.event.conversation_error import ConversationErrorEvent
-from openhands.sdk.tool import ToolExecutor, register_tool
-
 from agent_runtime_toolkits.collectors.boundaries import byte_count, context_size, observer, request_snapshot
+
+with observer.span("sdk_import"):
+    from openhands.sdk import LLM, Action, Agent, Conversation, Observation, Tool, ToolDefinition
+    from openhands.sdk.event import ActionEvent
+    from openhands.sdk.event.conversation_error import ConversationErrorEvent
+    from openhands.sdk.tool import ToolExecutor, register_tool
 
 
 class ObservedLLM(LLM):
@@ -24,6 +26,7 @@ class ObservedLLM(LLM):
     def generate(self, *args, **kwargs):
         observer.turn += 1
         observer.request_id = None
+        observer.attempt = 0
         with observer.span("model_turn") as turn:
             metrics = self.session_for(kwargs.get("call_context")).metrics
             before = metrics.accumulated_cost
@@ -45,16 +48,22 @@ class ObservedLLM(LLM):
             return response
 
     def _transport_call(self, *, messages, **kwargs):
-        observer.request_id = f"{observer.turn}.1"
+        observer.attempt += 1
+        observer.request_id = f"{observer.turn}.{observer.attempt}"
         with observer.span("context_measure") as context:
             if observer.path:
                 context.update(context_size(messages), tool_definition_bytes=byte_count(kwargs.get("tools") or []))
-        with observer.span("model_request", model=self.model, attempt=1) as request:
+                trajectory = observer.path.with_name("events.jsonl")
+                context["trajectory_bytes_at_request"] = trajectory.stat().st_size if trajectory.is_file() else None
+        with observer.span("model_request", model=self.model, attempt=observer.attempt) as request:
             response = super()._transport_call(messages=messages, **kwargs)
             usage = response.get("usage") or {}
             details = usage.get("prompt_tokens_details") or {}
             cached = details.get("cached_tokens") if isinstance(details, dict) else getattr(details, "cached_tokens", None)
-            request.update(response_id=response.id, cached_tokens=cached, **{key: usage.get(key) for key in
+            writes = details.get("cache_write_tokens") if isinstance(details, dict) else getattr(details, "cache_write_tokens", None)
+            completion = usage.get("completion_tokens_details") or {}
+            reasoning = completion.get("reasoning_tokens") if isinstance(completion, dict) else getattr(completion, "reasoning_tokens", None)
+            request.update(response_id=response.id, cache_write_tokens=writes, reasoning_tokens=reasoning, cached_tokens=cached, **{key: usage.get(key) for key in
                            ("prompt_tokens", "completion_tokens", "total_tokens")})
             return response
 
@@ -67,13 +76,16 @@ def run_shell(container, command):
     # Drain stdout and stderr without buffering unbounded task output on the host.
     output = bytearray()
     size = 0
+    digest = sha256()
     with subprocess.Popen(["docker", "exec", container, "sh", "-c", command],
                           env=docker_env(), stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         while chunk := process.stdout.read(65536):
             size += len(chunk)
+            if observer.path:
+                digest.update(chunk)
             output.extend(chunk[:32768 - len(output)])
-    return process.returncode, output, size
+    return process.returncode, output, size, digest.hexdigest()
 
 
 class ShellAction(Action):
@@ -85,7 +97,8 @@ class ShellObservation(Observation):
 
 
 class ShellExecutor(ToolExecutor[ShellAction, ShellObservation]):
-    def __init__(self, container):
+    def __init__(self, container, cwd):
+        self.cwd = cwd
         self.container = container
         self.calls = deque()
 
@@ -99,7 +112,11 @@ class ShellExecutor(ToolExecutor[ShellAction, ShellObservation]):
             try:
                 with observer.span("tool_execute", tool_call_id=call_id, tool="shell",
                                    before=dispatch["before"], command_bytes=byte_count(action.command)) as result:
-                    code, data, size = run_shell(self.container, action.command)
+                    code, data, size, digest = run_shell(self.container, action.command)
+                    if observer.path:
+                        result["argument_bytes"] = byte_count({"command": action.command})
+                        result["exec_steps"] = [dict(argv=["sh", "-c", action.command], cwd=self.cwd,
+                            env={}, output_mode="merged", output_bytes=size, output_sha256=digest, returncode=code)]
                     result.update(returncode=code, combined_output_bytes=size)
                     if code:
                         dispatch["status"] = result["status"] = "error"
@@ -148,7 +165,7 @@ def main(config_path, model, cost_limit, task):
     runtime = Path(config_path).parent
     config = json.loads(Path(config_path).read_bytes())
     api_key = os.environ.pop("ART_OPENHANDS_KEY")
-    executor = ShellExecutor(start_container(config))
+    executor = ShellExecutor(start_container(config), config["cwd"])
     register_tool(ShellTool.name, ShellTool.create(executor)[0])
     result = {"status": "Error", "reason": None}
 
@@ -157,7 +174,7 @@ def main(config_path, model, cost_limit, task):
             executor.calls.append(event.tool_call_id)
         if isinstance(event, ConversationErrorEvent):
             result["reason"] = event.code
-        with (runtime / "events.jsonl").open("a", encoding="utf-8") as stream:
+        with observer.span("trajectory_write"), (runtime / "events.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(event.model_dump_json() + "\n")
 
     try:
@@ -171,11 +188,13 @@ def main(config_path, model, cost_limit, task):
         # The SDK uses its conversation UUID as the provider's prompt_cache_key.
         tape = os.environ.pop("ART_OPENHANDS_TAPE", None)
         conversation_id = uuid5(NAMESPACE_URL, "art:" + tape) if tape else None
-        conversation = Conversation(agent=agent, workspace=workspace, callbacks=[record], visualizer=None,
+        with observer.span("session_init"):
+            conversation = Conversation(agent=agent, workspace=workspace, callbacks=[record], visualizer=None,
                                     conversation_id=conversation_id,
                                     max_iteration_per_run=config["stepLimit"], max_budget_per_run=float(cost_limit))
         try:
-            conversation.send_message(task)
+            with observer.span("session_ready"):
+                conversation.send_message(task)
             # SDK 1.68 auto-registers only exact LLM instances, skipping subclasses.
             # Include our observed model in the native per-run budget check.
             if llm.usage_id not in conversation.llm_registry.sessions:

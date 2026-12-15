@@ -1,15 +1,16 @@
 """Package stopped external Harness collectors, without changing their live protocol."""
 
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.archive.streams import open_stream
+from agent_runtime_toolkits.collectors.quality import SampleQuality, trace_quality
 from agent_runtime_toolkits.config import validate_id
 
-
-VERSION = 3
+VERSION = 4
 _FILES = {
     "container.json": "container.json",
     "host-samples.jsonl": "host-samples.jsonl",
@@ -28,7 +29,7 @@ _DETAILS = {
 
 
 def _rows(path):
-    with path.open(encoding="utf-8") as stream:
+    with open_stream(path) as stream:
         for line in stream:
             row = json.loads(line)
             if not isinstance(row, dict):
@@ -79,6 +80,15 @@ def verify_trace(folder: Path) -> None:
             raise ArchiveError(f"Missing detail rows in {name}")
 
 
+def _verify_fields(group, expected):
+    if type(expected) is not int or expected < 0 or group["expected"] != expected:
+        raise ArchiveError("Invalid observation denominator")
+    for field in group["fields"].values():
+        counts = [field["valid"], *field["missing"].values()]
+        if any(type(n) is not int or n < 0 for n in counts) or sum(counts) != expected:
+            raise ArchiveError("Invalid field coverage")
+
+
 def verify_collection(folder, run_id, coverage):
     """Check shared windows and per-source counts for complete serial collections."""
     root = folder.parents[1]
@@ -92,18 +102,41 @@ def verify_collection(folder, run_id, coverage):
         if row["seq"] != n or row["run_id"] != run_id or row["source"] in receipts:
             raise ArchiveError("Collector receipt identity mismatch")
         receipts[row["source"]] = row
-    for name, quality in report["sources"].items():
+    trace = coverage["trace"]
+    for group, count in (("tool", "tool_execution_count"), ("request", "model_request_count"),
+                         ("context", "context_snapshot_count")):
+        _verify_fields(trace["field_quality"][group], trace[count])
+    details = folder / "trace"
+    if trace["field_quality"] != trace_quality(_rows(details/"model-requests.jsonl"),
+                                              _rows(details/"context-snapshots.jsonl"), _rows(details/"tool-calls.jsonl")):
+        raise ArchiveError("Field coverage differs from trace details")
+    if set(report["receipts"]) != set(receipts) or set(report["required"]) - {"plugin"} - receipts.keys():
+        raise ArchiveError("Collector index mismatch")
+    for name, seq in report["receipts"].items():
+        if receipts[name]["seq"] != seq:
+            raise ArchiveError("Invalid collector sequence")
+        if name not in files:
+            continue
         receipt = receipts[name]
-        if any(receipt.get(k) != v for k, v in quality.items()):
-            raise ArchiveError("Collector coverage disagrees with receipt")
+        _verify_fields(receipt["sample_fields"], receipt["measured"])
+        if name != "system":
+            _verify_fields(receipt["process_fields"], receipt["process_fields"]["expected"])
+        if receipt["coverage"] < .95 or not receipt["measured"]:
+            raise ArchiveError("Incomplete sampling window")
         count = 0
+        actual = SampleQuality(name, report["profile"] == "diagnostic")
+        time_key = "t_utc_ns" if name == "container" else "t_mono_ns"
         for count, row in enumerate(_rows(files[name]), 1):
+            if receipt["window_start_ns"] <= row[time_key] <= receipt["window_end_ns"]:
+                actual.observe(row)
             if (name == "system" and (row["run_id"] != run_id or row["seq"] != count)
                     or name == "host" and row["instance_id"] != folder.name):
                 raise ArchiveError("Invalid sample identity")
-        if count != quality["samples"]:
+        if any(receipt[k] != v for k, v in actual.report().items()):
+            raise ArchiveError("Field coverage differs from measured samples")
+        if count != receipt["samples"]:
             raise ArchiveError("Unexpected sample count")
-    maximum = report["sources"].get("container", {}).get("samples", 0)
+    maximum = receipts.get("container", {}).get("samples", 0)
     for call in _rows(folder / _CALLS):
         lines = call.get("periodic_sample_lines", [])
         if lines != sorted(set(lines)) or any(type(n) is not int or not 1 <= n <= maximum for n in lines):
