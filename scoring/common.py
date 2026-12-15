@@ -21,9 +21,10 @@ def verified_run(path: Path):
     if "submission_type" in inputs and not hashes:
         raise ValueError("Missing submission digest")
     if hashes:
-        expected = {"app_tar": {"submission/app.tar"},
+        expected = {"summary_csv": {"submission/summary.csv"},
+                    "app_tar": {"submission/app.tar"},
                     "git_patch": {"submission/model.patch", "submission/baseline.json"}}
-        if not expected.get(inputs.get("submission_type"), set()) <= hashes.keys():
+        if inputs.get("submission_type") not in expected or not expected[inputs["submission_type"]] <= hashes.keys():
             raise ValueError("Incomplete submission manifest")
     return run, inputs, hashes
 

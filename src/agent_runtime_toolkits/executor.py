@@ -103,8 +103,10 @@ class Attempt:
         self.session.control.mkdir(parents=True)
         if self.adapter.observes_tools and self.session.sources.plugin:
             (self.session.snapshots / "pending").mkdir(parents=True)
-        self.archive.write_json("inputs.json", {"task": self.redact(self.task.instruction.encode()).decode(),
-                                                **self.task.inputs})
+        inputs = dict(self.task.inputs)
+        if not inputs.get("instruction_source"):
+            inputs["task"] = self.redact(self.task.instruction.encode()).decode()
+        self.archive.write_json("inputs.json", inputs)
         for name, data in self.task.files.items():
             self.archive.write_bytes(f"task/{name}", data)
         rel = None

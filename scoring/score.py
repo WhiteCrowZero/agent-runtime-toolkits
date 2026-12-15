@@ -17,7 +17,7 @@ def score(path: Path, lite_python: Path = LITE) -> dict:
     if not hashes:
         raise ValueError("Archive has no submission hashes. Use the legacy dataset script explicitly.")
     if inputs.get("dataset") == "terminal-bench-2.1" and inputs.get("task_id") == "log-summary-date-ranges":
-        kind, script, python = "app_tar", "tb21_log_summary", sys.executable
+        kind, script, python = "summary_csv", "tb21_log_summary", sys.executable
     elif inputs.get("dataset") == "swe-bench-lite":
         kind, script, python = "git_patch", "swe_lite", lite_python
     else:

@@ -63,7 +63,7 @@ def load_task(base: Path, spec: dict) -> TaskSpec:
     files = {"instance.json": json.dumps(row, indent=2).encode()}
     return TaskSpec(spec["dataset"], instance, row["problem_statement"], image, "/testbed", files,
                     spec["task_timeout_s"], "git_patch", "swe_lite",
-                    metadata={"split": "test", "repo": row["repo"], "base_commit": row["base_commit"],
+                    metadata={"instruction_source": "task/instance.json#problem_statement", "split": "test", "repo": row["repo"], "base_commit": row["base_commit"],
                               "test_sha256": spec["test_sha256"]})
 
 

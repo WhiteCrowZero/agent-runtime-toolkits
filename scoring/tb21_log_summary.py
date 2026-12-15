@@ -4,22 +4,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tarfile
 
 from common import finish, open_run
 
 
 def submission(run: Path) -> bytes | None:
-    path = run / "submission/app.tar"
-    if not path.exists():
-        return (run / "validation/summary.csv").read_bytes()  # Earlier inline runs
-    with tarfile.open(path, "r|") as files:
-        for item in files:
-            if item.name.removeprefix("./") == "app/summary.csv":
-                if not item.isfile() or item.size > 65536:
-                    return None
-                return files.extractfile(item).read()
-    return None
+    payload = (run / "submission/summary.csv").read_bytes()
+    return payload if 0 < len(payload) <= 65536 else None
 
 
 def score(run: Path, tests: Path, out: Path) -> dict:

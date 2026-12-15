@@ -111,7 +111,7 @@ model_step_limit = 12
                 archive.transition("finalizing")
                 archive.write_json("result.json", {"submission_status": "saved", "validation_status": "not_run",
                                                    "execution_status": "completed"})
-                archive.seal(("config.resolved.json", "environment.json", "inputs.json", "result.json", "submission/app.tar"))
+                archive.seal(("config.resolved.json", "environment.json", "inputs.json", "result.json", "submission/summary.csv"))
                 before = (archive.path / "manifest.json").read_bytes()
                 result = subprocess.run(["python3", ROOT / "scoring/tb21_log_summary.py", archive.path,
                                          "--tests", source / "tests"], capture_output=True, text=True)

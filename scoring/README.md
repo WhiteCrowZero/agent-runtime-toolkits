@@ -15,7 +15,7 @@ python3 scoring/score.py "runs/$experiment_id/batches/$batch_id"
 
 ## TB2.1 日志题
 
-仅支持 `log-summary-date-ranges`。首次构建评分镜像时需要下载依赖。评分时从提交 tar 流中读取不超过 64 KiB 的普通文件 `summary.csv`，使用独立断网容器执行两项原题测试。用 `--tests` 指定迁移后的原题 tests 目录。
+仅支持 `log-summary-date-ranges`。首次构建评分镜像时需要下载依赖。新归档直接导出 `submission/summary.csv`。导出仅接受普通非符号链接文件，最多保存 65537 字节以检测超限。评分拒绝缺失、长度为零或超过 64 KiB 的提交。对合格提交使用独立断网容器执行两项原题测试。用 `--tests` 指定迁移后的原题 tests 目录。
 
 ```bash
 docker build --pull=false -t agent-runtime-toolkits/tb21-log-verifier:1 benchmarks/tb21
