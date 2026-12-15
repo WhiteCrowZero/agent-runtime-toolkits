@@ -17,7 +17,7 @@ runs/<experiment_id>/
     inputs.json
     result.json
     collector.jsonl
-    system.jsonl.gz
+    system.jsonl
     instances/<instance_id>/
       native/
         agent-config.resolved.yaml
@@ -31,9 +31,9 @@ runs/<experiment_id>/
         tool-calls.jsonl
       resources/
         container.json
-        host-samples.jsonl.gz
-        container-samples.jsonl.gz
-        tool-snapshots.jsonl.gz
+        host-samples.jsonl
+        container-samples.jsonl
+        tool-snapshots.jsonl
         cgroup-end.json
         sampler-receipt.json
 ```
@@ -102,9 +102,9 @@ runs/<experiment_id>/
 | `native/events.jsonl`、`native/exit.json` | OpenHands SDK 事件流及退出记录。后者含适配器状态 `status`、SDK 停止原因 `reason`、模型轮数 `turns` 和可用时的累计费用 `cost`（美元）。SDK 的 `finish` 不产生容器工具快照。 |
 | `native/stdout.log`、`native/stderr.log` | 进程的标准输出和错误输出，供诊断。原生文件可能包含相交内容，分析时不将其另计为调用。 |
 | `resources/container.json` | 容器 ID、初始 PID、目标与采集器 cgroup 路径和一次实读的 `limits`。 |
-| `resources/host-samples.jsonl.gz` | psutil 从启动进程向下遍历当时仍能观察到的后代。外部 Harness 使用 `scope=harness_host_process_tree`，按 `pid` 和 `create_time_s` 识别进程。Mini 的样本包含 uv、Python 和可见的 Docker CLI 子进程。 |
-| `resources/container-samples.jsonl.gz` | 任务容器 cgroup 周期样本，采集器在组外。默认 200 ms。原始计数器、可用性和可见进程保留。 |
-| `resources/tool-snapshots.jsonl.gz` | 同一常驻采集器按请求另取的原始快照。引用由工具记录给出，独立于周期样本计数。 |
+| `resources/host-samples.jsonl` | psutil 从启动进程向下遍历当时仍能观察到的后代。外部 Harness 使用 `scope=harness_host_process_tree`，按 `pid` 和 `create_time_s` 识别进程。Mini 的样本包含 uv、Python 和可见的 Docker CLI 子进程。 |
+| `resources/container-samples.jsonl` | 任务容器 cgroup 周期样本，采集器在组外。默认 200 ms。原始计数器、可用性和可见进程保留。 |
+| `resources/tool-snapshots.jsonl` | 同一常驻采集器按请求另取的原始快照。引用由工具记录给出，独立于周期样本计数。 |
 | `resources/cgroup-end.json` | Harness 退出后、清理任务容器前独立读取的动态终态。读不到时不生成。 |
 | `resources/cgroup-start.json` | 仅在周期启动失败、按需补采起点成功时生成。 |
 | `resources/sampler-receipt.json` | 常驻采集器的实际样本数 `samples`、停止原因 `stop_reason`、CPU 时间和峰值 RSS。 |
@@ -115,7 +115,7 @@ runs/<experiment_id>/
 
 **固定预算。** `config.resolved.json.resources` 记录请求值。启动时在任务容器的 cgroup 读取一次 `cpu.max`、`memory.max`、`memory.swap.max`、`pids.max`，把内核原文与可用性写入 `resources/container.json` 的 `limits`，核对结果放在 `result.json` 的 `coverage.limits_verified`。之后的周期、工具和结束采样均跳过这四项。运行中外部调整限额不会被跟踪。`memory.peak`、`pids.peak` 等动态高水位仍按时间采集。
 
-**起止引用。** 查看 `result.json` 中的 `coverage`。通常 `cgroup_start_source=first_periodic_sample`，`cgroup_start_line=1`。独立补采的起点或独立采到的终态标为 `on_demand`。终态不可读时，`cgroup_end_source=last_periodic_sample` 和 `cgroup_end_line` 引用最后一条有效周期记录，采集标为部分完成。无可用读数时来源与行号留空。引用均指向 `resources/container-samples.jsonl.gz`，不复制样本。数值相等的独立读数仍各自保留。
+**起止引用。** 查看 `result.json` 中的 `coverage`。通常 `cgroup_start_source=first_periodic_sample`，`cgroup_start_line=1`。独立补采的起点或独立采到的终态标为 `on_demand`。终态不可读时，`cgroup_end_source=last_periodic_sample` 和 `cgroup_end_line` 引用最后一条有效周期记录，采集标为部分完成。无可用读数时来源与行号留空。引用均指向 `resources/container-samples.jsonl`，不复制样本。数值相等的独立读数仍各自保留。
 
 **快速关联。** 多个运行一起分析时，先按 `run_id` 和 `instance_id` 分组，再按下列键关联。工具 ID 可重复，同一次执行的稳定标识为 `event_id`。
 
@@ -125,12 +125,12 @@ runs/<experiment_id>/
 | `dispatch_event_id`、`docker_exec_id`、`observation_event_id` | 分别关联 `trace/events.jsonl` 的调度、Docker 执行和回执格式化区间。关联失败时可缺失 |
 | `docker_exec_expected`、`docker_exec_ids` | Pi 记录实际发起的 exec 次数。仅一次时沿用 `docker_exec_id`。零次或多次时，数量吻合且各执行区间均唯一归属于该工具才写入 ID 数组。一次 edit 通常包含读和写两个区间。 |
 | `request_id` | 同一次模型请求及其上下文，可进一步按 `turn_id` 组合重试 |
-| `before_snapshot_id`、`after_snapshot_id` | `resources/tool-snapshots.jsonl.gz` 的 `snapshot_id`，分别对应 `boundary=before`、`after` |
-| `periodic_sample_lines` | `resources/container-samples.jsonl.gz` 中从 1 起算的行号 |
+| `before_snapshot_id`、`after_snapshot_id` | `resources/tool-snapshots.jsonl` 的 `snapshot_id`，分别对应 `boundary=before`、`after` |
+| `periodic_sample_lines` | `resources/container-samples.jsonl` 中从 1 起算的行号 |
 
 **工具快照流。** 一行对应一次快照，外层含 `seq`、运行和实例 ID、快照 ID、关联的工具事件、调用、轮次、请求和边界。完整原始对象保留在 `snapshot`，例如 `snapshot.files["memory.current"].text`。按 `snapshot.t_mono_ns` 及快照 ID 排序。以关联键为准，行的相邻关系不能证明配对。无工具时该流为空。未收到回执的调用对应 ID 为 null，迟到且无法关联的快照保留原值，关联字段为 null。
 
-运行中的 `control/` 用于采集同步。每次请求仍通过单文件原子发布确认。停止采集后，以 gzip 级别 1 压缩四条高频流。压缩写入成功后替换原文件，按解压后的行序引用。`result.packing` 记录每个文件的压缩前后大小以及整体打包的 CPU 和墙钟纳秒，均在监督窗口之外。封存前核对快照集合、原始内容、关联键与顺序，再发布 JSONL 并清理已经核对的临时文件。快照核对失败时保留单文件，标记采集不完整。异常中断时检查 `control/` 以及 `coverage.trace.issues`。正常封存的 `manifest.tool_snapshot_count` 含未关联记录。封存前和 CLI `verify` 均检查明细与时间线的对应关系、快照行数、顺序和工具引用，原始内容的逐条比对只在封存前执行。
+运行中的 `control/` 用于采集同步。每次请求仍通过单文件原子发布确认。整机、主机、容器周期采样和工具快照均以未压缩的 JSONL 保存，行号直接对应文件中的行序。封存前核对快照集合、原始内容、关联键与顺序，再发布 JSONL 并清理已经核对的临时文件。快照核对失败时保留单文件，标记采集不完整。异常中断时检查 `control/` 以及 `coverage.trace.issues`。正常封存的 `manifest.tool_snapshot_count` 含未关联记录。封存前和 CLI `verify` 均检查明细与时间线的对应关系、快照行数、顺序和工具引用，原始内容的逐条比对只在封存前执行。
 
 **主机内存。** 所有值以字节保存。保留 `rss_bytes`，从 Linux `/proc/<pid>/status` 取 `rss_anon_bytes`、`rss_file_bytes`、`rss_shmem_bytes`。从 `smaps_rollup` 取 `pss_bytes`，以 Private_Clean、Private_Dirty 和可用的 Private_Hugetlb 之和计算 `uss_bytes`。`swap_bytes` 优先取 rollup 的 Swap，缺少时使用 status 的 VmSwap，`swap_source` 区分口径。无法读取的项为 null，`memory_availability` 按来源标明原因。进程退出或权限不足时保留可读项。读取并非原子操作，`read_duration_ns` 记录遍历时间。RSS 包含共享页，容器限制仅约束任务容器，主机和容器分别分析。
 
@@ -180,10 +180,10 @@ runs/<experiment_id>/
 | 文件或字段 | 口径 |
 |---|---|
 | `config.resolved.json.collection_profile`、`observe_plugin` | 请求档位及实际插件开关。默认 standard，间隔取 Harness TOML。off 保留容器放行核验、独立起止快照、运行器事件和原生产物，作为无常驻采样参照。basic 增加整机和容器周期采样。standard 再增加进程树、Docker 事件、模型与工具观测。diagnostic 再取逐核时钟计数和进程 I/O。显式关闭插件用于扰动对照。 |
-| `system.jsonl.gz` | 每行带 `run_id`、`seq`、主机单调时钟和 UTC 纳秒、读取耗时。作用域为运行器可见的 Linux 主机或来宾。CPU 为 /proc/stat 累计 ticks，内存单位为字节，交换计数为页。PSI 平均值为百分比、total 为微秒。磁盘按设备保留读写字节，网络按接口保留收发字节。分区与磁盘不可直接相加。频率 kHz，温度毫摄氏度。不可读时字段为 null，`unavailable` 记录原因。 |
+| `system.jsonl` | 每行带 `run_id`、`seq`、主机单调时钟和 UTC 纳秒、读取耗时。作用域为运行器可见的 Linux 主机或来宾。CPU 为 /proc/stat 累计 ticks，内存单位为字节，交换计数为页。PSI 平均值为百分比、total 为微秒。磁盘按设备保留读写字节，网络按接口保留收发字节。分区与磁盘不可直接相加。频率 kHz，温度毫摄氏度。不可读时字段为 null，`unavailable` 记录原因。 |
 | `collector.jsonl` | 每个已启用的周期来源和 Docker 订阅各一条回执，off 为空文件。主机与整机线程记录线程 CPU 纳秒。Docker 事件只计订阅读取线程。容器读取器记录自身进程 CPU 和峰值 RSS。线程共用地址空间，独占 RSS 留空。写入字节为采集文件逻辑大小，未计临时请求、归档重排或文件系统放大。回执的生命周期可延伸至收尾。 |
 | `result.json.coverage.collection` | `required/available/missing` 表示档位要求和来源可用性。`receipts` 用来源名称索引根目录 `collector.jsonl` 的行号，从 1 开始。插件质量在 `coverage.trace`。 |
-| `resources/host-samples.jsonl.gz`、`resources/container-samples.jsonl.gz` | 主机进程用 PID 和创建时间识别，按启动进程树标为 Harness。容器使用 daemon PID、start_ticks 和容器元数据中的 cgroup，容器初始进程标为 Environment，其他成员标为 Tool，纯工具回放的主机进程树标为 Replay。角色描述归属范围，不能定位到具体命令。PID 命名空间和诊断 I/O 不可读时保留原因。容器成员读取失败或 PID 被复用时留在 skipped_processes。process_count 和 thread_count 分别来自 cgroup.procs 和 cgroup.threads，pids.current 独立保留。 |
+| `resources/host-samples.jsonl`、`resources/container-samples.jsonl` | 主机进程用 PID 和创建时间识别，按启动进程树标为 Harness。容器使用 daemon PID、start_ticks 和容器元数据中的 cgroup，容器初始进程标为 Environment，其他成员标为 Tool，纯工具回放的主机进程树标为 Replay。角色描述归属范围，不能定位到具体命令。PID 命名空间和诊断 I/O 不可读时保留原因。容器成员读取失败或 PID 被复用时留在 skipped_processes。process_count 和 thread_count 分别来自 cgroup.procs 和 cgroup.threads，pids.current 独立保留。 |
 | `collector.jsonl` 中的 container 行 | `sampled_memory_max_bytes` 是周期点中的 memory.current 最大值，`kernel_memory_peak_bytes` 是测量窗口内读到的内核历史高水位。终态独立快照仍可回查。容器网络计数属于对应网络命名空间。 |
 | `manifest.artifacts` | 保存文件相对路径。新归档不保存本地文件内容摘要。`verify` 检查清单、文件存在性和适用的采集结构，忽略历史摘要。 |
 

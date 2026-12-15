@@ -70,9 +70,9 @@ CPU 时间可以跨核累加。阶段在时间上重叠时，使用区间交集�
 以标准档下 Pi × SWE-bench Lite 的编辑动作为例。从批次的 `attempts.jsonl` 取该次尝试的 `reference`，打开 `runs/<reference>/instances/pi/`。
 
 1. 在 `trace/tool-calls.jsonl` 选取 `tool=edit`。用同一次运行、同一实例的 `event_id` 查 `trace/events.jsonl` 中的执行区间。用 `turn_id` 和 `request_id` 回查模型请求。重复的 `tool_call_id` 不能单独定位一次执行。
-2. 按 `before_snapshot_id` 和 `after_snapshot_id` 查 `resources/tool-snapshots.jsonl.gz`，核验两条记录的 `tool_event_id`。以执行事件 ID 为 `parent_event_id` 查 Docker exec。这次编辑对应两次 exec，合计为一次工具执行。
-3. 解压 `resources/container-samples.jsonl.gz`，按 `periodic_sample_lines` 从 1 开始取行，检查进程的 PID 和 `start_ticks`。容器按 UTC 映射，时钟误差未知时保留不确定性。
-4. 对主机单调时钟事件，用 `origin_t.start_ns` 和 `origin_t.end_ns` 选取 `resources/host-samples.jsonl.gz` 和运行根目录 `system.jsonl.gz` 中的点。复算内存窗口时要包含整个读取区间。短命工具可能没有周期点，此时保留空集并检查前后快照。
+2. 按 `before_snapshot_id` 和 `after_snapshot_id` 查 `resources/tool-snapshots.jsonl`，核验两条记录的 `tool_event_id`。以执行事件 ID 为 `parent_event_id` 查 Docker exec。这次编辑对应两次 exec，合计为一次工具执行。
+3. 读取 `resources/container-samples.jsonl`，按 `periodic_sample_lines` 从 1 开始取行，检查进程的 PID 和 `start_ticks`。容器按 UTC 映射，时钟误差未知时保留不确定性。
+4. 对主机单调时钟事件，用 `origin_t.start_ns` 和 `origin_t.end_ns` 选取 `resources/host-samples.jsonl` 和运行根目录 `system.jsonl` 中的点。复算内存窗口时要包含整个读取区间。短命工具可能没有周期点，此时保留空集并检查前后快照。
 5. 用 `result.json` 的 `coverage.collection`、`coverage.trace.issues` 和根目录 `collector.jsonl` 检查来源、间隙和缺失原因。整机读数包含其他进程，容器也可能存在并行工作。仅凭区间重叠无法将计数增量全部归给该工具。
 
 ## 7. 区分框架开销和工具负载

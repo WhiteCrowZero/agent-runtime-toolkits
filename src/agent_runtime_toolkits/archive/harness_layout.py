@@ -6,7 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
-from agent_runtime_toolkits.archive.streams import open_stream
 from agent_runtime_toolkits.collectors.quality import SampleQuality, trace_quality
 from agent_runtime_toolkits.config import validate_id
 
@@ -29,7 +28,9 @@ _DETAILS = {
 
 
 def _rows(path):
-    with open_stream(path) as stream:
+    if path.is_symlink():
+        raise ArchiveError(f"Measurement stream is a symbolic link: {path.name}")
+    with path.open("rb") as stream:
         for line in stream:
             row = json.loads(line)
             if not isinstance(row, dict):
@@ -183,14 +184,14 @@ def verify_snapshots(folder: Path, run_id: str, originals: Path | None = None,
         if originals is not None:
             original = json.loads((originals / f"{key}.json").read_bytes())
             if row["snapshot"] != original:
-                raise ArchiveError("Tool snapshot payload changed while packing")
+                raise ArchiveError("Tool snapshot payload changed while merging snapshots")
     if links or (originals is not None and seen != {p.stem for p in originals.glob("*.json")}):
         raise ArchiveError("Missing tool snapshots")
     return len(seen)
 
 
 def finalize_resources(archive: RunArchive, instance: str) -> None:
-    """Run only after collectors stop. Keep raw replies until their packed stream verifies."""
+    """Run only after collectors stop. Keep raw replies until the merged JSONL verifies."""
     manifest = archive._manifest()
     if manifest["lifecycle"] != "finalizing" or "harness_layout_version" in manifest:
         raise ArchiveError("Expected an unsealed Harness run in finalization")

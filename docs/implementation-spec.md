@@ -65,7 +65,7 @@ Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机
 
 外部 Harness 启用固定预算模式。常驻采集器在启动时将容器身份和四项限额写入 `container.json`，从周期、工具边界和终态读取列表移除限额。正常起点引用首条周期样本，终态使用独立采样。
 
-结束时 `collectors/harness_trace.py` 合并区间、关联时间窗和快照 ID，将时间线与模型、上下文、工具明细按 `event_id` 分表。采集器停止后，`archive/harness_layout.py` 将周期文件原样移入 `resources/`，合并并逐条核对工具快照。`archive/streams.py` 在测量结束后压缩高频数据，压缩文件写入成功后替换临时原文。原生轨迹、配置和日志放在 `native/`。封存前检查明细关联。采集质量写入 `result.json` 的 `coverage`，采集器开销留在回执中。执行成功、采集完整且封存成功后，清理本次运行的临时配置、轨迹、边界日志和同步标记。Harbor 实验沿用其原有采集入口和主机进程范围。字段与缺失口径见[数据契约](data-contract.md#3-当前采集数据)。
+结束时 `collectors/harness_trace.py` 合并区间、关联时间窗和快照 ID，将时间线与模型、上下文、工具明细按 `event_id` 分表。采集器停止后，`archive/harness_layout.py` 将周期文件原样移入 `resources/`，合并并逐条核对工具快照。整机采样保留在运行根目录的 `system.jsonl`。所有采样与工具快照均以未压缩的 JSONL 封存。原生轨迹、配置和日志放在 `native/`。封存前检查明细关联。采集质量写入 `result.json` 的 `coverage`，采集器开销留在回执中。执行成功、采集完整且封存成功后，清理本次运行的临时配置、轨迹、边界日志和同步标记。Harbor 实验沿用其原有采集入口和主机进程范围。字段与缺失口径见[数据契约](data-contract.md#3-当前采集数据)。
 
 ## 当前代码区域
 

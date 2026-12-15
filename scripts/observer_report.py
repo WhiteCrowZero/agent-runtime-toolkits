@@ -7,7 +7,6 @@ from pathlib import Path
 from statistics import median, quantiles
 
 from agent_runtime_toolkits.archive.store import RunArchive
-from agent_runtime_toolkits.archive.streams import open_stream
 
 if __package__:
     from .measure_overhead import MODES
@@ -30,8 +29,10 @@ def paired(pairs):
 
 
 def samples(path):
-    if path.is_file() or path.with_name(path.name+".gz").is_file():
-        with open_stream(path) as stream:
+    if path.is_symlink():
+        raise ValueError(f"Measurement stream is a symbolic link: {path.name}")
+    if path.is_file():
+        with path.open("rb") as stream:
             for line in stream:
                 yield json.loads(line)
 

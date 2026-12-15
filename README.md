@@ -92,7 +92,7 @@ Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `ex
 - `resources/` 的 `container.json` 一次记录启动时读到的容器限额。周期样本、终态和工具快照只采动态指标。用调用行的 `before_snapshot_id` 和 `after_snapshot_id` 对应快照行的 `snapshot_id`。
 - `native/` 保存 Harness 原生轨迹、配置和日志。运行根目录 `config.resolved.json` 的 `agent_config` 字段指向本次生成的配置。Mini 保存叠加到上游 `mini.yaml` 的 `agent-config.resolved.yaml`，Pi 和 OpenHands 保存 `agent-config.resolved.json`。
 
-先看 `result.json` 的 `coverage.collection` 和 `coverage.trace`。按 `receipts` 中从 1 开始的行号读根目录 `collector.jsonl`，检查每个来源的覆盖率、字段缺失原因和开销。`complete` 只保证所选档位的必需项。容器读取器另有原始 `resources/sampler-receipt.json`。整机、主机、容器周期流与工具快照在封存时无损压缩为 `.jsonl.gz`。关联和时间窗口见[数据契约](docs/data-contract.md#7-外部-harness-的采集会话)。
+先看 `result.json` 的 `coverage.collection` 和 `coverage.trace`。按 `receipts` 中从 1 开始的行号读根目录 `collector.jsonl`，检查每个来源的覆盖率、字段缺失原因和开销。`complete` 只保证所选档位的必需项。容器读取器另有原始 `resources/sampler-receipt.json`。整机、主机、容器周期采样和工具快照均保存为未压缩的 `.jsonl` 文件。关联和时间窗口见[数据契约](docs/data-contract.md#7-外部-harness-的采集会话)。
 
 ### 切换数据集
 

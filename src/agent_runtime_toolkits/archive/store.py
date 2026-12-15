@@ -236,7 +236,7 @@ class RunArchive:
                 count = 0
                 for entry in manifest["instances"]:
                     prefix = f"instances/{entry['instance_id']}"
-                    if not {f"{prefix}/resources/tool-snapshots.jsonl{suffix}" for suffix in ("", ".gz")} & names:
+                    if f"{prefix}/resources/tool-snapshots.jsonl" not in names:
                         raise ArchiveError("Missing snapshot stream in manifest")
                     if manifest["harness_layout_version"] in (3, 4):
                         verify_trace(self._file(prefix))

@@ -11,7 +11,6 @@ from tempfile import TemporaryFile
 from uuid import uuid4
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
-from agent_runtime_toolkits.archive.streams import pack_samples
 from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.environment import discover
 from agent_runtime_toolkits.collectors.harness_session import HarnessSession
@@ -319,8 +318,6 @@ class Attempt:
         if self.benchmark:
             result["submission_status"] = self.submission
             result["harness_exit_status"] = self.adapter.exit_status(archive.path / self.native)
-        if archive._manifest().get("harness_layout_version") == 4:
-            result["packing"] = pack_samples(archive.path, self.instance)
         archive.write_json("result.json", result)
         artifacts = tuple(p.relative_to(archive.path).as_posix() for p in archive.path.rglob("*")
                           if p.is_file() and p != archive.path / "manifest.json")

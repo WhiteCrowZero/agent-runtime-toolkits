@@ -6,6 +6,10 @@
 
 下方“历史运行记录”保留当时的命令和结果，旧 CLI 和当时的计划状态只适用于对应记录。当前实现见 [README](../README.md) 和 [实现说明](implementation-spec.md)。
 
+## 2026-12-15 · 移除封存时的自动压缩
+
+外部 Harness 和纯工具回放直接保留四类采样与快照的 `.jsonl` 文件，`result.json` 不再写入 `packing`。归档校验和扰动报告只读取未压缩的 JSONL。下方的压缩率和耗时来自改动前的运行。
+
 ## 2026-12-15 · 逐字段采集质量和纯工具回放
 
 这次只变更新运行。保留 Mini-SWE-agent、Pi、OpenHands × Terminal-Bench 2.1、SWE-bench Lite 和任务容器限额。归档布局 v4、窗口口径与回放条件见[数据契约](data-contract.md)。[审查记录](collection-review.md)保留改动前的六格数据和三个参考项目的对照依据。以下更早的试验使用当时的布局。

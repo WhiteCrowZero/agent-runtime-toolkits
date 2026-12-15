@@ -1,4 +1,4 @@
-"""The evidence must survive packing, missing fields, and failed or ambiguous calls."""
+"""The evidence must survive missing fields and failed or ambiguous calls."""
 
 import base64
 import io
@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 from agent_runtime_toolkits.archive.harness_layout import _verify_fields
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
-from agent_runtime_toolkits.archive.streams import open_stream, pack_samples
 from agent_runtime_toolkits.collectors.attribution import annotate_memory, link_contexts
 from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.harness_trace import _read_spans, collect_trace
@@ -110,21 +109,6 @@ class CollectionEvidence(unittest.TestCase):
         result = collect_trace(archive, "fixture", self.root, "", [], [])
         fields = result["field_quality"]["request"]["fields"]
         self.assertEqual(fields["cached_tokens"], {"valid": 1, "missing": {"sdk_zero_or_missing": 1}})
-
-    def test_pack_rejects_shadow_stream(self):
-        archive = RunArchive.create(self.root, "test", [])
-        archive.transition("finalizing")
-        path = archive.path / "system.jsonl"
-        raw = b'{"seq":1}\n{"seq":2}\n'
-        path.write_bytes(raw)
-        sizes = pack_samples(archive.path, "test")
-        self.assertEqual(sizes["files"][path.name]["raw_bytes"], len(raw))
-        with open_stream(path) as stream:
-            self.assertEqual(stream.readlines(), raw.splitlines(keepends=True))
-        path.write_bytes(raw)
-        with self.assertRaises(ValueError):
-            open_stream(path)
-        path.unlink()
 
     def test_secret_in_stdin_or_command_makes_replay_unavailable(self):
         path = self.root / "observer.jsonl"

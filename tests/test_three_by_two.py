@@ -12,7 +12,6 @@ import unittest
 from unittest.mock import patch
 
 from agent_runtime_toolkits.archive.store import RunArchive
-from agent_runtime_toolkits.archive.streams import open_stream
 from agent_runtime_toolkits.batch import load_batch, run_batch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,7 +103,7 @@ def local_matrix(root, port):
 class SixCells(unittest.TestCase):
     def check_samples(self, archive, harness, info):
         def rows(path):
-            with open_stream(path) as stream:
+            with path.open("rb") as stream:
                 return [json.loads(line) for line in stream]
 
         folder = archive.path / "instances" / harness
