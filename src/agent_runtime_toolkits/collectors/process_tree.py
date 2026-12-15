@@ -1,6 +1,7 @@
 """Sample a launched process and its descendants outside the measured tree."""
 
 import json
+import os
 from pathlib import Path
 from threading import Event
 import time
@@ -51,8 +52,29 @@ def process_memory(pid: int, proc: Path = Path("/proc")) -> dict:
     }
 
 
+def identity(pid, proc=Path("/proc"), *, diagnostic=False):
+    info = {"role": "Harness", "role_basis": "launched_process_tree"}
+    for name, read in (
+        ("pid_namespace", lambda: os.readlink(proc / str(pid) / "ns/pid")),
+        ("cgroup", lambda: next(line[3:] for line in (proc / str(pid) / "cgroup").read_text().splitlines()
+                                if line.startswith("0::"))),
+    ):
+        try:
+            info[name] = read()
+        except (OSError, StopIteration) as exc:
+            info[name] = None
+            info[name + "_reason"] = type(exc).__name__
+    if diagnostic:
+        try:
+            info["io"] = {k: int(v) for k, v in (line.split(":") for line in
+                          (proc / str(pid) / "io").read_text().splitlines())}
+        except (OSError, ValueError) as exc:
+            info.update(io=None, io_reason=type(exc).__name__)
+    return info
+
+
 def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
-                        instance_id: str | None = None) -> None:
+                        instance_id: str | None = None, diagnostic=False) -> None:
     try:
         root = psutil.Process(pid)
     except psutil.NoSuchProcess:
@@ -80,6 +102,7 @@ def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
                         }
                     if instance_id is not None:
                         record.update(process_memory(process.pid))
+                        record.update(identity(process.pid, diagnostic=diagnostic))
                         if not process.is_running():
                             skipped += 1
                             continue

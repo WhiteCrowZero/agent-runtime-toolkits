@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from uuid import NAMESPACE_URL, uuid5
 
 from openhands.sdk import LLM, Action, Agent, Conversation, Observation, Tool, ToolDefinition
 from openhands.sdk.event import ActionEvent
@@ -46,11 +47,14 @@ class ObservedLLM(LLM):
     def _transport_call(self, *, messages, **kwargs):
         observer.request_id = f"{observer.turn}.1"
         with observer.span("context_measure") as context:
-            context.update(context_size(messages))
+            if observer.path:
+                context.update(context_size(messages), tool_definition_bytes=byte_count(kwargs.get("tools") or []))
         with observer.span("model_request", model=self.model, attempt=1) as request:
             response = super()._transport_call(messages=messages, **kwargs)
             usage = response.get("usage") or {}
-            request.update(response_id=response.id, **{key: usage.get(key) for key in
+            details = usage.get("prompt_tokens_details") or {}
+            cached = details.get("cached_tokens") if isinstance(details, dict) else getattr(details, "cached_tokens", None)
+            request.update(response_id=response.id, cached_tokens=cached, **{key: usage.get(key) for key in
                            ("prompt_tokens", "completion_tokens", "total_tokens")})
             return response
 
@@ -164,7 +168,11 @@ def main(config_path, model, cost_limit, task):
         agent = Agent(llm=llm, tools=[Tool(name=ShellTool.name)], tool_concurrency_limit=1)
         workspace = runtime / "sdk"
         workspace.mkdir()
+        # The SDK uses its conversation UUID as the provider's prompt_cache_key.
+        tape = os.environ.pop("ART_OPENHANDS_TAPE", None)
+        conversation_id = uuid5(NAMESPACE_URL, "art:" + tape) if tape else None
         conversation = Conversation(agent=agent, workspace=workspace, callbacks=[record], visualizer=None,
+                                    conversation_id=conversation_id,
                                     max_iteration_per_run=config["stepLimit"], max_budget_per_run=float(cost_limit))
         try:
             conversation.send_message(task)

@@ -141,6 +141,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result["execution_status"], "launch_error")
         self.assertEqual(result["errors"], ["[REDACTED]"])
 
+    def test_stopped_reader_retains_partial_evidence(self):
+        with patch.object(harness_session.HarnessSession, "_stop_sampler", side_effect=DockerError("stopped")):
+            result = self.execute()
+        self.assertEqual(result["collection_status"], "partial")
+        self.assertIn("layout_retained_live_files", result["coverage"]["trace"]["issues"])
+        self.assertTrue(any("stopped" in error for error in result["errors"]))
+
     def test_cancel_before_release(self):
         with patch.object(harness_session.HarnessSession, "attach", side_effect=KeyboardInterrupt):
             result = self.execute()

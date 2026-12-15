@@ -95,13 +95,15 @@ def _rates(values: dict[str, str], name: str) -> tuple[float, float, str]:
     return rates[0], rates[1], "env"
 
 
-def load_model(path: Path) -> tuple[ModelConfig, str]:
+def load_model(path: Path, *, offline=False) -> tuple[ModelConfig, str]:
     """Return public routing/price metadata separately from the selected secret."""
     values = _dotenv(path)
     selector = values.get("MODEL_API_KEY_ENV", "").strip()
     if not _ENV_NAME.fullmatch(selector):
         raise ConfigError("MODEL_API_KEY_ENV must name a key variable in project .env")
     secret = values.get(selector, "").strip()
+    if offline and not secret:
+        secret = "offline-no-api-credential"
     if not secret:
         raise ConfigError("Selected key variable is empty in project .env")
     name = values.get("MODEL_NAME", "").strip()

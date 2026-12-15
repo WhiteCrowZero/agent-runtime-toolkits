@@ -1,9 +1,8 @@
 """External Harness collection lifecycle, independent of the workload and SDK."""
 
 import json
-from pathlib import Path
-from threading import Event, Thread
 import time
+from pathlib import Path
 from typing import Any
 
 from agent_runtime_toolkits.archive.harness_layout import finalize_resources
@@ -12,8 +11,14 @@ from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.docker_exec import DockerExecMonitor
 from agent_runtime_toolkits.collectors.harness_trace import collect_trace
 from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
+from agent_runtime_toolkits.collectors.session import CollectionSession
 from agent_runtime_toolkits.runtimes.docker import (
-    DockerError, Image, container_state, docker, read_namespace, start_sampler,
+    DockerError,
+    Image,
+    container_state,
+    docker,
+    read_namespace,
+    start_sampler,
 )
 
 
@@ -89,7 +94,7 @@ def _last_periodic_line(path: Path) -> int | None:
 
 class HarnessSession:
     def __init__(self, archive: RunArchive, instance: str, runtime: Path, recorder: Recorder,
-                 interval_ms: int, errors: list[str]):
+                 interval_ms: int, errors: list[str], profile="standard", plugin=True):
         self.archive = archive
         self.instance = instance
         self.runtime = runtime
@@ -100,45 +105,47 @@ class HarnessSession:
         self.control = self.folder / "control"
         self.snapshots = self.control / "tool-snapshots"
         self.samples = self.control / "samples.raw.jsonl"
-        self.stop = Event()
-        self.host = self.monitor = self.sampler = None
+        self.monitor = self.sampler = None
         self.container = self.pid = self.reader = None
         self.receipt = {}
         self.executions = []
         self.issues = []
+        self.sources = CollectionSession(archive, interval_ms, profile, self.issues, plugin)
+        self.start_utc = None
         self.baseline_ns = self.start_source = None
         self.limits_verified = self.terminal = False
         self.oom_killed = False
 
     def start_host(self, pid: int):
-        def observe():
-            try:
-                sample_process_tree(pid, self.control / "host-samples.jsonl", self.stop,
-                                    self.interval_ms, instance_id=self.instance)
-            except Exception as exc:
-                self.issues.append("host_sampler_failed:" + type(exc).__name__)
-
-        self.host = Thread(target=observe, daemon=True)
-        self.host.start()
+        if self.sources.detailed:
+            path = self.control / "host-samples.jsonl"
+            self.sources.register("host", path, sample_process_tree, pid, path, self.sources.stop,
+                                  self.interval_ms, instance_id=self.instance,
+                                  diagnostic=self.sources.profile == "diagnostic")
+        self.sources.start()
 
     def attach(self, reader: Image, container: str, pid: int, since: int, timeout: int, resources):
         self.reader, self.container, self.pid = reader, container, pid
         try:
-            self.monitor = DockerExecMonitor(container, since)
+            if self.sources.detailed:
+                self.monitor = DockerExecMonitor(container, since)
         except OSError:
             self.issues.append("docker_events_unavailable")
-        try:
-            with self.recorder.span("sampler_start"):
-                self.sampler = start_sampler(reader, container, pid, str(self.control), self.interval_ms,
-                                             timeout + 20, self.archive.run_id, fixed_limits=True)
-                _wait_for_sampler(self.sampler, self.control / "sampler-ready")
-            with self.samples.open("rb") as stream:
-                initial = json.loads(stream.readline())
-            _check_boundary(initial)
-            metadata = json.loads((self.control / "container.json").read_bytes())
-            self.start_source = "first_periodic_sample"
-        except (DockerError, OSError, ValueError) as exc:
-            self.errors.append(f"Periodic sampler failed to start: {exc}")
+        self.start_source = None
+        if self.sources.periodic:
+            try:
+                with self.recorder.span("sampler_start"):
+                    self.sampler = start_sampler(reader, container, pid, str(self.control), self.interval_ms,
+                                                 timeout + 20, self.archive.run_id, fixed_limits=True, profile=self.sources.profile)
+                    _wait_for_sampler(self.sampler, self.control / "sampler-ready")
+                with self.samples.open("rb") as stream:
+                    initial = json.loads(stream.readline())
+                _check_boundary(initial)
+                metadata = json.loads((self.control / "container.json").read_bytes())
+                self.start_source = "first_periodic_sample"
+            except (DockerError, OSError, ValueError) as exc:
+                self.errors.append(f"Periodic sampler failed to start: {exc}")
+        if not self.start_source:
             initial = read_namespace(reader, container, pid, harness_boundary="start")
             _check_boundary(initial)
             metadata = initial.pop("container")
@@ -146,6 +153,7 @@ class HarnessSession:
             self.archive.write_json(f"instances/{self.instance}/resources/cgroup-start.json", initial)
             self.start_source = "on_demand"
         self.baseline_ns = time.monotonic_ns()
+        self.start_utc = initial["t_utc_ns"]
         if metadata["container_id"] != container or metadata["pid"] != pid:
             raise DockerError("Cgroup reader observed a different task container")
         expected = {"cpu.max": f"{resources.cpu_millis * 100} 100000",
@@ -181,9 +189,7 @@ class HarnessSession:
             self.errors.append(f"Periodic sampler ended early: {value.get('stop_reason')}")
 
     def finish(self):
-        self.stop.set()
-        if self.host and self.host.is_alive():
-            self.host.join(timeout=3)
+        self.sources.stop.set()
         if self.pid:
             try:
                 self._terminal()
@@ -206,14 +212,15 @@ class HarnessSession:
                 self.issues.extend(self.monitor.issues)
             except OSError:
                 self.issues.append("docker_events_incomplete")
-        if self.host and self.host.is_alive():
-            raise ArchiveError("Cannot seal while host sampler is writing")
+        self.sources.finish()
 
     def finalize(self, secret: str, *, finished_ns: int, end_utc_ns: int, expect_model: bool):
         count, measured, last, gap = _periodic(self.samples, self.issues, end_utc_ns)
         if self.sampler and (type(self.receipt.get("samples")) is not int or count != self.receipt["samples"]):
             self.issues.append("sampler_record_count_mismatch")
+        report = self.sources.report(self.samples, self.receipt, self.start_utc, finished_ns, end_utc_ns, self.monitor)
         coverage = {
+            "collection": report,
             "container_observed": self.container is not None, "limits_verified": self.limits_verified,
             "cgroup_start_source": self.start_source,
             "cgroup_start_line": 1 if self.start_source == "first_periodic_sample" else None,
@@ -222,7 +229,7 @@ class HarnessSession:
             "periodic_sampling": measured > 0, "host_process_sampling": False,
             "max_periodic_gap_ns": gap, "measurement_sample_count": measured,
         }
-        if self.baseline_ns is not None:
+        if self.baseline_ns is not None and self.sources.periodic:
             interval = self.interval_ms * 1_000_000
             expected = max(1, (finished_ns - self.baseline_ns) // interval)
             coverage.update(expected_sample_count=expected, sample_coverage=min(1.0, measured / expected))
@@ -248,7 +255,14 @@ class HarnessSession:
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 coverage["trace"]["issues"].append("layout_organization_failed")
                 self.errors.append(f"Harness archive layout failed: {type(exc).__name__}")
-        complete = (self.limits_verified and self.start_source == "first_periodic_sample" and self.terminal
-                    and coverage["host_process_sampling"] and self.receipt.get("stop_reason") == "stop_requested"
-                    and coverage["sample_coverage"] >= 0.95 and not coverage["trace"]["issues"])
+        actual = {"system": bool(report["sources"].get("system", {}).get("measured")),
+                  "container": measured > 0, "host": coverage["host_process_sampling"],
+                  "docker_events": self.monitor is not None and not self.monitor.issues,
+                  "plugin": bool(coverage["trace"].get("model_request_count"))}
+        report["available"] = [key for key, value in actual.items() if value]
+        report["missing"] = sorted(set(report["required"]) - set(report["available"]))
+        complete = (self.limits_verified and self.terminal and not report["missing"]
+                    and not coverage["trace"]["issues"] and (not self.sources.periodic or (
+                        self.start_source == "first_periodic_sample" and self.receipt.get("stop_reason") == "stop_requested"
+                        and coverage.get("sample_coverage", 0) >= 0.95)))
         return coverage, complete

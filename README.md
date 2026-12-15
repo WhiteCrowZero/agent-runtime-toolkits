@@ -149,6 +149,20 @@ uv run --locked art run configs/matrices/three-by-two.toml --plan
 ART_TEST_3X2_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_three_by_two.py -v
 ```
 
+### 采集档位和模型回放
+
+外部 Harness 默认使用 `standard`。基础档 `basic` 记录整机和容器，标准档再记录主机进程树、模型与工具，`diagnostic` 增加逐核和逐进程诊断。仅在测扰动时用 `off` 关闭常驻采样。各档均核验任务容器限额。可在 Harness TOML 根部设置 `collection_profile` 和 `collection_interval_ms`，单题用 `--profile`、`--interval-ms` 覆盖。
+
+下列录制命令会实际请求配置的模型，归档存储响应正文，仅用于可公开的任务。回放使用同一模型名、协议、Harness、镜像和干净初始工作区。把示例引用替换为录制返回的 `reference`。
+
+```bash
+agent=configs/harnesses/pi.toml
+.venv/bin/art harness run "$agent" --profile standard --interval-ms 200 --record
+.venv/bin/art harness run "$agent" --replay "$reference" --timing immediate
+```
+
+回放默认立即返回，也可用 `--timing recorded` 保留响应到达节奏。核对 `replay/receipt.json` 的 `status=matched` 和 `upstream_requests=0`。未命中或有未消耗轮次会失败。正常在线运行不需要增加参数。查看 `system.jsonl`、`collector.jsonl` 及 `result.json` 中的 `coverage.collection`，详细口径见[数据契约](docs/data-contract.md)。不使用项目模型密钥的[校准与扰动实验](docs/experiment-method.md)另有本地脚本。
+
 ## 科研 Harness 小任务
 
 Ubuntu / WSL2 中已准备 Harbor 0.28.0 后，可以用本地固定响应验证 Terminus-2、容器采集和独立验收：

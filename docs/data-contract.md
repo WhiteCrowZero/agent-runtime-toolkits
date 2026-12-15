@@ -170,3 +170,25 @@ runs/<experiment_id>/
 矩阵 v2 仅影响任务规划，外部运行布局保持 v3。批次的 `plan.json` 中，`cells` 保存单元配置，`attempts` 按 `cell` 引用，`seq` 在批次内唯一，`round` 从 1 开始。`skipped` 单列不满足环境能力的组合。加载失败的题保留单元和尝试记录。计划指纹 `plan_sha256` 是移除该键后的计划按键排序、紧凑 JSON 编码的 SHA-256，覆盖矩阵文件、配置和清单摘要、已解析输入、模型公开参数、Harness 版本与镜像引用。计划不保存密钥。`config.resolved.json.batch` 保存尝试身份及 v2 计划指纹。运行结果另查 `attempts.jsonl` 的 `reference`，用同一批次的 `seq` 关联。
 
 `inputs.json` 新增 `submission_type` 和 `scorer`。TB2.1 为 `app_tar`，日志题使用 `tb21_log_summary`，未支持题的 scorer 为 null。Lite 为 `git_patch` 和 `swe_lite`。封存时对提交目录内已写完的文件逐一计算 SHA-256，保存在 `manifest.submission_sha256` 的相对路径映射中，排除 `.partial`。这项摘要仅覆盖提交文件。新 `verify` 复核该映射；不向旧档补写字段。独立评分把新报告放在 `runs/scores/<experiment_id>/<run_id>/<score_id>/`。评分成功执行时 `passed/failed` 对应 1/0，`unsupported`、`not_saved` 和 `error` 均无 reward。
+
+## 7. 外部 Harness 的采集会话
+
+2026-12-15 起新增以下字段。外部布局仍为 v3，旧档缺少采集档位和来源回执时保留其原判定。共享文件放在运行根目录。现有多 Harness 矩阵串行执行，每次运行各有一个测量窗口。Harbor 的并发、回放与采集协议单独保留。
+
+| 文件或字段 | 口径 |
+|---|---|
+| `config.resolved.json.collection_profile`、`observe_plugin` | 请求档位及实际插件开关。默认 standard，间隔取 Harness TOML。off 保留容器放行核验、独立起止快照、运行器事件和原生产物，作为无常驻采样参照。basic 增加整机和容器周期采样。standard 再增加进程树、Docker 事件、模型与工具观测。diagnostic 再取逐核时钟计数和进程 I/O。显式关闭插件用于扰动对照。 |
+| `system.jsonl` | 每行带 `run_id`、`seq`、主机单调时钟和 UTC 纳秒、读取耗时。作用域为运行器可见的 Linux 主机或来宾。CPU 为 /proc/stat 累计 ticks，内存单位为字节，交换计数为页。PSI 平均值为百分比、total 为微秒。磁盘按设备保留读写字节，网络按接口保留收发字节。分区与磁盘不可直接相加。频率 kHz，温度毫摄氏度。不可读时字段为 null，`unavailable` 记录原因。 |
+| `collector.jsonl` | 每个已启用的采集来源一条回执，off 为空文件。主机与整机线程记录线程 CPU 纳秒。Docker 事件只计订阅读取线程。容器读取器记录自身进程 CPU 和峰值 RSS。线程共用地址空间，独占 RSS 留空。写入字节为采集文件逻辑大小，未计临时请求、归档重排或文件系统放大。回执的生命周期可延伸至收尾。 |
+| `result.json.coverage.collection` | `required/available/missing` 分开报告要求和可用来源。各周期源记录读到的行数、测量窗口内点数、期望值、覆盖率、实际平均与最大间隔、首尾空窗、读取耗时合计、不可用字段次数。主机从采样线程启动前计到监督结束，容器从首个快照 UTC 计到监督结束。分母为区间长度除以周期向下取整，至少 1，比例上限 1。无采样、覆盖低于 95%、倒序或任一空窗超过三个周期都会标记问题。原有顶层覆盖字段保留其历史口径。 |
+| `resources/host-samples.jsonl`、`resources/container-samples.jsonl` | 主机进程用 PID 和创建时间识别，按启动进程树标为 Harness。容器使用 daemon PID、start_ticks 和容器元数据中的 cgroup，按成员关系标为 Tool。角色描述归属范围，不能定位到具体命令。PID 命名空间和诊断 I/O 不可读时保留原因。容器成员读取失败或 PID 被复用时留在 skipped_processes。process_count 和 thread_count 分别来自 cgroup.procs 和 cgroup.threads，pids.current 独立保留。 |
+| `coverage.collection.sources.container` | `sampled_memory_max_bytes` 是周期点中的 memory.current 最大值，`kernel_memory_peak_bytes` 是测量窗口内读到的内核历史高水位。终态独立快照仍可回查。容器网络计数属于对应网络命名空间。 |
+| `manifest.evidence_sha256` | 新会话对配置、输入描述、结果、整机流、回执、resources、trace 和回放文件计算摘要。校验发现封存后内容变动即失败。摘要不提供签名认证，也不证明部分采集的原始行都有效。 |
+
+每条时间线保留 `phase`，新增 `common_phase`。模型请求耗时包括端侧等待，`first_content_ns` 是 Pi 从准备提交载荷至 SDK 首个非空文本、思考或工具参数增量的时差，类型在 `first_content_event`。非流式和缺事件留空。用量和缓存的来源在 `usage_source/cache_source`。上下文的 `tool_definition_bytes` 独立计算。Docker 时间按 UTC 映射，跨时钟误差未知时 `clock_mapping_error_ns` 为 null。工具按唯一包含关系和预期次数关联 exec。阶段按原始名称计算闭合区间并集 `phase_union_ns`。不同阶段仍可重叠。插件的 `context_measure` 与 `plugin_snapshot_wait_ns` 分别反映上下文计量与等待快照的开销。
+
+## 8. 固定模型响应
+
+`config.resolved.json.model_session` 标明 online、record 或 replay。record 显式启用，适用于允许留存模型输出的公开任务。`replay/chat.json` 保存已解析任务和初始文件状态摘要、实际镜像 ID、Harness 版本、协议、模型、顺序请求摘要、响应正文和相对发送时间。请求按解析后的完整 JSON 排序键、紧凑编码并取 SHA-256，消息顺序、工具输出和流式参数都参与匹配。仅普通工作区文件和目录支持录制。工作区重放要求相同相对路径、权限和内容。重新创建的空工作区可直接复用。
+
+`replay/receipt.json` 包含输入来源、匹配版本、时间策略、实际请求数、命中数、期望数、上游请求数及失败原因。OpenHands 在录制与回放时以录制引用生成相同的会话 UUID，固定 SDK 自动发送的 prompt_cache_key。在线模式沿用 SDK 的默认会话生成方式。回放只从本地返回记录，首个失配后拒绝后续请求。所有记录均消耗才可标记 matched。SSE 按行保存，要求结束原因和 [DONE]，普通响应按整体保存。recorded 策略按录制时的相对到达时间发出各行或整包，immediate 立即发送。该计时不代表服务端生成时间。旧 Harbor 录制继续由原引擎处理，缺少严格匹配版本的旧记录不进入本流程。

@@ -30,6 +30,9 @@ class HarnessConfig:
     resources: Resources
     smoke: dict[str, str]
 
+    collection_profile: str = "standard"
+    observe_plugin: bool = True
+
     @property
     def project_root(self) -> Path:
         # Harness TOML files live in <project>/configs/harnesses/.
@@ -61,6 +64,12 @@ def load_harness_config(path: Path) -> HarnessConfig:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Cannot read Harness config {path}: {exc}") from exc
+    plugin = document.pop("observe_plugin", True)
+    if type(plugin) is not bool:
+        raise ConfigError("observe_plugin must be boolean")
+    profile = document.pop("collection_profile", "standard")
+    if profile not in ("off", "basic", "standard", "diagnostic"):
+        raise ConfigError("Invalid collection_profile")
     unknown = document.keys() - _ROOT_FIELDS
     missing = _ROOT_FIELDS - document.keys()
     if missing:
@@ -96,7 +105,7 @@ def load_harness_config(path: Path) -> HarnessConfig:
     if not isinstance(image, str) or not image:
         raise ConfigError("environment_image must be a non-empty image reference")
     return HarnessConfig(
-        path=path, experiment_id=experiment_id, harness_id=harness_id,
+        collection_profile=profile, observe_plugin=plugin, path=path, experiment_id=experiment_id, harness_id=harness_id,
         source_path=resolve(document["source_path"], "source_path"),
         workspace_root=resolve(document["workspace_root"], "workspace_root"),
         environment_image=image,

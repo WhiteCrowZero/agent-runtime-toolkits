@@ -14,7 +14,7 @@
 
 运行 `uv run --locked agent-runtime-toolkits --help` 或子命令的 `--help` 查看当前参数。`run` 仍可执行用户提供的本地校准配置，仓库不再附带校准 TOML 示例。外部 Harness 使用 `harness run`。批量执行和各 Harbor 命令分别接受各自的配置与录制输入。
 
-当前 CLI **没有通用的 `compare` 或 `export` 命令**。归档保留运行原始记录；当前不生成归一化的 `resource-samples.jsonl` 或资源分析报告。历史运行记录中生成的比较报告和 CSV 是当时的产物，不表示当前 CLI 仍实现这些功能。
+当前 CLI **没有通用的 `compare` 或 `export` 命令**。归档保留运行原始记录；当前不生成归一化的 `resource-samples.jsonl`。本地扰动实验的统计脚本只处理该实验的配对日志。历史运行记录中生成的比较报告和 CSV 是当时的产物，不表示当前 CLI 仍实现这些功能。
 
 ## 单次运行和归档
 
@@ -42,6 +42,12 @@
 3. v2 执行前重新生成计划并核对输入。可选 `--expect-plan` 跨两次命令核对预览指纹。每次启动再检查模型公开参数、Harness 版本和适配器所指默认配置文件摘要。源码检查不覆盖 checkout 的全部文件。预览中的镜像是数据集锁定的引用，实际镜像身份运行时核对和记录。
 4. `executor.Attempt` 管理一次准备、启动、放行、终态、导出、清理和封存。`runtimes/environment.py` 负责断网容器请求、按标签接管、身份复核和回收。容器仍由各桥接器创建，Runner 只接管一次。数据集导出走独立环境句柄，采集已停止。旧 Harbor、校准和 Replay 保留原入口。
 5. `collectors/harness_session.py` 管理主机线程、容器读取器与 Docker 订阅。限额不一致或基线无效时中止等待放行的进程。周期采样启动失败时可用独立起点核验，采集标为部分完成。若写入进程仍可能活跃，保留未封存归档供恢复。
+
+### 采集和回放
+
+`collectors/session.py` 管理线程、采样窗口及来源回执，`collectors/system.py` 读取运行器可见的 Linux 系统。容器、主机和整机读数按作用域分列。观测档位由 Harness TOML 选择，`observe_plugin = false` 可在标准档中关闭语义事件和快照请求以单独测量插件扰动。矩阵 v2 记录档位和插件配置。单题可以覆盖档位和周期。
+
+`replay/chat.py` 为外部 Harness 提供即时或按记录时间的顺序回放。单题 `--record` 与 `--replay` 互斥。未指定时仍直连项目模型。回放需要同名模型及协议配置，可留空所选密钥。录制和回放时 SDK 使用临时回环地址与一次性令牌，只有录制代理能向原上游发送请求。现有 Harbor 命令不变。
 
 ## 外部 Harness 的观测路径
 

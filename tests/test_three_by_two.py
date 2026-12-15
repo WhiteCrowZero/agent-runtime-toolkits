@@ -113,6 +113,20 @@ class SixCells(unittest.TestCase):
         receipt = json.loads((resources / "sampler-receipt.json").read_bytes())
         self.assertEqual(len(periodic), receipt["samples"])
         result = info["result"]
+        report = result["coverage"]["collection"]
+        self.assertEqual(report["profile"], "standard")
+        self.assertEqual(report["missing"], [])
+        system = rows(archive.path / "system.jsonl")
+        self.assertTrue(all(s["run_id"] == archive.run_id and s["memory_bytes"]["MemTotal"] > 0 for s in system))
+        self.assertEqual(len(system), report["sources"]["system"]["samples"])
+        for source in ("host", "system", "container"):
+            self.assertGreaterEqual(report["sources"][source]["coverage"], .95)
+        self.assertTrue(all(c["tool_definition_bytes"] > 2 for c in rows(folder / "trace/context-snapshots.jsonl")))
+        requests = rows(folder / "trace/model-requests.jsonl")
+        if harness == "pi":
+            self.assertTrue(all(r["first_content_ns"] > 0 for r in requests))
+        else:
+            self.assertTrue(all(r["first_content_ns"] is None for r in requests))
         end = result["timing"]["end_utc_ns"]
         self.assertEqual(sum(s["t_utc_ns"] <= end for s in periodic), result["coverage"]["measurement_sample_count"])
         utc = datetime.fromisoformat(info["manifest"]["clock_anchor"]["utc"])

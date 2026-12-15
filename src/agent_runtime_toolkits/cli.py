@@ -68,6 +68,12 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     for subcommand in (harness_check, harness_run):
         subcommand.add_argument("--task-id", help="Select an instance in the configured dataset")
         subcommand.add_argument("--task-config", type=Path, help="Run a pinned benchmark task instead of smoke")
+    mode = harness_run.add_mutually_exclusive_group()
+    mode.add_argument("--record", action="store_true", help="Record Chat Completions responses for public inputs")
+    mode.add_argument("--replay", metavar="REFERENCE", help="Only replay this sealed Harness recording")
+    harness_run.add_argument("--timing", choices=("immediate", "recorded"), default="immediate")
+    harness_run.add_argument("--profile", choices=("off", "basic", "standard", "diagnostic"))
+    harness_run.add_argument("--interval-ms", type=int)
     harness_run.add_argument("--task", help="Override the configured smoke task")
     harness_run.add_argument("--workspace", type=Path, help="Use this task workspace directory")
     harness_run.add_argument("--harness-path", type=Path, help="Override the external Harness checkout path")
@@ -147,7 +153,9 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
             from agent_runtime_toolkits.harness_runner import run_harness
             outcome = run_harness(args.path, args.data_root, task=args.task, workspace=args.workspace,
                                   harness_path=args.harness_path, expected_file=args.expect_file,
-                                  expected_content=args.expect_content, task_config=args.task_config, task_id=args.task_id)
+                                  expected_content=args.expect_content, task_config=args.task_config, task_id=args.task_id,
+                                  model_mode="record" if args.record else "replay" if args.replay else "online",
+                                  recording=args.replay, timing=args.timing, profile=args.profile, interval_ms=args.interval_ms)
             _print_json(outcome)
             result = outcome["result"]
             if args.task_config:

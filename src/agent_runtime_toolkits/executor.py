@@ -1,15 +1,15 @@
 """Execute one resolved attempt. SDK and benchmark code live in their adapters."""
-from dataclasses import asdict
-from hashlib import sha256
-from datetime import datetime, timezone
 import os
-from pathlib import Path
 import signal
 import subprocess
-from tempfile import TemporaryFile
 import time
-from uuid import uuid4
 import warnings
+from dataclasses import asdict
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryFile
+from uuid import uuid4
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.collectors.boundaries import Recorder
@@ -18,10 +18,13 @@ from agent_runtime_toolkits.collectors.harness_session import HarnessSession
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE
-from agent_runtime_toolkits.harnesses.model import load_model
 from agent_runtime_toolkits.harnesses.docker_task import environment_request
+from agent_runtime_toolkits.harnesses.model import load_model
+from agent_runtime_toolkits.replay.chat import ChatSession
 from agent_runtime_toolkits.runtimes.docker import (
-    DockerError, docker_info, local_image,
+    DockerError,
+    docker_info,
+    local_image,
 )
 from agent_runtime_toolkits.tasks import Task
 
@@ -40,10 +43,13 @@ def _terminate(process):
 
 
 class Attempt:
-    def __init__(self, task: Task, root: Path, workspace: Path | None, harness_path: Path | None, batch: dict | None):
+    def __init__(self, task: Task, root: Path, workspace: Path | None, harness_path: Path | None, batch: dict | None,
+                 chat: ChatSession | None = None):
         self.task = task
         config = self.config = task.config
-        self.model, self.secret = load_model(config.project_root / ".env")
+        self.chat = chat or ChatSession()
+        self.replay_status = "not_applicable"
+        self.model, self.secret = load_model(config.project_root / ".env", offline=self.chat.mode == "replay")
         self.adapter = get_adapter(config.harness_id)
         self.source = self.adapter.inspect_source(harness_path.resolve() if harness_path else config.source_path)
         if batch and "planned_cell" in batch:
@@ -74,7 +80,8 @@ class Attempt:
         self.recorder = Recorder(self.runtime / "runner.jsonl", "runner")
         self.errors = []
         self.session = HarnessSession(self.archive, self.instance, self.runtime, self.recorder,
-                                      config.collection_interval_ms, self.errors)
+                                      config.collection_interval_ms, self.errors, config.collection_profile,
+                                      config.observe_plugin)
         self.engine = {}
         self.image = self.reader = self.process = None
         self.released_ns = self.launch_ns = None
@@ -85,6 +92,8 @@ class Attempt:
         self.native = f"instances/{self.instance}/native"
 
     def redact(self, data: bytes) -> bytes:
+        if self.chat.token:
+            data = data.replace(self.chat.token.encode(), b"[REDACTED]")
         return data.replace(self.secret.encode(), b"[REDACTED]")
 
     def prepare(self):
@@ -92,7 +101,7 @@ class Attempt:
         self.runtime.mkdir(parents=True)
         (self.runtime / "global").mkdir()
         self.session.control.mkdir(parents=True)
-        if self.adapter.observes_tools:
+        if self.adapter.observes_tools and self.session.sources.plugin:
             (self.session.snapshots / "pending").mkdir(parents=True)
         self.archive.write_json("inputs.json", {"task": self.redact(self.task.instruction.encode()).decode(),
                                                 **self.task.inputs})
@@ -100,7 +109,7 @@ class Attempt:
             self.archive.write_bytes(f"task/{name}", data)
         rel = None
         try:
-            rendered = self.adapter.render_config(self.model, workspace=self.workspace, runtime_dir=self.runtime,
+            rendered = self.adapter.render_config(self.chat.bind(self.model), workspace=self.workspace, runtime_dir=self.runtime,
                                                   run_id=self.archive.run_id, config=config,
                                                   container_cwd=self.task.container_cwd)
             self.agent_config.write_text(rendered, encoding="utf-8")
@@ -112,6 +121,9 @@ class Attempt:
                 **({"batch": self.batch} if self.batch else {}),
                 "harness_source": {"path": str(self.source.path), "version": self.source.version},
                 "agent_config": rel, "task_timeout_s": config.task_timeout_s,
+                "model_session": self.chat.metadata,
+                "observe_plugin": self.session.sources.plugin,
+                "collection_profile": config.collection_profile,
                 "collection_interval_ms": config.collection_interval_ms,
                 "model_name": self.model.name, "model": asdict(self.model), "model_cost_limit": config.model_cost_limit,
                 "model_step_limit": config.model_step_limit, "resources": asdict(config.resources),
@@ -130,6 +142,8 @@ class Attempt:
         self.image = local_image(config.environment_image)
         self.reader = local_image("python:3.12-slim") if self.benchmark else self.image
 
+        self.chat.start(self.archive, self.model, self.secret, self.task, self.workspace, self.source, self.image)
+
     def launch(self, stdout, stderr):
         base = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
                 "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8")}
@@ -137,8 +151,13 @@ class Attempt:
             if name in os.environ:
                 base[name] = os.environ[name]
         env = self.adapter.build_environment(base_env=base, runtime_dir=self.runtime, config_path=self.agent_config,
-                                             model_name=self.model.name, api_key=self.secret)
-        env.update(ART_BOUNDARIES=str(self.runtime / "observer.jsonl"), ART_TOOL_SNAPSHOTS=str(self.session.snapshots))
+                                             model_name=self.model.name, api_key=self.chat.token or self.secret)
+        if self.chat.token:
+            env.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT="1")
+            if self.instance == "openhands":
+                env["ART_OPENHANDS_TAPE"] = self.chat.reference or self.archive.reference
+        if self.session.sources.plugin:
+            env.update(ART_BOUNDARIES=str(self.runtime / "observer.jsonl"), ART_TOOL_SNAPSHOTS=str(self.session.snapshots))
         command = self.adapter.build_command(self.source, task=self.task.instruction, model=self.model.name,
                                              config_path=self.agent_config, cost_limit=self.config.model_cost_limit)
         with self.recorder.span("launch"):
@@ -243,15 +262,15 @@ class Attempt:
         released = self.released_ns is not None
         coverage, complete = self.session.finalize(self.secret, finished_ns=self.finished_ns,
                                                    end_utc_ns=self.end_utc_ns,
-                                                   expect_model=released and self.adapter.observes_model)
+                                                   expect_model=released and self.session.sources.plugin and self.adapter.observes_model)
         complete = complete and released
         warmup = bool(self.batch and self.batch["warmup"])
-        eligible = (not warmup and not self.task.smoke and self.execution == "completed"
+        eligible = (self.session.sources.periodic and not warmup and not self.task.smoke and self.execution == "completed"
                     and self.validation == "passed" and complete)
         result = {
             "schema_version": 1, "execution_status": self.execution, "validation_status": self.validation,
             "collection_status": "complete" if complete else ("partial" if self.process else "not_started"),
-            "replay_status": "not_applicable", "launched": self.process is not None, "released": released,
+            "replay_status": self.replay_status, "launched": self.process is not None, "released": released,
             "exit_code": self.exit_code, "signal": -self.exit_code if self.exit_code and self.exit_code < 0 else None,
             "flags": {"measurement_eligible": eligible, "smoke": self.task.smoke,
                       **({"warmup": warmup} if self.batch else {}), "task_oom_killed": self.session.oom_killed},
@@ -297,10 +316,17 @@ class Attempt:
                 self.execution = "exited_error" if self.released_ns else "launch_error"
                 self.errors.append(str(exc))
             finally:
-                self.stop()
+                try:
+                    self.stop()
+                finally:
+                    self.replay_status = self.chat.finish(self.archive, self.execution == "completed")
+            if self.replay_status in ("error", "mismatch"):
+                self.errors.append("Model session: " + self.chat.failed)
+                if self.execution == "completed" or (self.chat.mode == "replay" and self.execution in ("launch_error", "exited_error")):
+                    self.execution = "replay_failed" if self.chat.mode == "replay" else "exited_error"
             return self.seal(stdout, stderr)
 
 
 def run_task(resolved: Task, data_root: Path, *, workspace: Path | None = None,
-             harness_path: Path | None = None, batch_context: dict | None = None) -> dict:
-    return Attempt(resolved, data_root, workspace, harness_path, batch_context).run()
+             harness_path: Path | None = None, batch_context: dict | None = None, chat: ChatSession | None = None) -> dict:
+    return Attempt(resolved, data_root, workspace, harness_path, batch_context, chat).run()

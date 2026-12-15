@@ -74,6 +74,9 @@ class Recorder:
 
     @contextmanager
     def span(self, phase: str, **fields):
+        if self.path is None:
+            yield {"status": "ok"}
+            return
         key = uuid4().hex
         self._emit({"event_id": key, "phase": phase, "source": self.source,
                     "parent_event_id": self._current.get(),

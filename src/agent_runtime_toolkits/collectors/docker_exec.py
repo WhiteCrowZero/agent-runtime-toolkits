@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import time
 from threading import Thread
 
 from agent_runtime_toolkits.runtimes.docker import container_id
@@ -24,12 +25,15 @@ class DockerExecMonitor:
 
     def _consume(self):
         # Action and Actor may contain arbitrary command arguments. Keep only selected fields.
+        start = time.thread_time_ns()
         with self.process.stdout as stream:
             for line in stream:
                 try:
                     self._record(json.loads(line))
                 except (ValueError, TypeError, KeyError, AttributeError):
                     self.issues.add("invalid_docker_event")
+
+        self.cpu_ns = time.thread_time_ns() - start
 
     def _record(self, row):
         actor = row["Actor"]

@@ -55,6 +55,7 @@ export class Observer {
     executions = 0;
 
     start(phase, parent = null, fields = {}) {
+        if (!process.env.ART_BOUNDARIES) return null;
         const id = randomUUID().replaceAll("-", "");
         emit({ event_id: id, phase, source: "harness_plugin", parent_event_id: parent,
             turn_id: this.turn || null, request_id: this.turn ? this.turn + ".1" : null,
@@ -63,16 +64,20 @@ export class Observer {
     }
 
     end(id, fields = {}) {
+        if (!id) return;
         emit({ event_id: id, end_ns: now(), status: "ok", ...fields });
     }
 
     payload(payload, model) {
+        if (!process.env.ART_BOUNDARIES) return payload;
         const context = this.start("context_measure", this.modelTurn);
         const messages = payload.messages ?? payload.input;
         const size = statSync(join(process.env.HOME, "session.jsonl"), { throwIfNoEntry: false })?.size;
         this.end(context, Array.isArray(messages)
-            ? { ...contextSize(messages), trajectory_bytes_at_request: size ?? null }
+            ? { ...contextSize(messages), tool_definition_bytes: bytes(payload.tools ?? []), trajectory_bytes_at_request: size ?? null }
             : { status: "unavailable" });
+        this.first = null;
+        this.requestStart = now();
         this.request = this.start("model_request", this.modelTurn, { model, attempt: 1 });
         return payload;
     }
@@ -80,7 +85,20 @@ export class Observer {
     // Agent listeners are awaited. The adapter selects sequential tools and disables retries.
     async onEvent(event) {
         const msg = event.message;
-        if (event.type === "turn_start") {
+        if (!process.env.ART_BOUNDARIES) {
+            if (event.type === "turn_start") this.turn++;
+            if (event.type === "message_end" && msg.role === "assistant") {
+                this.cost += msg.usage.cost.total;
+                this.stopReason = msg.stopReason;
+            }
+            return;
+        }
+        if (event.type === "message_update" && this.request && !this.first) {
+            const delta = event.assistantMessageEvent;
+            if (["text_delta", "thinking_delta", "toolcall_delta"].includes(delta?.type) && delta.delta) {
+                this.first = { type: delta.type, delay: now() - this.requestStart };
+            }
+        } else if (event.type === "turn_start") {
             this.turn++;
             this.modelTurn = this.start("model_turn");
             this.request = null;
@@ -88,7 +106,8 @@ export class Observer {
             const usage = msg.usage;
             const status = ["error", "aborted"].includes(msg.stopReason) ? "error" : "ok";
             if (this.request) this.end(this.request, {
-                status, response_id: msg.responseId, prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
+                first_content_ns: this.first?.delay ?? null, first_content_event: this.first?.type ?? null,
+                usage_source: "pi_sdk", cache_source: "pi_sdk", status, response_id: msg.responseId, prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
                 completion_tokens: usage.output, total_tokens: usage.totalTokens, cached_tokens: usage.cacheRead,
                 reasoning_tokens: usage.reasoning, cost: usage.cost.total,
             });

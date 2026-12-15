@@ -44,14 +44,19 @@ def verify_trace(folder: Path) -> None:
     """Each measured interval must have exactly one matching detail row."""
     trace = folder / "trace"
     events = {}
-    for row in _rows(trace / "events.jsonl"):
+    for seq, row in enumerate(_rows(trace / "events.jsonl"), 1):
+        if "common_phase" in row and (row["seq"] != seq or row["run_id"] != folder.parents[1].name
+                                      or row["instance_id"] != folder.name):
+            raise ArchiveError("Invalid event identity")
         key = row["event_id"]
         if key in events:
             raise ArchiveError("Duplicate timeline event ID")
         events[key] = row
     for name, phase in _DETAILS.items():
         expected = {key for key, row in events.items() if row["phase"] == phase}
-        for detail in _rows(trace / name):
+        for seq, detail in enumerate(_rows(trace / name), 1):
+            if "seq" in detail and detail["seq"] != seq:
+                raise ArchiveError("Invalid detail sequence")
             key = detail["event_id"]
             if key not in expected or any(detail.get(k) != events[key].get(k)
                                           for k in ("run_id", "instance_id", "turn_id", "request_id", "tool_call_id")):
@@ -72,6 +77,37 @@ def verify_trace(folder: Path) -> None:
                     raise ArchiveError(f"Invalid docker_exec_ids in {name}")
         if expected:
             raise ArchiveError(f"Missing detail rows in {name}")
+
+
+def verify_collection(folder, run_id, coverage):
+    """Check shared windows and per-source counts for complete serial collections."""
+    root = folder.parents[1]
+    report = coverage["collection"]
+    if report["missing"] or not set(report["required"]) <= set(report["available"]):
+        raise ArchiveError("Complete run lacks required collectors")
+    files = {"system": root / "system.jsonl", "host": folder / "resources/host-samples.jsonl",
+             "container": folder / "resources/container-samples.jsonl"}
+    receipts = {}
+    for n, row in enumerate(_rows(root / "collector.jsonl"), 1):
+        if row["seq"] != n or row["run_id"] != run_id or row["source"] in receipts:
+            raise ArchiveError("Collector receipt identity mismatch")
+        receipts[row["source"]] = row
+    for name, quality in report["sources"].items():
+        receipt = receipts[name]
+        if any(receipt.get(k) != v for k, v in quality.items()):
+            raise ArchiveError("Collector coverage disagrees with receipt")
+        count = 0
+        for count, row in enumerate(_rows(files[name]), 1):
+            if (name == "system" and (row["run_id"] != run_id or row["seq"] != count)
+                    or name == "host" and row["instance_id"] != folder.name):
+                raise ArchiveError("Invalid sample identity")
+        if count != quality["samples"]:
+            raise ArchiveError("Unexpected sample count")
+    maximum = report["sources"].get("container", {}).get("samples", 0)
+    for call in _rows(folder / _CALLS):
+        lines = call.get("periodic_sample_lines", [])
+        if lines != sorted(set(lines)) or any(type(n) is not int or not 1 <= n <= maximum for n in lines):
+            raise ArchiveError("Invalid periodic sample reference")
 
 
 def _links(calls):

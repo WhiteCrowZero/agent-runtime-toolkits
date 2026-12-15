@@ -58,6 +58,22 @@ def _host_coverage(path: Path, issues: list[str]) -> dict:
             "host_full_memory_observations": full, "host_skipped_processes": skipped}
 
 
+def interval_union(events):
+    ranges = sorted((e["start_mono_ns"], e["end_mono_ns"]) for e in events if e["duration_ns"] is not None)
+    total = 0
+    right = None
+    for start, end in ranges:
+        left = start if right is None else max(start, right)
+        total += max(0, end-left)
+        right = max(left, end)
+    return total if ranges else None
+
+
+_PHASES = {"parse_actions": "response_parsing", "format_observations": "result_processing",
+           "context_prepare": "context", "context_measure": "context", "model_request": "model_wait",
+           "tool_dispatch": "dispatch", "tool_execute": "tool_execution"}
+
+
 def _normalize(row: dict, anchor: dict, utc_ns: int) -> dict:
     external = row["source"] == "docker_events"
     start = row.pop("start_utc_ns" if external else "start_ns")
@@ -65,7 +81,8 @@ def _normalize(row: dict, anchor: dict, utc_ns: int) -> dict:
     offset = utc_ns if external else anchor["t_mono_ns"]
     duration = end - start if start is not None and end is not None and end >= start else None
     return {
-        **row, "kind": "interval", "parent_event_id": row.get("parent_event_id"), "turn_id": row.get("turn_id"),
+        **row, "common_phase": _PHASES.get(row.get("phase"), row.get("phase")),
+        "clock_mapping_error_ns": None if external else 0, "kind": "interval", "parent_event_id": row.get("parent_event_id"), "turn_id": row.get("turn_id"),
         "request_id": row.get("request_id"), "tool_call_id": row.get("tool_call_id"),
         "origin_t": {"clock": "daemon_utc" if external else "host_monotonic", "start_ns": start, "end_ns": end},
         "timing_quality": "utc_mapped" if external else "monotonic",
@@ -89,7 +106,7 @@ def _snapshot_id(control, name):
 
 
 _INTERVAL_FIELDS = {
-    "kind", "phase", "source", "parent_event_id", "status", "error_type", "origin_t", "timing_quality",
+    "common_phase", "clock_mapping_error_ns", "kind", "phase", "source", "parent_event_id", "status", "error_type", "origin_t", "timing_quality",
     "t_mono_ns", "start_mono_ns", "end_mono_ns", "duration_ns",
 }
 _JOIN_KEYS = {"event_id", "turn_id", "request_id", "tool_call_id"}
@@ -200,6 +217,11 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     for event in events:
         groups[event["phase"]].append(event)
     requests = [_take_details(row) for row in groups["model_request"]]
+    for request in requests:
+        request.setdefault("first_content_ns", None)
+        request.setdefault("first_content_event", None)
+        request.setdefault("usage_source", "sdk_response" if request.get("prompt_tokens") is not None else None)
+        request.setdefault("cache_source", "prompt_tokens_details" if request.get("cached_tokens") is not None else None)
     contexts = [_take_details(row) for row in groups["context_measure"]]
     calls = _tool_rows(groups, control)
     _link_samples(calls, groups["tool_execute"], control / "samples.raw.jsonl", utc_ns, issues, task_pid)
@@ -225,6 +247,10 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     if {r["request_id"] for r in requests} - measured:
         issues.append("missing_context")
     return {
+        "phase_union_ns": {phase: interval_union(rows) for phase, rows in groups.items() if rows},
+        "plugin_snapshot_wait_ns": (sum(c["before_wait_ns"] + c["after_wait_ns"] for c in calls)
+                                    if calls and all(type(c.get(k)) is int for c in calls
+                                                    for k in ("before_wait_ns", "after_wait_ns")) else None),
         **memory, "runner_phases": sorted({r["phase"] for r in events if r["source"] == "runner"}),
         "runtime_event_count": len(events), "open_intervals": sum(r["duration_ns"] is None for r in events),
         "model_turn_count": len(groups["model_turn"]), "model_request_count": len(groups["model_request"]),

@@ -108,7 +108,9 @@ def plan_tasks(path: Path, raw: dict):
                     cell.update(resources=asdict(task.config.resources), budget_sources=task.budget_sources,
                                 resource_scope="task_container", image=public.image,
                                 input_sha256=fingerprint(task.inputs), submission_type=public.submission_type,
-                                scorer=public.scorer, collection_interval_ms=config.collection_interval_ms)
+                                scorer=public.scorer, collection_profile=config.collection_profile,
+                                observe_plugin=config.observe_plugin,
+                                collection_interval_ms=config.collection_interval_ms)
             tasks.append(task)
             cells.append(cell)
     extra = {}

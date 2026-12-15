@@ -5,6 +5,7 @@ source_path = "../../../harnesses/pi"
 workspace_root = "../../workspaces/pi"
 environment_image = "python:3.12-slim"
 task_timeout_s = 120
+collection_profile = "standard"
 collection_interval_ms = 200
 model_cost_limit = 0.05
 model_step_limit = 4

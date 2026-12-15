@@ -2,7 +2,7 @@
 
 import json
 
-from minisweagent.models.litellm_model import LitellmModel
+from minisweagent.models.litellm_model import BASH_TOOL, LitellmModel
 
 from agent_runtime_toolkits.collectors.boundaries import byte_count, context_size, observer
 
@@ -56,7 +56,9 @@ class ObservedLiteLLMModel(LitellmModel):
             prepared = super()._prepare_messages_for_api(messages)
         with observer.span("context_measure") as context:
             try:
-                context.update(context_size(prepared))
+                if not observer.path:
+                    return prepared
+                context.update(context_size(prepared), tool_definition_bytes=byte_count([BASH_TOOL]))
                 if observer.path:
                     trajectory = observer.path.with_name("trajectory.json")
                     context["trajectory_bytes_at_request"] = trajectory.stat().st_size if trajectory.is_file() else None
@@ -80,6 +82,8 @@ class ObservedLiteLLMModel(LitellmModel):
             return actions
 
     def format_observation_messages(self, message, outputs, template_vars=None):
+        if not observer.path:
+            return super().format_observation_messages(message, outputs, template_vars)
         with observer.span("format_observations") as result:
             messages = super().format_observation_messages(message, outputs, template_vars)
             observations = []

@@ -93,6 +93,7 @@ import time
 
 instance, pid_text, *sampling = sys.argv[1:]
 mode = sampling.pop() if sampling and sampling[-1] in ("start", "end", "fixed") else None
+detail = sampling.pop() if len(sampling) == 3 else "standard"
 pid = int(pid_text)
 proc = Path(os.sep) / "proc"
 root = Path(os.sep) / "sys" / "fs" / "cgroup"
@@ -127,22 +128,35 @@ clock_ticks = os.sysconf("SC_CLK_TCK")
 page_size = os.sysconf("SC_PAGESIZE")
 
 def processes(files):
-    stats = []
+    stats, skipped = [], []
     for identifier in files.get("cgroup.procs", {}).get("text", "").split():
         try:
             state = (proc / identifier / "stat").read_text(encoding="utf-8", errors="replace")
             head, _, tail = state.rpartition(") ")
             fields = tail.split()
+            extra = {}
+            if group_for(identifier) != group:
+                raise ValueError("changed group")
+            try:
+                extra["pid_namespace"] = os.readlink(proc / identifier / "ns/pid")
+            except OSError as exc:
+                extra.update(pid_namespace=None, pid_namespace_reason=type(exc).__name__)
+            if detail == "diagnostic":
+                extra["io"] = read_files({"io": proc / identifier / "io"})["io"]
+            latest = (proc / identifier / "stat").read_text(errors="replace").rpartition(") ")[2].split()
+            if fields[19] != latest[19]:
+                raise ValueError("reused pid")
             stats.append({
+                "role": "Tool", "role_basis": "task_container_cgroup", **extra,
                 "pid": int(identifier), "parent_pid": int(fields[1]),
                 "name": head.partition(" (")[2],
                 "start_ticks": int(fields[19]), "thread_count": int(fields[17]),
                 "cpu_usec": (int(fields[11]) + int(fields[12])) * 1_000_000 // clock_ticks,
                 "rss_bytes": int(fields[21]) * page_size,
             })
-        except (OSError, IndexError, ValueError):
-            continue
-    return stats
+        except (OSError, IndexError, ValueError, StopIteration) as exc:
+            skipped.append({"pid": int(identifier), "reason": type(exc).__name__})
+    return stats, skipped
 
 def read_files(paths):
     files = {}
@@ -153,6 +167,8 @@ def read_files(paths):
             files[name] = {"availability": "unsupported", "reason": "file_absent"}
         except PermissionError:
             files[name] = {"availability": "permission_denied", "reason": "permission_denied"}
+        except OSError as exc:
+            files[name] = {"availability": "read_error", "reason": type(exc).__name__}
     return files
 
 def container_metadata():
@@ -161,10 +177,16 @@ def container_metadata():
 def snapshot():
     started = time.monotonic_ns()
     files = read_files(sources)
+    stats, skipped = processes(files) if detail != "basic" else ([], [])
+    def count(name):
+        return len(files[name]["text"].split()) if files[name]["availability"] == "ok" else None
     return {
+        "process_count": count("cgroup.procs"), "thread_count": count("cgroup.threads"),
+        "process_detail": detail != "basic", "skipped_processes": skipped,
+        "read_duration_ns": time.monotonic_ns()-started,
         **(identity if not mode else {}),
         "read_start_mono_ns": started, "t_mono_ns": time.monotonic_ns(), "t_utc_ns": time.time_ns(),
-        "files": files, "processes": processes(files),
+        "files": files, "processes": stats,
     }
 
 def service_requests(directory):
@@ -269,7 +291,7 @@ def read_namespace(image: Image, instance: str, pid: int, *,
 
 def start_sampler(
     image: Image, instance: str, pid: int, control: str, interval_ms: int, duration_s: int, run_id: str,
-    *, fixed_limits: bool = False,
+    *, fixed_limits: bool = False, profile: str = "standard",
 ) -> str:
     # Root without DAC_OVERRIDE cannot write into a bind mount owned by the caller.
     owner = Path(control).stat()
@@ -282,5 +304,5 @@ def start_sampler(
         "--label", f"agent-runtime-toolkits.run={run_id}",
         "--mount", f"type=bind,source={control},target=/control",
         image.id, "python", "-c", CGROUP_READER, container_id(instance), str(pid),
-        str(interval_ms), str(duration_s), *(["fixed"] if fixed_limits else []),
+        str(interval_ms), str(duration_s), *([profile, "fixed"] if fixed_limits else []),
     ))

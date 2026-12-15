@@ -137,3 +137,11 @@ For semantic events, pass through the runner's `ART_BOUNDARIES` path, or transla
 ## Workload and environment contracts
 
 Register a dataset module in `tasks.WORKLOADS` implementing `tasks/base.py::WorkloadAdapter`. Declare config fields, list local task IDs, return a public `TaskSpec` and export the submission. Keep reference answers and scoring dependencies outside these methods. `bind_task` resolves budget overrides for one Harness. An adapter declares `capabilities`, `streaming`, `observes_model` and `observes_tools`. Its bridge creates one container using the common environment request and waits for release. The executor adopts it by run/role labels and checks its container ID, initial PID and Docker start time before release and export. Only the executor removes the task container. `collectors/harness_session.py` owns the separate sampler.
+
+## Collector and replay contracts
+
+`collectors/session.py` manages runner-side workers, their receipts and source coverage. `HarnessSession` coordinates that session with daemon discovery, container snapshots and Docker events. A bridge must always wait for release, including when both observation environment variables are absent. In that case skip optional serialization, file writes and snapshot requests. Keep the native exit status, cost and step limits active.
+
+Record prepared message and tool definition sizes separately. Report the first nonempty SDK delta only if the SDK exposes it, including the event type. Preserve the native phase name and use the common mapping in `collectors/harness_trace.py`. Report explicit exec counts including zero for tools with variable execution paths. Never link by proximity alone.
+
+Record and replay reuse the same adapter interfaces. Take the endpoint from the supplied model and the token from the environment built for this run. Never open the project .env from the child or fall back to another endpoint. The loopback transport supports sequential Chat Completions and does not persist incoming HTTP headers. Responses may contain private data. Only enable recording for approved public or synthetic inputs.
