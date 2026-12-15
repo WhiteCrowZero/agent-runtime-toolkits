@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 EXPECTED = {
+    "idle": {},
     "memory": {"touched_bytes": 67108864},
     "concurrency": {"extra_threads": 3, "child_processes": 2},
     "short-children": {"child_processes": 4},

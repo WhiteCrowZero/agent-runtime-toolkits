@@ -3,6 +3,7 @@
 
 SUPERVISOR = r"""
 import json
+import resource
 import subprocess
 import sys
 import time
@@ -31,6 +32,7 @@ def run():
     if not wait_for("start", 35):
         return 125
     started = time.monotonic_ns()
+    overhead = time.process_time_ns()
     termination = None
     with (control / "stdout.log").open("wb", buffering=0) as stdout, \
             (control / "stderr.log").open("wb", buffering=0) as stderr:
@@ -49,7 +51,10 @@ def run():
             except subprocess.TimeoutExpired:
                 process.kill()
                 exit_code = process.wait()
+    child = resource.getrusage(resource.RUSAGE_CHILDREN)
     signal_file("receipt.json", {
+        "child_cpu_ns": round((child.ru_utime + child.ru_stime)*1e9),
+        "supervisor_cpu_ns": time.process_time_ns()-overhead,
         "exit_code": exit_code, "termination": termination,
         "started_ns": started, "finished_ns": time.monotonic_ns(),
     })

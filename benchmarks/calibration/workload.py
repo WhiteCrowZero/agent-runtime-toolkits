@@ -20,7 +20,7 @@ FILE_BYTES = 16 * 1024 * 1024
 
 
 def emit(case: str, phase: str, **fields: int | str) -> None:
-    print(json.dumps({"case": case, "phase": phase, **fields}), flush=True)
+    print(json.dumps({"t_mono_ns": time.monotonic_ns(), "case": case, "phase": phase, **fields}), flush=True)
 
 
 def cpu(iterations: int) -> None:
@@ -123,7 +123,7 @@ def network_client(host: str, port: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("case", choices=(
-        "cpu", "memory", "concurrency", "short-children", "io", "network-server", "network-client", "exit-error", "sampling-window",
+        "cpu", "memory", "concurrency", "short-children", "io", "network-server", "network-client", "exit-error", "sampling-window", "idle",
     ))
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--hold-s", type=float, default=1.5)
@@ -132,7 +132,10 @@ def main() -> None:
     args = parser.parse_args()
     if (args.iterations is not None and args.iterations <= 0) or not 0 < args.hold_s <= 20:
         parser.error("Iterations and hold time must be positive, with hold time at most 20 seconds")
-    if args.case == "cpu":
+    if args.case == "idle":
+        time.sleep(1)
+        emit("idle", "finished")
+    elif args.case == "cpu":
         cpu(args.iterations or 120000)
     elif args.case == "memory":
         memory(args.hold_s)

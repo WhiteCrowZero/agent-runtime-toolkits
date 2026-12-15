@@ -1,24 +1,31 @@
 """Execute a configured calibration workload in its own Docker cgroup."""
 
-from dataclasses import asdict
 import json
-from pathlib import Path
 import subprocess
 import sys
 import time
+from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.collectors.environment import discover
 from agent_runtime_toolkits.config import ConfigError, ExperimentConfig
 from agent_runtime_toolkits.runtimes.docker import (
-    DockerError, container_id, container_state, docker, docker_info, local_image, read_namespace, start_sampler,
+    DockerError,
+    container_id,
+    container_state,
+    docker,
+    docker_info,
+    local_image,
+    read_namespace,
+    start_sampler,
 )
 from agent_runtime_toolkits.runtimes.supervisor import SUPERVISOR
 
-
 CASES = {
     "cpu-fixed": "cpu",
+    "idle": "idle",
     "memory-hold": "memory",
     "concurrent-tasks": "concurrency",
     "short-children": "short-children",
@@ -103,9 +110,10 @@ def run_calibration(
         memory = config.resources.memory_mib * 1024 * 1024
         memory_and_swap = memory + config.resources.swap_mib * 1024 * 1024
         quota = config.resources.cpu_millis * 100
+        owner = control.stat()
         instance = container_id(docker(
             "run", "-d", "--pull", "never", "--network", "none", "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges",
+            "--security-opt", "no-new-privileges", "--user", f"{owner.st_uid}:{owner.st_gid}",
             "--label", f"agent-runtime-toolkits.run={archive.run_id}",
             "--cpu-period", "100000", "--cpu-quota", str(quota),
             "--memory", str(memory), "--memory-swap", str(memory_and_swap),
@@ -207,13 +215,25 @@ def run_calibration(
         "cgroup_start": bool(before), "cgroup_end": bool(after),
         "cgroup_sources": {name: row["availability"] for name, row in before.get("files", {}).items()},
     }
+    from agent_runtime_toolkits.collectors.session import summarize
+    quality = []
+    if sampler and receipt:
+        coverage["periodic"] = summarize(control / "samples.raw.jsonl", quality, "container",
+                                          config.collection.interval_ms, receipt["started_ns"],
+                                          receipt["finished_ns"])
+        if (sampler_receipt.get("samples") != coverage["periodic"]["samples"]
+                or sampler_receipt.get("stop_reason") != "stop_requested"):
+            quality.append("invalid_sampler_receipt")
+    coverage["issues"] = sorted(set(quality))
+    complete = bool(before and after and receipt and not quality and not errors
+                    and (sampler_receipt or config.collection.profile == "minimal"))
     summary = {}
     if sampler_receipt:
         summary["collector_cpu_ns"] = sampler_receipt["collector_cpu_ns"]
         summary["collector_peak_rss_bytes"] = sampler_receipt["collector_peak_rss_bytes"]
     result = {
         "execution_status": execution, "validation_status": validation,
-        "collection_status": "partial" if before or after else "not_started",
+        "collection_status": "complete" if complete else "partial" if before or after else "not_started",
         "replay_status": "not_applicable",
         "launched": launched, "exit_code": receipt.get("exit_code"),
         "signal": -receipt["exit_code"] if receipt.get("exit_code", 0) < 0 else None,
