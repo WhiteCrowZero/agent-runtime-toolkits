@@ -72,7 +72,7 @@ class ReleaseTests(unittest.TestCase):
 
         timer = MagicMock(wraps=__import__("time"))
         timer.monotonic.side_effect = [0, 0, 200 if expired else 1] + [200 if timeout_after_release else 1] * 20
-        with patch.multiple(executor, docker_info=lambda: {"daemon_id": "fixture", "cgroup_version": "2"},
+        with patch.multiple(executor, StartWatch=MagicMock(), docker_info=lambda: {"daemon_id": "fixture", "cgroup_version": "2"},
                             local_image=lambda *a: Image("sha256:" + ID, "linux", "amd64", ()),
                             discover=lambda: {}, time=timer), \
                 patch.multiple(environment, docker=MagicMock(return_value="\n".join(labels)),

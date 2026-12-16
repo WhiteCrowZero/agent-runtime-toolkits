@@ -34,6 +34,8 @@ class SampleQuality:
         self.samples = Fields("sample")
         self.processes = Fields("visible_process")
         self.skipped = Counter()
+        self.discovery = Counter()
+        self.fallbacks = Counter()
 
     def observe(self, row):
         stats = self.samples
@@ -83,6 +85,11 @@ class SampleQuality:
                 )
             return
         host = self.source == "host"
+        if host and "discovery" in row:
+            info = row["discovery"]
+            self.discovery[info["method"]] += 1
+            if "fallback" in info:
+                self.fallbacks[info["fallback"]] += 1
         if not host:
             for name, item in row["files"].items():
                 ok = item.get("availability") == "ok"
@@ -143,6 +150,8 @@ class SampleQuality:
         report = {"sample_fields": self.samples.report()}
         if self.source != "system":
             report.update(process_fields=self.processes.report(), skipped_processes=dict(self.skipped))
+        if self.discovery:
+            report.update(discovery_methods=dict(self.discovery), discovery_fallbacks=dict(self.fallbacks))
         return report
 
 

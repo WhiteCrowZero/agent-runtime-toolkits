@@ -187,6 +187,8 @@ runs/<experiment_id>/
 | `collector.jsonl` 中的 container 行 | `sampled_memory_max_bytes` 是周期点中的 memory.current 最大值，`kernel_memory_peak_bytes` 是测量窗口内读到的内核历史高水位。终态独立快照仍可回查。容器网络计数属于对应网络命名空间。 |
 | `manifest.artifacts` | 保存文件相对路径。新归档不保存本地文件内容摘要。`verify` 检查清单、文件存在性和适用的采集结构，忽略历史摘要。 |
 
+外部 Harness 和纯工具回放的新主机样本增加 `discovery`。`method` 取 `global_audit`（全机复查）、`cgroup_and_new_pids`（候选进程筛选）、`global`（回退到全机扫描）或 `failed`（后代发现失败）。`fallback` 说明回退或失败原因。`reaudit=outside_membership` 表示出现组外后代，下一点重新复查。主机采集回执中 `discovery_methods` 和 `discovery_fallbacks` 按测量窗口内的样本点分别汇总方式和原因。成功回退本身不计入进程跳过。旧归档没有这些字段，仍按原证据校验。
+
 周期回执的 `samples` 计文件中所有点，`measured` 限于闭区间 `window_start_ns` 到 `window_end_ns`。整机和主机进程树用采样启动至监督结束的主机单调时钟，容器用首个快照至监督结束的 UTC。期望点数为区间长度除以周期向下取整，至少 1，覆盖率上限 1。记录平均与最大间隔、首尾空窗、读取耗时。无点、覆盖低于 95%、时钟倒序或空窗超过三个周期会标记问题。
 
 - `sample_fields` 按窗口内样本计，`process_fields` 按可见进程记录计，遍历失败另列 `skipped_processes`。`coverage.trace.field_quality` 按模型请求、上下文和工具执行分别计数。每组的 `expected` 等于每个字段的 `valid` 加各种 `missing` 原因的次数。0 是有效观测。未启用、文件缺失、权限不足、无下一次请求等分开报告。对完整运行，`verify` 从原流重算这些计数。整体 complete 不能代替单个字段的可用性检查。

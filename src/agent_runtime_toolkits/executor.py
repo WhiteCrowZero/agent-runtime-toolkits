@@ -25,6 +25,7 @@ from agent_runtime_toolkits.runtimes.docker import (
     docker_info,
     local_image,
 )
+from agent_runtime_toolkits.runtimes.start_watch import StartWatch
 from agent_runtime_toolkits.tasks import Task
 
 
@@ -198,16 +199,18 @@ class Attempt:
         with self.recorder.span("harness") as harness:
             self.launch(stdout, stderr)
             harness["pid"] = self.process.pid
-            deadline = time.monotonic() + self.config.task_timeout_s
-            next_check = 0
-            while self.process.poll() is None:
-                now = time.monotonic()
-                if now >= deadline:
-                    raise TimeoutError("Harness deadline exceeded")
-                if self.released_ns is None and now >= next_check:
-                    self.try_release(since, deadline)
-                    next_check = now + 0.15
-                time.sleep(0.05)
+            start = time.monotonic()
+            deadline = start + self.config.task_timeout_s
+            with StartWatch(self.environment.run_id, since, start, deadline) as watch:
+                while self.process.poll() is None:
+                    now = time.monotonic()
+                    if now >= deadline:
+                        raise TimeoutError("Harness deadline exceeded")
+                    if self.released_ns is None and watch.due(now):
+                        self.try_release(since, deadline)
+                        if self.released_ns is not None:
+                            watch.close()
+                    time.sleep(0.05)
             self.exit_code = self.process.wait()
             if self.released_ns is None:
                 raise DockerError("Harness exited without verified task release")

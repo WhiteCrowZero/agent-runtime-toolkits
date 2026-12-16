@@ -2,7 +2,7 @@
 
 import json
 import time
-from functools import cache, partial
+from functools import cache
 from pathlib import Path
 
 import psutil
@@ -32,14 +32,27 @@ def _psi(text):
     }
 
 
-def _sensors(root, pattern):
-    paths = sorted(root.glob(pattern))
-    if not paths:
-        raise FileNotFoundError
-    return {str(p.relative_to(root)): int(p.read_text()) for p in paths}
+class SensorPaths:
+    """Cache sysfs discovery per run, never the values read from sensors."""
+
+    def __init__(self):
+        self.paths = {}
+        self.refresh_at = 0
+
+    def find(self, root, pattern, now):
+        if now >= self.refresh_at:
+            self.paths.clear()
+            self.refresh_at = now + 5_000_000_000
+        key = (root, pattern)
+        if key not in self.paths:
+            self.paths[key] = sorted(root.glob(pattern))
+        if not self.paths[key]:
+            raise FileNotFoundError
+        return self.paths[key]
 
 
-def system_sample(proc=Path("/proc"), sys=Path("/sys"), *, diagnostic=False):
+def system_sample(proc=Path("/proc"), sys=Path("/sys"), *, diagnostic=False, sensors=None):
+    sensors = sensors or SensorPaths()
     start = time.monotonic_ns()
     result = {"scope": "runner_host", "t_mono_ns": start, "t_utc_ns": time.time_ns(), "unavailable": {}}
 
@@ -66,8 +79,13 @@ def system_sample(proc=Path("/proc"), sys=Path("/sys"), *, diagnostic=False):
             for name, row in (s.rsplit(":", 1) for s in (proc / "net/dev").read_text().splitlines()[2:])
         }
 
-    collect("cpu", lambda: _cpu((proc / "stat").read_text()))
+    @cache
+    def stat():
+        return (proc / "stat").read_text()
+
+    collect("cpu", lambda: _cpu(stat()))
     collect("memory_bytes", lambda: _memory((proc / "meminfo").read_text()))
+
     @cache
     def vmstat():
         return dict(map(str.split, (proc / "vmstat").read_text().splitlines()))
@@ -84,25 +102,29 @@ def system_sample(proc=Path("/proc"), sys=Path("/sys"), *, diagnostic=False):
         k: int(v) for k, v in vmstat().items()
         if k in ("pgfault", "pgmajfault", "oom_kill", "pgscan_direct", "pgscan_kswapd",
                  "pgsteal_direct", "pgsteal_kswapd", "workingset_refault_anon", "workingset_refault_file")})
+
     def zram():
-        paths = list((sys/"block").glob("zram*/mm_stat"))
-        if not paths:
-            raise FileNotFoundError
+        paths = sensors.find(sys, "block/zram*/mm_stat", start)
         return {p.parent.name: dict(zip(("original_bytes", "compressed_bytes", "memory_used_bytes"),
                                         map(int, p.read_text().split()[:3]), strict=True)) for p in paths}
+
     collect("zram", zram)
     for kind in ("cpu", "memory", "io"):
         collect(kind + "_pressure", lambda: _psi((proc / "pressure" / kind).read_text()))
     collect("disk", disk)
     collect("network", net)
-    collect("frequency_khz", partial(_sensors, sys, "devices/system/cpu/cpufreq/policy*/scaling_cur_freq"))
-    collect("temperature_millidegrees_c", partial(_sensors, sys, "class/thermal/thermal_zone*/temp"))
+
+    def readings(pattern):
+        return {str(p.relative_to(sys)): int(p.read_text()) for p in sensors.find(sys, pattern, start)}
+
+    collect("frequency_khz", lambda: readings("devices/system/cpu/cpufreq/policy*/scaling_cur_freq"))
+    collect("temperature_millidegrees_c", lambda: readings("class/thermal/thermal_zone*/temp"))
     if diagnostic:
         collect(
             "per_cpu_ticks",
             lambda: {
                 f[0]: list(map(int, f[1:9]))
-                for f in map(str.split, (proc / "stat").read_text().splitlines())
+                for f in map(str.split, stat().splitlines())
                 if f[0].startswith("cpu") and f[0][3:]
             },
         )
@@ -132,9 +154,10 @@ def _observer(process):
 
 def sample_system(path, stop, interval_ms, run_id, diagnostic, observers):
     with path.open("x", encoding="utf-8") as stream:
+        sensors = SensorPaths()
         seq = 0
         while not stop.is_set():
-            row = system_sample(diagnostic=diagnostic)
+            row = system_sample(diagnostic=diagnostic, sensors=sensors)
             for name, process in observers.copy().items():
                 row[name], reason = _observer(process) if process else (None, "not_active")
                 if reason:
