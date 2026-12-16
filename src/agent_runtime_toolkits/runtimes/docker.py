@@ -88,6 +88,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import select
 import sys
 import time
 
@@ -143,8 +144,8 @@ def processes(files):
                 extra.update(pid_namespace=None, pid_namespace_reason=type(exc).__name__)
             if detail == "diagnostic":
                 extra["io"] = read_files({"io": proc / identifier / "io"})["io"]
-            latest = (proc / identifier / "stat").read_text(errors="replace").rpartition(") ")[2].split()
-            if fields[19] != latest[19]:
+            latest = (proc / identifier / "stat").read_bytes().rpartition(b") ")[2].split(None, 20)
+            if int(fields[19]) != int(latest[19]):
                 raise ValueError("reused pid")
             stats.append({
                 "role": "Environment" if int(identifier) == pid else "Tool",
@@ -175,7 +176,7 @@ def read_files(paths):
 def container_metadata():
     relation = "unknown"
     try:
-        boot = (proc / "sys/kernel/random/boot_id").read_text().strip()
+        boot = (proc / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
         if runner_boot and boot:
             relation = "same_boot" if runner_boot == boot else "different_boot"
     except OSError:
@@ -197,11 +198,33 @@ def snapshot():
         "files": files, "processes": stats,
     }
 
+def watch_requests(directory):
+    # Linux bind mounts normally deliver file creation events. Retain polling
+    # for minimal images and filesystems without notification support.
+    fd = -1
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None)
+        fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if fd >= 0:
+            for path in (directory, directory / "tool-snapshots/pending"):
+                if libc.inotify_add_watch(fd, os.fsencode(path), 0x100 | 0x80) < 0:  # CREATE | MOVED_TO
+                    break
+            else:
+                return fd
+    except (ImportError, AttributeError, OSError):
+        pass
+    if fd >= 0:
+        os.close(fd)
+    return None
+
 def service_requests(directory):
     # Only the toolkit creates requests. Never derive a resource path from their contents.
-    for request in (directory / "pending").glob("*.request"):
-        if len(request.stem) != 32 or any(c not in "0123456789abcdef" for c in request.stem):
+    pending = directory / "pending"
+    for name in os.listdir(pending):
+        if len(name) != 40 or not name.endswith(".request") or any(c not in "0123456789abcdef" for c in name[:32]):
             continue
+        request = pending / name
         try:
             if group_for(pid) != group:
                 return
@@ -232,6 +255,7 @@ else:
         temporary.replace(control / "container.json")
     requests = control / "tool-snapshots"
     triggered = (requests / "pending").is_dir()
+    watcher = watch_requests(control) if triggered else None
     deadline = time.monotonic_ns()
     end = deadline + int(sampling[1]) * 1_000_000_000
     count = 0
@@ -267,7 +291,29 @@ else:
                 remaining = min(deadline, end) - time.monotonic_ns()
                 if remaining <= 0:
                     break
-                time.sleep(min(remaining / 1_000_000_000, 0.005 if triggered else 0.25))
+                seconds = remaining / 1_000_000_000
+                if watcher is None:
+                    time.sleep(min(seconds, 0.005 if triggered else 0.25))
+                elif select.select([watcher], [], [], min(seconds, 0.025))[0]:
+                    os.read(watcher, 65536)
+    if watcher is not None:
+        os.close(watcher)
+    if mode == "fixed" and stop_reason == "stop_requested":
+        # A fresh, non-periodic read. Never substitute the last tick for a boundary.
+        try:
+            cpu_start = time.process_time_ns()
+            detail = "standard"  # Match the independent end reader at every profile.
+            if group_for(pid) == group:
+                final = snapshot()
+                if group_for(pid) == group:
+                    final.update(collector_group=collector_group, reader="periodic_reader",
+                                 collector_cpu_ns=time.process_time_ns() - cpu_start,
+                                 collector_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024)
+                    temporary = control / "terminal.tmp"
+                    temporary.write_text(json.dumps(final), encoding="utf-8")
+                    temporary.replace(control / "terminal.json")
+        except (OSError, StopIteration, ValueError):
+            pass  # Runner can still launch an independent reader.
     receipt = {
         "samples": count, "collector_cpu_ns": time.process_time_ns(),
         "collector_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
@@ -280,7 +326,7 @@ else:
 
 def _runner_boot_id() -> str:
     try:
-        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
     except OSError:
         return ""
 

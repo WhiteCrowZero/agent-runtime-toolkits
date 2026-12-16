@@ -1,6 +1,7 @@
 """Sample a launched process and its descendants outside the measured tree."""
 
 from collections import Counter
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -70,7 +71,7 @@ def identity(pid, proc=Path("/proc"), *, diagnostic=False):
     info = {"role": "Harness", "role_basis": "launched_process_tree"}
     for name, read in (
         ("pid_namespace", lambda: os.readlink(proc / str(pid) / "ns/pid")),
-        ("cgroup", lambda: next(line[3:] for line in (proc / str(pid) / "cgroup").read_text().splitlines()
+        ("cgroup", lambda: next(line[3:] for line in (proc / str(pid) / "cgroup").read_text(encoding="utf-8").splitlines()
                                 if line.startswith("0::"))),
     ):
         try:
@@ -79,7 +80,7 @@ def identity(pid, proc=Path("/proc"), *, diagnostic=False):
             info[name] = None
             info[name + "_reason"] = type(exc).__name__
     try:
-        stat = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(") ")[2].split()
+        stat = (proc / str(pid) / "stat").read_bytes().rpartition(b") ")[2].split(None, 10)
         info.update(minor_faults=int(stat[7]), major_faults=int(stat[9]))
     except (OSError, ValueError, IndexError) as exc:
         for key in ("minor_faults", "major_faults"):
@@ -88,7 +89,7 @@ def identity(pid, proc=Path("/proc"), *, diagnostic=False):
     if diagnostic:
         try:
             info["io"] = {k: int(v) for k, v in (line.split(":") for line in
-                          (proc / str(pid) / "io").read_text().splitlines())}
+                          (proc / str(pid) / "io").read_text(encoding="ascii").splitlines())}
         except (OSError, ValueError) as exc:
             info.update(io=None, io_reason=type(exc).__name__)
     return info
@@ -112,14 +113,15 @@ def _complete_counters(process, record):
 
 
 def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
-                        instance_id: str | None = None, diagnostic=False) -> None:
+                        instance_id: str | None = None, diagnostic=False, audit_stats=None) -> None:
     try:
         root = psutil.Process(pid)
     except psutil.NoSuchProcess:
         return
-    discovery = TreeDiscovery(root) if instance_id is not None else None
-    period = interval_ms / 1000
-    with path.open("x", encoding="utf-8") as stream:
+    context = TreeDiscovery(root, audit_stats) if instance_id is not None else nullcontext()
+    period_ns = interval_ms * 1_000_000
+    deadline = time.monotonic_ns()
+    with context as discovery, path.open("x", encoding="utf-8") as stream:
         while not stop.is_set() and root.is_running():
             start = time.monotonic_ns()
             utc = time.time_ns()
@@ -168,4 +170,5 @@ def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
                 "root_pid": pid, "skipped_processes": sum(reasons.values()), "skipped_reasons": dict(reasons), "processes": records,
             }) + "\n")
             stream.flush()
-            stop.wait(max(0, period - (time.monotonic_ns() - start) / 1_000_000_000))
+            deadline = max(deadline + period_ns, time.monotonic_ns())
+            stop.wait(max(0, deadline - time.monotonic_ns()) / 1e9)

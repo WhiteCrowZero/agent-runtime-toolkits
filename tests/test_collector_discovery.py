@@ -8,8 +8,6 @@ from threading import Event, Thread
 import unittest
 from unittest.mock import Mock, patch
 
-import psutil
-
 from agent_runtime_toolkits.collectors import discovery
 from agent_runtime_toolkits.collectors.process_tree import process_memory, sample_process_tree
 from agent_runtime_toolkits.collectors.session import summarize
@@ -67,31 +65,63 @@ class DiscoveryTests(unittest.TestCase):
         group = {10, 11, 12, 13, 14, 15, 16}
         members.return_value = ("/leaf", group)
         visible.return_value = {pid: pid for pid in group | {17}}
-        root.children.return_value = [child]
-        tree = discovery.TreeDiscovery(root)
-        self.assertEqual(tree.children(0)[1]["method"], "global_audit")
+        tree = self.enterContext(discovery.TreeDiscovery(root))
         processes = {item.pid: item for item in (child, grandchild, sibling, older, reused)}
 
         def lookup(pid):
             if pid == 16:
-                raise psutil.NoSuchProcess(pid)
+                raise FileNotFoundError
             return processes[pid]
 
-        with patch("psutil.Process", side_effect=lookup):
+        with patch("psutil.Process", side_effect=lookup), \
+                patch.object(discovery, "_parent_pid", side_effect=lambda p: lookup(p).ppid()), \
+                patch.object(tree, "_audit", return_value={11}):
+            self.assertTrue(tree.children(0)[1]["audit_started"])
+            tree.pending.result(timeout=2)
             children, info = tree.children(200_000_000)
             self.assertEqual(children, [child, grandchild])
-            self.assertEqual(info, {"method": "cgroup_and_new_pids"})
-            root.children.assert_called_once_with(recursive=True)
-            self.assertEqual(tree.children(5_000_000_000)[1]["method"], "global_audit")
+            self.assertTrue(info["audit_applied"])
+            self.assertTrue(tree.children(5_000_000_000)[1]["audit_started"])
+            tree.pending.result(timeout=2)
             members.return_value = ("/leaf", group - {11})
             visible.return_value = {**visible.return_value, 17: 99, 18: 100}
             processes.update({17: process(17, 10, 17), 18: process(18, 10, 18)})
             children, info = tree.children(5_200_000_000)
             self.assertEqual({item.pid for item in children}, {11, 12, 17, 18})
             self.assertEqual(info["reaudit"], "outside_membership")
-            self.assertEqual(tree.children(5_400_000_000)[1]["method"], "global_audit")
+            self.assertTrue(tree.children(5_400_000_000)[1]["audit_started"])
             members.return_value = ("/other", group)
             self.assertEqual(tree.children(5_600_000_000)[1]["fallback"], "group_changed")
+
+    def test_slow_audit_never_blocks_or_queues_a_second_scan(self):
+        root = process(10, 1, 9)
+        child = process(11, 10, 10)
+        started, release = Event(), Event()
+
+        def audit(*args):
+            started.set()
+            if not release.wait(3):
+                raise TimeoutError
+            return {11}
+
+        with patch.object(discovery.sys, "platform", "linux"), \
+                patch.object(discovery, "_members", return_value=("/leaf", {10})), \
+                patch.object(discovery, "_visible", return_value={10: 1, 11: 2}), \
+                patch.object(discovery, "_parent_pid", return_value=10), \
+                patch("psutil.Process", return_value=child), discovery.TreeDiscovery(root) as tree, \
+                patch.object(tree, "_audit", side_effect=audit) as scan:
+            try:
+                self.assertTrue(tree.children(0)[1]["audit_started"])
+                self.assertTrue(started.wait(1))
+                first = tree.pending
+                self.assertEqual(tree.children(6_000_000_000)[0], [])
+                self.assertIs(tree.pending, first)
+                self.assertFalse(first.done())
+                scan.assert_called_once()
+            finally:
+                release.set()
+            first.result(timeout=2)
+            self.assertEqual(tree.children(6_200_000_000)[0], [child])
 
     @unittest.skipUnless(sys.platform == "linux", "Linux /proc")
     def test_real_thread_child_and_host_receipt(self):
@@ -122,7 +152,8 @@ class DiscoveryTests(unittest.TestCase):
                         "voluntary_switches", "involuntary_switches", "io", "minor_faults"):
                 self.assertIsNotNone(records[pid][key])
         report = summarize(path, [], "host", 200, rows[0]["t_mono_ns"], rows[-1]["t_mono_ns"], diagnostic=True)
-        self.assertEqual(report["discovery_methods"], {"global_audit": 1, "cgroup_and_new_pids": 1, "global": 1})
+        self.assertEqual(report["discovery_methods"], {"cgroup_and_new_pids": 2, "global": 1})
+        self.assertTrue(rows[0]["discovery"]["audit_started"])
         self.assertEqual(report["discovery_fallbacks"], {"PermissionError": 1})
 
     def test_status_counters_and_missing_rollup(self):

@@ -9,12 +9,24 @@ import psutil
 
 
 def _memory(text):
-    fields = {row.split(":")[0]: int(row.split()[1]) * 1024 for row in text.splitlines() if row.endswith(" kB")}
-    return {key: fields[key] for key in ("MemTotal", "MemAvailable", "MemFree", "Cached", "SwapTotal", "SwapFree")}
+    keys = ("MemTotal", "MemAvailable", "MemFree", "Cached", "SwapTotal", "SwapFree")
+    fields = {}
+    for row in text.splitlines():
+        key, _, value = row.partition(":")
+        if key in keys and value.endswith(" kB"):
+            fields[key] = int(value[:-3]) * 1024
+            if len(fields) == len(keys):
+                return fields
+    raise KeyError("incomplete meminfo")
 
 
 def _cpu(text):
-    rows = {line.split()[0]: line.split()[1:] for line in text.splitlines() if line}
+    # Avoid tokenizing per-core and interrupt counters on the standard path.
+    rows = {}
+    for line in text.splitlines():
+        if line.startswith(("cpu ", "ctxt ", "procs_running ", "procs_blocked ")):
+            key, *fields = line.split()
+            rows[key] = fields
     return {
         "ticks": dict(
             zip(("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal"), map(int, rows["cpu"]))
@@ -69,26 +81,30 @@ def system_sample(proc=Path("/proc"), sys=Path("/sys"), *, diagnostic=False, sen
     def disk():
         return {
             f[2]: {"read_bytes": int(f[5]) * 512, "write_bytes": int(f[9]) * 512}
-            for f in map(str.split, (proc / "diskstats").read_text().splitlines())
+            for f in map(str.split, (proc / "diskstats").read_text(encoding="utf-8").splitlines())
             if not f[2].startswith(("loop", "ram"))
         }
 
     def net():
         return {
-            name.strip(): {"rx_bytes": int(row.split()[0]), "tx_bytes": int(row.split()[8])}
-            for name, row in (s.rsplit(":", 1) for s in (proc / "net/dev").read_text().splitlines()[2:])
+            name.strip(): {"rx_bytes": int(fields[0]), "tx_bytes": int(fields[8])}
+            for name, row in (s.rsplit(":", 1) for s in (proc / "net/dev").read_text(encoding="utf-8").splitlines()[2:])
+            for fields in (row.split(),)
         }
 
     @cache
     def stat():
-        return (proc / "stat").read_text()
+        return (proc / "stat").read_text(encoding="ascii")
 
     collect("cpu", lambda: _cpu(stat()))
-    collect("memory_bytes", lambda: _memory((proc / "meminfo").read_text()))
+    collect("memory_bytes", lambda: _memory((proc / "meminfo").read_text(encoding="ascii")))
 
     @cache
     def vmstat():
-        return dict(map(str.split, (proc / "vmstat").read_text().splitlines()))
+        prefixes = ("pswpin ", "pswpout ", "pgfault ", "pgmajfault ", "oom_kill ", "pgscan_direct ",
+                    "pgscan_kswapd ", "pgsteal_direct ", "pgsteal_kswapd ", "workingset_refault_")
+        return dict(line.split() for line in (proc / "vmstat").read_text(encoding="ascii").splitlines()
+                    if line.startswith(prefixes))
 
     collect(
         "swap_pages",
@@ -106,16 +122,16 @@ def system_sample(proc=Path("/proc"), sys=Path("/sys"), *, diagnostic=False, sen
     def zram():
         paths = sensors.find(sys, "block/zram*/mm_stat", start)
         return {p.parent.name: dict(zip(("original_bytes", "compressed_bytes", "memory_used_bytes"),
-                                        map(int, p.read_text().split()[:3]), strict=True)) for p in paths}
+                                        map(int, p.read_text(encoding="ascii").split()[:3]), strict=True)) for p in paths}
 
     collect("zram", zram)
     for kind in ("cpu", "memory", "io"):
-        collect(kind + "_pressure", lambda: _psi((proc / "pressure" / kind).read_text()))
+        collect(kind + "_pressure", lambda: _psi((proc / "pressure" / kind).read_text(encoding="ascii")))
     collect("disk", disk)
     collect("network", net)
 
     def readings(pattern):
-        return {str(p.relative_to(sys)): int(p.read_text()) for p in sensors.find(sys, pattern, start)}
+        return {str(p.relative_to(sys)): int(p.read_text(encoding="ascii")) for p in sensors.find(sys, pattern, start)}
 
     collect("frequency_khz", lambda: readings("devices/system/cpu/cpufreq/policy*/scaling_cur_freq"))
     collect("temperature_millidegrees_c", lambda: readings("class/thermal/thermal_zone*/temp"))
@@ -156,6 +172,7 @@ def sample_system(path, stop, interval_ms, run_id, diagnostic, observers):
     with path.open("x", encoding="utf-8") as stream:
         sensors = SensorPaths()
         seq = 0
+        deadline = time.monotonic_ns()
         while not stop.is_set():
             row = system_sample(diagnostic=diagnostic, sensors=sensors)
             for name, process in observers.copy().items():
@@ -166,4 +183,5 @@ def sample_system(path, stop, interval_ms, run_id, diagnostic, observers):
             seq += 1
             stream.write(json.dumps(dict(row, schema_version=1, run_id=run_id, seq=seq)) + "\n")
             stream.flush()
-            stop.wait(max(0, interval_ms / 1000 - (time.monotonic_ns() - row["t_mono_ns"]) / 1e9))
+            deadline = max(deadline + interval_ms * 1_000_000, time.monotonic_ns())
+            stop.wait(max(0, deadline - time.monotonic_ns()) / 1e9)

@@ -26,13 +26,18 @@ from agent_runtime_toolkits.runtimes.docker import (
 
 def _wait_for_sampler(sampler: str, path: Path) -> None:
     deadline = time.monotonic() + 5
+    inspect_at = time.monotonic() + 0.25
     while not path.is_file():
-        if time.monotonic() >= deadline or not container_state(sampler).get("Running"):
+        now = time.monotonic()
+        if now < inspect_at and now < deadline:
+            time.sleep(0.01)
+            continue
+        if now >= deadline or not container_state(sampler).get("Running"):
             if path.is_file():
                 return
             logs = docker("container", "logs", "--tail", "20", sampler, include_stderr=True)
             raise DockerError(f"Sampler did not publish {path.name}: {logs or 'no output in Docker logs'}")
-        time.sleep(0.1)
+        inspect_at = time.monotonic() + 0.5
 
 
 _CORE_COUNTERS = ("cpu.stat", "memory.current", "memory.events", "pids.current")
@@ -124,7 +129,7 @@ class HarnessSession:
             path = self.control / "host-samples.jsonl"
             self.sources.register("host", path, sample_process_tree, pid, path, self.sources.stop,
                                   self.interval_ms, instance_id=self.instance,
-                                  diagnostic=self.sources.profile == "diagnostic")
+                                  diagnostic=self.sources.profile == "diagnostic", audit_stats=self.sources.audit_stats)
         self.sources.start()
 
     def attach(self, reader: Image, container: str, pid: int, since: int, timeout: int, resources):
@@ -175,16 +180,16 @@ class HarnessSession:
                 raise DockerError(f"Effective cgroup limit differs for {key}")
         self.limits_verified = True
 
-    def _terminal(self):
+    def _terminal(self, final):
         state = container_state(self.container)
         self.oom_killed = state.get("OOMKilled") is True and state.get("Running") is False
         if state.get("Pid") != self.pid:
             raise DockerError("Task container no longer has its initial daemon PID")
-        with self.recorder.span("terminal_snapshot"):
+        if final is None:
             final = read_namespace(self.reader, self.container, self.pid, harness_boundary="end")
-            _check_boundary(final)
-            self.archive.write_json(f"instances/{self.instance}/resources/cgroup-end.json", final)
-            self.terminal = True
+        _check_boundary(final)
+        self.archive.write_json(f"instances/{self.instance}/resources/cgroup-end.json", final)
+        self.terminal = True
 
     def _stop_sampler(self):
         (self.control / "stop-sampling").touch()
@@ -196,19 +201,35 @@ class HarnessSession:
         self.receipt = value
         if value.get("stop_reason") != "stop_requested":
             self.errors.append(f"Periodic sampler ended early: {value.get('stop_reason')}")
+            return
+        # The receipt is published after the fresh boundary. Missing or invalid
+        # data falls back to the independent reader, including older samplers.
+        path = self.control / "terminal.json"
+        if path.is_file():
+            try:
+                data = json.loads(path.read_bytes())
+                _check_boundary(data)
+                return data
+            except (DockerError, OSError, ValueError):
+                pass
+            finally:
+                path.unlink(missing_ok=True)
 
     def finish(self):
         self.sources.stop.set()
         if self.pid:
             try:
-                self._terminal()
+                with self.recorder.span("terminal_snapshot"):
+                    final = None
+                    if self.sampler:
+                        try:
+                            final = self._stop_sampler()
+                        except (DockerError, OSError, ValueError) as exc:
+                            self.errors.append(f"Periodic sampler did not finish cleanly: {exc}")
+                    self._terminal(final)
             except (DockerError, OSError, ValueError) as exc:
                 self.errors.append(f"Final cgroup snapshot unavailable: {exc}")
         if self.sampler:
-            try:
-                self._stop_sampler()
-            except (DockerError, OSError, ValueError) as exc:
-                self.errors.append(f"Periodic sampler did not finish cleanly: {exc}")
             try:
                 docker("container", "rm", "-f", self.sampler)
             except DockerError as exc:

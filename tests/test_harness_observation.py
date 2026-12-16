@@ -85,7 +85,8 @@ class RealHarnessTests(unittest.TestCase):
             yield root, archive, instance, result
 
     def test_missing_terminal_references_periodic_data(self):
-        with patch("agent_runtime_toolkits.collectors.harness_session.read_namespace", side_effect=DockerError("lost terminal")):
+        with patch("agent_runtime_toolkits.collectors.harness_session.HarnessSession._terminal",
+                   side_effect=DockerError("lost terminal")):
             with self.fixture() as (root, archive, instance, result):
                 self.assertEqual(result["collection_status"], "partial")
                 coverage = result["coverage"]

@@ -187,7 +187,11 @@ runs/<experiment_id>/
 | `collector.jsonl` 中的 container 行 | `sampled_memory_max_bytes` 是周期点中的 memory.current 最大值，`kernel_memory_peak_bytes` 是测量窗口内读到的内核历史高水位。终态独立快照仍可回查。容器网络计数属于对应网络命名空间。 |
 | `manifest.artifacts` | 保存文件相对路径。新归档不保存本地文件内容摘要。`verify` 检查清单、文件存在性和适用的采集结构，忽略历史摘要。 |
 
-外部 Harness 和纯工具回放的新主机样本增加 `discovery`。`method` 取 `global_audit`（全机复查）、`cgroup_and_new_pids`（候选进程筛选）、`global`（回退到全机扫描）或 `failed`（后代发现失败）。`fallback` 说明回退或失败原因。`reaudit=outside_membership` 表示出现组外后代，下一点重新复查。主机采集回执中 `discovery_methods` 和 `discovery_fallbacks` 按测量窗口内的样本点分别汇总方式和原因。成功回退本身不计入进程跳过。旧归档没有这些字段，仍按原证据校验。
+外部 Harness 和纯工具回放的主机样本用 `discovery.method` 记录当前点的发现方式。取值为 `cgroup_and_new_pids`（候选进程筛选）、`global`（回退到全机扫描）或 `failed`（后代发现失败）。旧归档还可能出现 `global_audit`（同步复查）。`fallback` 说明回退或失败原因。成功回退本身不计入进程跳过。主机回执中 `discovery_methods` 和 `discovery_fallbacks` 按测量窗口内的样本点汇总。
+
+后台复查的提交点标记 `discovery.audit_started=true`，实际合并候选的点标记 `discovery.audit_applied=true`。`reaudit=outside_membership` 表示发现新的组外后代，待当前复查结束后尽早再查。主机回执的 `global_audit` 记录整个采集期间的执行次数 `count`、失败次数 `failures`、线程 CPU 时间 `cpu_ns`、累计耗时 `duration_ns` 与最长耗时 `max_duration_ns`。主机 `collector_cpu_ns` 已包含后台复查 CPU 时间，不重复累加。
+
+终态由常驻采集器另行读取时，`cgroup-end.json` 标记 `reader=periodic_reader`。此时其中的 `collector_cpu_ns` 是终态读取增量，已包含在容器采集回执中，峰值 RSS 为该读取进程全程高水位。`terminal_snapshot` 区间包括停止请求、等待回执、容器状态复核及必要的独立补采。独立读取器回退路径和 `on_demand` 来源语义保持不变。
 
 周期回执的 `samples` 计文件中所有点，`measured` 限于闭区间 `window_start_ns` 到 `window_end_ns`。整机和主机进程树用采样启动至监督结束的主机单调时钟，容器用首个快照至监督结束的 UTC。期望点数为区间长度除以周期向下取整，至少 1，覆盖率上限 1。记录平均与最大间隔、首尾空窗、读取耗时。无点、覆盖低于 95%、时钟倒序或空窗超过三个周期会标记问题。
 

@@ -1,0 +1,410 @@
+﻿workload,task_id,category,section,cpus,gpus,memory_mb,memory,selected_GiB,memory_conflict,compose_file,first_batch,allow_internet,fits_2GiB_1cpu,fits_4GiB_2cpu,fits_8GiB_4cpu
+Terminal-Bench 2.1,adaptive-rejection-sampler,scientific-computing,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,bn-fit-modify,scientific-computing,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,break-filter-js-from-html,security,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,build-cython-ext,debugging,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,build-pmars,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,build-pov-ray,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,caffe-cifar-10,machine-learning,environment,4,0,8192,,8,0,0,0,True,0,0,1
+Terminal-Bench 2.1,cancel-async-tasks,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,chess-best-move,games,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,circuit-fibsqrt,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,cobol-modernization,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,code-from-image,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,compile-compcert,system-administration,environment,2,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,configure-git-webserver,system-administration,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,constraints-scheduling,personal-assistant,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,count-dataset-tokens,model-training,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,crack-7z-hash,security,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,custom-memory-heap-crash,debugging,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,db-wal-recovery,file-operations,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,distribution-search,machine-learning,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,dna-assembly,scientific-computing,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,dna-insert,scientific-computing,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,extract-elf,file-operations,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,extract-moves-from-video,file-operations,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,feal-differential-cryptanalysis,mathematics,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,feal-linear-cryptanalysis,mathematics,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,filter-js-from-html,security,environment,1,0,8192,,8,0,0,0,True,0,0,1
+Terminal-Bench 2.1,financial-document-processor,data-processing,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,fix-code-vulnerability,security,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,fix-git,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,fix-ocaml-gc,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,gcode-to-text,file-operations,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,git-leak-recovery,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,git-multibranch,system-administration,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,gpt2-codegolf,software-engineering,environment,1,0,8192,,8,0,0,0,True,0,0,1
+Terminal-Bench 2.1,headless-terminal,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,hf-model-inference,data-science,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,install-windows-3.11,system-administration,environment,2,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,kv-store-grpc,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,large-scale-text-editing,file-operations,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,largest-eigenval,mathematics,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,llm-inference-batching-scheduler,machine-learning,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,log-summary-date-ranges,data-processing,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,mailman,system-administration,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,make-doom-for-mips,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,make-mips-interpreter,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,mcmc-sampling-stan,data-science,environment,4,0,8192,,8,0,0,0,True,0,0,1
+Terminal-Bench 2.1,merge-diff-arc-agi-task,debugging,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,model-extraction-relu-logits,mathematics,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,modernize-scientific-stack,scientific-computing,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,mteb-leaderboard,data-science,environment,1,0,8192,,8,0,0,0,True,0,0,1
+Terminal-Bench 2.1,mteb-retrieve,data-science,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,multi-source-data-merger,data-processing,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,nginx-request-logging,system-administration,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,openssl-selfsigned-cert,security,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,overfull-hbox,debugging,environment,2,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,password-recovery,security,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,path-tracing,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,path-tracing-reverse,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,polyglot-c-py,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,polyglot-rust-c,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,portfolio-optimization,optimization,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,protein-assembly,scientific-computing,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,prove-plus-comm,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,pypi-server,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,pytorch-model-cli,model-training,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,pytorch-model-recovery,model-training,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,qemu-alpine-ssh,system-administration,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,qemu-startup,system-administration,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,query-optimize,data-science,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,raman-fitting,scientific-computing,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,regex-chess,software-engineering,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,regex-log,data-processing,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,reshard-c4-data,data-science,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,rstan-to-pystan,data-science,environment,4,0,8192,,8,0,0,0,True,0,0,1
+Terminal-Bench 2.1,sam-cell-seg,data-science,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,sanitize-git-repo,security,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,schemelike-metacircular-eval,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,sparql-university,data-querying,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,sqlite-db-truncate,debugging,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,sqlite-with-gcov,system-administration,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,torch-pipeline-parallelism,software-engineering,environment,1,0,8192,,8,0,0,0,True,0,0,1
+Terminal-Bench 2.1,torch-tensor-parallelism,software-engineering,environment,1,0,8192,,8,0,0,0,True,0,0,1
+Terminal-Bench 2.1,train-fasttext,model-training,environment,1,0,4096,,4,0,0,0,True,0,1,1
+Terminal-Bench 2.1,tune-mjcf,scientific-computing,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,video-processing,video-processing,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,vulnerable-secret,security,environment,1,0,2048,,2,0,0,0,True,1,1,1
+Terminal-Bench 2.1,winning-avg-corewars,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+Terminal-Bench 2.1,write-compressor,software-engineering,environment,1,0,2048,,2,0,0,1,True,1,1,1
+TUA-Bench,000-count-nuclei,biology,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,001-locate-nuclei-centers,biology,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,002-count-enter-key-presses,video-understanding,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,003-rebuild-energy-model,real-estate,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,004-place-heater-for-sensors,industry,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,005-optimize-cold-plate,industry,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,006-extract-gym-auditorium,real-estate,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,007-reconstruct-prostate-obj,medical,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,008-find-bird-chase-frames,video-understanding,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,009-repair-org-chart-layout,diagramming,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,010-pivot-product-revenue,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,011-epw-parquet-check,real-estate,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,012-hide-na-budget-values,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,013-format-demographic-sheet,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,014-pivot-promo-revenue,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,015-gym-auditorium-sim,real-estate,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,016-count-invoice-pivot,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,017-clean-movie-titles,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,018-calculate-total-earnings,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,019-prostate-red-overlay,medical,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,020-calculate-period-rate,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,021-fill-ramp-chart,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,022-monthly-sales-line-chart,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,023-comma-decimal-separator,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,024-wa-osm-to-idf,real-estate,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,025-product-channel-pivots,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,026-sales-cogs-column-chart,spreadsheet-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,027-add-dota-dlc-cart,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,028-civil-division-forms,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,029-natural-products-page,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,030-womens-nike-jerseys,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,031-profile-name-thomas,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,032-compare-iphones,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,033-prostate-volume-est,medical,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,034-turn-off-dark-mode,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,035-super-bowl-score,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,036-license-eligibility,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,037-electric-cars-under-50k,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,038-zurich-rental-car,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,039-manchester-forecast,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,040-seattle-ny-miles-flight,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,041-baby-name-carl,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,042-black-sale-coffee-makers,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,043-load-hello-extension,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,044-etsy-saved-passwords,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,045-united-bag-fee-page,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,046-restore-tripadvisor-tab,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,047-set-bing-search,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,048-tamiflu-side-effects,browser,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,049-remove-dog-background,image-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,050-mri-png-slices,medical,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,051-hide-left-dock,image-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,052-vignette-filter-window,image-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,053-make-palette-png,image-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,054-prostate-label-obj,medical,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,055-resize-dog-layer,image-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,056-move-textbox-left,image-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,057-set-undo-steps-100,image-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,058-autosave-3-minutes,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,059-make-summary-slide,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,060-underline-red-text,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,061-insert-features-table,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,062-add-baseball-audio,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,063-red-slide-numbers,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,064-stretch-cover-image,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,065-resize-slide3-slide6,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,066-set-slide-image-heights,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,067-align-slide-textboxes,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,068-strike-first-two-lines,presentation-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,069-linux-ls-tutorial,writer,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,070-edit-friend-image,writer,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,071-paste-image-docx,writer,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,072-save-speedtest-results,os,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,073-force-quit-frozen-doc,writer,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,074-apa-references-review,multi-apps,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,075-nuclei-locations,biology,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,076-make-src-gif-clip,vlc,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,077-corresponding-scholar-url,os,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,078-add-wednesday-lecture,os,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,079-fix-mp3-metadata,os,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,080-convert-novel-epub,chrome,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,081-video-frame-slide-bg,impress,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,082-brighten-slide-image,gimp,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,083-gemini-responses-docx,writer,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,084-plate-thermal-sim,industry,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,085-webext-happy-scaffold,chrome,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,086-futian-checkin-addresses,chrome,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,087-spreadsheet-to-doc-table,writer,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,088-extract-presenter-photos,os,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,089-install-recommended-exts,os,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,090-ecs-grf-pass-rates,calc,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,091-add-receipts-bookkeeping,calc,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,092-fix-tetris-bug,vscode,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,093-merge-txt-document,vscode,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,094-author-homepage-bookmarks,chrome,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,095-save-apple-searching-page,os,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,096-first-author-table,calc,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,097-slides-to-document,writer,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,098-extract-email-doc-image,thunderbird,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,099-professor-contact-info,calc,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,100-name-mountain-photos,chrome,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,101-rearrange-warm-tiles,gimp,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,102-daily-email-report,thunderbird,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,103-download-blog-pdfs,chrome,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,104-arxiv-llm-workbook,calc,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,105-search-cell-b6,calc,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,106-create-charles-ssh-user,system-administration,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,107-attach-aws-bill,email,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,108-create-mail-folders,email,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,109-setup-outlook-account,email,environment,2,0,4096,,4,0,0,,True,0,1,1
+TUA-Bench,110-rotate-macintosh-video,media-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,111-set-video-wallpaper,media-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,112-capture-video-frame,media-editing,environment,1,0,3072,,3,0,0,,True,0,1,1
+TUA-Bench,113-add-folders-workspace,developer-tools,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,114-nuclei-csv-open,medical,environment,6,0,8192,,8,0,0,,True,0,0,0
+TUA-Bench,115-remove-explorer-find-key,developer-tools,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,116-bottom-left-page-numbers,document-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,117-comma-text-to-table,document-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,118-set-times-new-roman,document-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TUA-Bench,119-tabstop-sentence-split,document-editing,environment,1,0,2048,,2,0,0,,True,1,1,1
+TerminalWorld,tw_100459,cloud-services,environment,4,,4096,4G,4,0,0,0,True,0,0,1
+TerminalWorld,tw_101703,security,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_103367,dynamic-analysis,environment,2,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_104903,scripting-automation,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_105786,container-orchestration,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_10865,system-administration,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_11696,container-orchestration,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_117854,system-administration,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_117921,software-development,environment,1,0,4096,,4,0,0,1,,0,1,1
+TerminalWorld,tw_118507,container-orchestration,environment,1,,4096,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_11884,system-administration,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_12252,security,environment,1,,4096,1G,4,1,0,1,,0,1,1
+TerminalWorld,tw_123496,version-control,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_123683,networking,environment,1,,4096,1G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_124186,security,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_125169,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_126385,environment-setup,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_126420,media-processing,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_129015,system-administration,environment,,,4096,,4,0,0,0,,,,
+TerminalWorld,tw_132673,cloud-services,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_139853,container-orchestration,environment,1,,4096,1G,4,1,0,0,,0,1,1
+TerminalWorld,tw_14106,scripting-automation,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_143431,container-orchestration,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_146854,networking,environment,,,4096,,4,0,0,0,,,,
+TerminalWorld,tw_147241,environment-setup,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_147435,deployment,environment,1,,4096,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_148449,cloud-services,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_152535,scripting-automation,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_15324,software-engineering,environment,1,0,4096,,4,0,1,0,True,0,1,1
+TerminalWorld,tw_15649,code-build,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_162164,scripting-automation,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_165299,environment-setup,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_16553,container-orchestration,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_173715,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_17407,program-execution,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_177860,system-administration,environment,4,,8192,8G,8,0,0,0,True,0,0,1
+TerminalWorld,tw_179356,software-development,environment,6,,16384,16G,16,0,0,0,True,0,0,0
+TerminalWorld,tw_18273,machine-learning,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_188260,system-administration,environment,1,,4096,2G,4,1,1,0,,0,1,1
+TerminalWorld,tw_18948,debugging,environment,1,,4096,2G,4,1,1,0,,0,1,1
+TerminalWorld,tw_19076,security,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_19419,security,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_196065,,task,,,4096,,4,0,0,0,,,,
+TerminalWorld,tw_20074,environment-setup,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_203087,software-development,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_204417,environment-setup,environment,2,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_212956,software-development,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_216162,container-orchestration,environment,1,,4096,1G,4,1,0,0,,0,1,1
+TerminalWorld,tw_220417,file-management,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_222108,networking,environment,1,,4096,1G,4,1,1,0,,0,1,1
+TerminalWorld,tw_223822,system-administration,environment,1,,4096,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_229527,,task,,,4096,,4,0,0,0,,,,
+TerminalWorld,tw_230695,system-administration,environment,1,,4096,1G,4,1,1,0,,0,1,1
+TerminalWorld,tw_234227,security,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_241711,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_245032,software-engineering,environment,4,0,8192,,8,0,0,0,,0,0,1
+TerminalWorld,tw_24507,system-administration,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_245733,container-orchestration,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_247958,container-orchestration,environment,,,4096,,4,0,1,0,True,,,
+TerminalWorld,tw_247983,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_251367,version-control,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_252404,system-administration,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_256723,testing,environment,1,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_268653,container-orchestration,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_27037,security,environment,2,,8192,8G,8,0,1,0,True,0,0,1
+TerminalWorld,tw_274399,version-control,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_27806,container-orchestration,environment,,,4096,,4,0,1,0,True,,,
+TerminalWorld,tw_289006,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_290836,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_291556,software-engineering,environment,1,0,4096,,4,0,1,0,,0,1,1
+TerminalWorld,tw_291607,package-management,environment,1,,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_296822,scripting-automation,environment,1,,4096,1G,4,1,0,1,,0,1,1
+TerminalWorld,tw_299387,file-management,environment,1,,4096,4G,4,0,1,0,,0,1,1
+TerminalWorld,tw_303892,system-administration,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_304270,software-engineering,environment,1,0,4096,,4,0,1,0,,0,1,1
+TerminalWorld,tw_304271,software-engineering,environment,1,0,4096,,4,0,1,0,,0,1,1
+TerminalWorld,tw_305044,software-engineering,environment,1,0,4096,,4,0,1,0,,0,1,1
+TerminalWorld,tw_305688,software-engineering,environment,1,0,4096,,4,0,1,0,,0,1,1
+TerminalWorld,tw_305897,software-engineering,environment,1,0,4096,,4,0,1,0,,0,1,1
+TerminalWorld,tw_307152,system-administration,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_31190,security,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_312373,software-engineering,environment,1,0,4096,,4,0,1,0,True,0,1,1
+TerminalWorld,tw_313581,software-engineering,environment,1,0,4096,,4,0,1,0,,0,1,1
+TerminalWorld,tw_318029,security,environment,1,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_321885,version-control,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_325403,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_326151,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_326675,demo-showcase,environment,1,,4096,4G,4,0,1,0,,0,1,1
+TerminalWorld,tw_331228,scripting-automation,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_332013,scripting-automation,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_333322,container-orchestration,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_333762,software-engineering,environment,1,0,4096,,4,0,1,0,True,0,1,1
+TerminalWorld,tw_337304,system-administration,environment,1,,4096,1G,4,1,1,0,,0,1,1
+TerminalWorld,tw_343949,scripting-automation,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_343955,scripting-automation,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_343960,scripting-automation,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_346538,environment-setup,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_347571,scientific-computing,environment,1,,4096,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_352299,file-management,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_352828,scripting-automation,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_354080,scripting-automation,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_355252,system-administration,environment,4,0,16384,,16,0,0,0,True,0,0,0
+TerminalWorld,tw_360189,debugging-troubleshooting,environment,2,,8192,8G,8,0,0,0,,0,0,1
+TerminalWorld,tw_362502,environment-setup,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_36397,database-operations,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_375132,environment-setup,environment,,,4096,,4,0,0,0,True,,,
+TerminalWorld,tw_379693,security,environment,1,,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_382437,container-orchestration,environment,2,,4096,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_39289,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_414193,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_418270,scripting-automation,environment,1,,4096,1G,4,1,0,0,,0,1,1
+TerminalWorld,tw_420790,container-orchestration,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_425218,system-administration,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_433816,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_433818,version-control,environment,1,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_435744,container-orchestration,environment,2,,4096,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_441728,environment-setup,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_446951,environment-setup,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_448247,security,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_449421,system-administration,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_450610,security,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_452384,scripting,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_453279,scripting-automation,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_454252,deployment,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_454553,cloud-services,environment,,,4096,,4,0,0,0,,,,
+TerminalWorld,tw_455191,database-operations,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_473888,system-administration,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_474864,scripting-automation,environment,1,,4096,1G,4,1,0,1,,0,1,1
+TerminalWorld,tw_474868,scripting-automation,environment,1,,4096,1G,4,1,0,0,,0,1,1
+TerminalWorld,tw_479372,environment-setup,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_479699,security,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_481830,scripting-automation,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_486982,security,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_488034,container-orchestration,environment,1,,4096,2G,4,1,1,0,,0,1,1
+TerminalWorld,tw_490680,security,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_494670,scripting-automation,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_498533,software-development,environment,1,,4096,4G,4,0,1,0,,0,1,1
+TerminalWorld,tw_502937,environment-setup,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_503273,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_507605,networking,environment,1,,4096,1G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_513637,container-orchestration,environment,1,,4096,2G,4,1,1,0,,0,1,1
+TerminalWorld,tw_513774,environment-setup,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_515667,deployment,environment,1,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_522753,,task,,,4096,,4,0,1,0,True,,,
+TerminalWorld,tw_523250,scientific-computing,environment,1,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_526185,container-orchestration,environment,2,,4096,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_528959,environment-setup,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_529592,software-engineering,environment,2,0,4096,,4,0,1,0,True,0,1,1
+TerminalWorld,tw_532765,software-development,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_536409,environment-setup,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_556754,security,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_569867,data-analysis,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_570033,file-management,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_570064,file-management,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_570228,system-administration,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_576752,database-operations,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_582345,container-cloud-native,environment,1,,4096,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_583114,networking,environment,1,,4096,2G,4,1,1,0,,0,1,1
+TerminalWorld,tw_586787,networking,environment,1,,4096,2G,4,1,1,0,True,0,1,1
+TerminalWorld,tw_587006,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_590773,software-engineering,environment,2,0,8192,,8,0,0,0,True,0,0,1
+TerminalWorld,tw_593620,software-development,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_609101,environment-setup,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_619230,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_627639,performance-optimization,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_629272,software-development,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_649919,system-administration,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_650591,software-engineering,environment,1,0,4096,,4,0,1,0,True,0,1,1
+TerminalWorld,tw_655577,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_656648,system-administration,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_661946,software-engineering,environment,4,0,8192,,8,0,1,0,True,0,0,1
+TerminalWorld,tw_661947,system-administration,environment,1,,4096,1G,4,1,0,0,,0,1,1
+TerminalWorld,tw_668448,software-engineering,environment,2,0,8192,,8,0,0,0,True,0,0,1
+TerminalWorld,tw_678026,software-development,environment,1,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_678582,software-development,environment,,,4096,,4,0,0,0,,,,
+TerminalWorld,tw_684031,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_686647,software-engineering,environment,1,0,4096,,4,0,1,0,True,0,1,1
+TerminalWorld,tw_690306,software-engineering,environment,2,,8192,8G,8,0,0,0,True,0,0,1
+TerminalWorld,tw_694892,version-control,environment,1,,,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_696032,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_709166,container-orchestration,environment,1,,,4G,4,0,1,0,True,0,1,1
+TerminalWorld,tw_712739,scripting-automation,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_713365,systems-programming,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_713454,system-programming,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_714449,software-development,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_717308,version-control,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_7192,software-engineering,environment,1,0,4096,,4,0,0,0,True,0,1,1
+TerminalWorld,tw_725316,system-administration,environment,2,,4096,4G,4,0,1,0,,0,1,1
+TerminalWorld,tw_732042,software-development,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_739013,environment-setup,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_739272,environment-setup,environment,2,,4096,4G,4,0,0,0,True,0,1,1
+TerminalWorld,tw_744060,software-development,environment,2,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_744062,software-development,environment,1,,4096,4G,4,0,0,0,,0,1,1
+TerminalWorld,tw_768161,networking,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_7829,debugging,environment,1,,4096,2G,4,1,0,1,,0,1,1
+TerminalWorld,tw_8593,environment-setup,environment,1,,4096,2G,4,1,0,0,True,0,1,1
+TerminalWorld,tw_90030,software-engineering,environment,1,0,4096,,4,0,0,1,,0,1,1
+TerminalWorld,tw_91304,software-engineering,environment,1,0,4096,,4,0,0,0,,0,1,1
+TerminalWorld,tw_94811,software-development,environment,1,,4096,2G,4,1,0,0,,0,1,1
+TerminalWorld,tw_99185,deployment,environment,2,,4096,4G,4,0,0,0,True,0,1,1

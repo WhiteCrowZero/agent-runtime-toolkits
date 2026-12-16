@@ -87,6 +87,7 @@ class CollectionSession:
         self.workers = {}
         self.observers = {}
         self.cpu_ns = {}
+        self.audit_stats = {}
         self.start_ns = None
         self.detailed = profile in ("standard", "diagnostic")
         self.plugin = self.detailed and plugin
@@ -164,12 +165,17 @@ class CollectionSession:
 
             for name, (path, _) in self.workers.items():
                 q = summarize(path, self.issues, name, self.interval_ms, self.start_ns, end_ns, diagnostic=self.profile == "diagnostic")
+                cpu = self.cpu_ns.get(name)
+                if name == "host" and self.audit_stats:
+                    q["global_audit"] = dict(self.audit_stats)
+                    if cpu is not None:
+                        cpu += self.audit_stats["cpu_ns"]
                 sources[name] = q
                 emit(
                     name,
                     "runner_host" if name == "system" else "harness_host_process_tree",
                     "host_monotonic",
-                    self.cpu_ns.get(name),
+                    cpu,
                     None,
                     path.stat().st_size if path.exists() else 0,
                     q,
