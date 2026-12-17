@@ -216,7 +216,8 @@ def _link_samples(calls, events, path: Path, utc_ns: int, issues: list[str], tas
 
 
 def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str | tuple,
-                  executions: list[dict], issues: list[str], task_pid: int | None = None) -> dict:
+                  executions: list[dict], issues: list[str], task_pid: int | None = None, *,
+                  finished_ns: int | None = None, execution: str | None = None) -> dict:
     """Seal redacted, run-relative event streams. Raw resource snapshots stay independent."""
     anchor = archive.inspect()["manifest"]["clock_anchor"]
     utc = datetime.fromisoformat(anchor["utc"])
@@ -225,7 +226,21 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     control = archive.path / prefix / "control"
     rows = _read_spans(runtime / "runner.jsonl", secret, issues)
     rows += _read_spans(runtime / "observer.jsonl", secret, issues)
+    # The runner knows when local observation stopped, not when remote inference ended.
+    interrupted = 0
+    for row in rows:
+        if (row["phase"] in ("model_turn", "model_request") and row["end_ns"] is None
+                and finished_ns is not None and finished_ns >= row["start_ns"]
+                and execution in ("timeout", "cancelled", "oom_killed", "exited_error")):
+            row.update(status="interrupted", error_type=execution, end_ns=finished_ns)
+            if row["phase"] == "model_request":
+                interrupted += 1
+                row["stop_reason"] = execution
     events = [_normalize(row, anchor, utc_ns) for row in rows + executions]
+    for event in events:
+        if event["status"] == "interrupted":
+            event.update(timing_quality="runner_cutoff", duration_ns=None)
+            event["origin_t"]["end_ns"] = None
     events.sort(key=lambda row: row["t_mono_ns"])
     groups = defaultdict(list)
     for event in events:
@@ -235,7 +250,10 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
         request.setdefault("first_content_ns", None)
         request.setdefault("first_content_event", None)
         if request["first_content_ns"] is None:
-            request.setdefault("first_content_ns_reason", "no_content_delta" if request.get("streaming") else "non_streaming")
+            reason = "no_content_delta" if request.get("streaming") else "non_streaming"
+            if request.get("stop_reason") in ("timeout", "cancelled", "oom_killed", "exited_error"):
+                reason = "interrupted_before_observed_content"
+            request.setdefault("first_content_ns_reason", reason)
         if request.get("usage_semantics") == "sdk_normalized":
             # Pi fills missing provider counts with zero. Keep its actual ledger in the native session.
             for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens",
@@ -270,7 +288,9 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     memory = _host_coverage(control / "host-samples.jsonl", issues)
     if memory["host_process_observations"] and not memory["host_full_memory_observations"]:
         issues.append("host_memory_unavailable")
-    if any(event["duration_ns"] is None for event in events):
+    if interrupted:
+        issues.append("interrupted_model_request")
+    if any(event["duration_ns"] is None and event["status"] != "interrupted" for event in events):
         issues.append("incomplete_interval")
     if any(not call["before_snapshot_id"] or not call["after_snapshot_id"] for call in calls):
         issues.append("missing_tool_snapshots")
@@ -292,7 +312,8 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
                                     if calls and all(type(c.get(k)) is int for c in calls
                                                     for k in ("before_wait_ns", "after_wait_ns")) else None),
         **memory, "runner_phases": sorted({r["phase"] for r in events if r["source"] == "runner"}),
-        "runtime_event_count": len(events), "open_intervals": sum(r["duration_ns"] is None for r in events),
+        "runtime_event_count": len(events), "open_intervals": sum(r["end_mono_ns"] is None for r in events),
+        "interrupted_model_requests": interrupted,
         "model_turn_count": len(groups["model_turn"]), "model_request_count": len(groups["model_request"]),
         "context_snapshot_count": sum(c.get("message_count") is not None for c in contexts),
         "tool_proposed_count": proposed.total(), "tool_execution_count": len(calls),

@@ -62,8 +62,6 @@ dataset = "terminal-bench-2.1"
 task_id = "log-summary-date-ranges"
 task_dir = "."
 image_digest = "sha256:{'1' * 64}"
-task_timeout_s = 300
-model_step_limit = 12
 """
             for name, content in data.items():
                 (root / name).write_text(content)
@@ -110,7 +108,7 @@ model_step_limit = 12
                 archive.seal(("config.resolved.json", "environment.json", "inputs.json", "result.json", "submission/summary.csv"))
                 before = (archive.path / "manifest.json").read_bytes()
                 result = subprocess.run(["python3", ROOT / "scoring/tb21_log_summary.py", archive.path,
-                                         "--tests", source / "tests"], capture_output=True, text=True)
+                                         "--tb21-root", source.parents[1]], capture_output=True, text=True)
                 self.assertEqual((archive.path / "manifest.json").read_bytes(), before)
                 report = json.loads(result.stdout.splitlines()[-1])
                 self.assertEqual(result.returncode, 0 if report["resolved"] else 1, result.stderr)

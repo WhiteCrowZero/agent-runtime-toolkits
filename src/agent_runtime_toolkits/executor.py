@@ -4,7 +4,7 @@ import signal
 import subprocess
 import time
 import warnings
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -46,9 +46,11 @@ class Attempt:
     def __init__(self, task: Task, root: Path, workspace: Path | None, harness_path: Path | None, batch: dict | None,
                  chat: ChatSession | None = None, *, tools=None):
         self.runner_cpu_start = time.process_time_ns()
+        self.chat = chat or ChatSession()
+        if self.chat.mode == "replay" or tools:
+            task = replace(task, config=replace(task.config, allow_internet=False))
         self.task = task
         config = self.config = task.config
-        self.chat = chat or ChatSession()
         self.replay_status = "not_applicable"
         self.tools = tools
         self.model, self.secret = (None, "") if tools else load_model(
@@ -76,6 +78,7 @@ class Attempt:
         self.environment = environment_request(config, self.workspace, self.archive.run_id,
                                                self.adapter.task_container_role, task.container_cwd)
         self.handle = None
+        self.verified_network = None
         self.anchor = self.archive.inspect()["manifest"]["clock_anchor"]["t_mono_ns"]
         self.runtime = config.project_root / ".runtime/harnesses" / self.instance / self.archive.run_id
         self.agent_config = self.runtime / ("agent-config" + self.adapter.config_suffix)
@@ -125,7 +128,7 @@ class Attempt:
                 "schema_version": 1, "experiment_id": self.archive.experiment_id, "harness_id": self.instance,
                 **({"batch": self.batch} if self.batch else {}),
                 "harness_source": {"path": str(self.source.path), "version": self.source.version},
-                "agent_config": rel, "task_timeout_s": config.task_timeout_s,
+                "agent_config": rel, **config.runtime_policy,
                 "model_session": self.chat.metadata if not self.tools else None,
                 "tool_source": self.tools.source.reference if self.tools else None,
                 "capabilities": {"environment": sorted(self.adapter.capabilities),
@@ -137,8 +140,7 @@ class Attempt:
                 "collection_profile": config.collection_profile,
                 "collection_interval_ms": config.collection_interval_ms,
                 "model_name": self.model.name if self.model else None,
-                "model": asdict(self.model) if self.model else None, "model_cost_limit": config.model_cost_limit,
-                "model_step_limit": config.model_step_limit, "resources": asdict(config.resources),
+                "model": asdict(self.model) if self.model else None, "resources": asdict(config.resources),
                 "resource_scope": "task_container", "budget_sources": ({k: "source_run" for k in self.task.budget_sources} if self.tools else self.task.budget_sources),
                 "streaming": self.adapter.streaming, "environment_image": config.environment_image,
                 "workspace": None if self.task.container_cwd else str(self.workspace), "smoke": self.task.smoke,
@@ -170,6 +172,9 @@ class Attempt:
                 env["ART_OPENHANDS_TAPE"] = self.chat.reference or self.archive.reference
         if self.session.sources.plugin:
             env.update(ART_BOUNDARIES=str(self.runtime / "observer.jsonl"), ART_TOOL_SNAPSHOTS=str(self.session.snapshots))
+            if self.instance in ("pi", "openhands"):
+                # Give a busy reader at least one normal sample interval to respond.
+                env["ART_SNAPSHOT_WAIT_MS"] = str(max(100, self.config.collection_interval_ms))
         command = self.adapter.build_command(self.source, task=self.task.instruction, model=self.model.name if self.model else None,
                                              config_path=self.agent_config, cost_limit=self.config.model_cost_limit)
         with self.recorder.span("launch"):
@@ -182,6 +187,8 @@ class Attempt:
         self.handle = self.environment.acquire()
         if self.handle is None:
             return
+        if self.instance in ("pi", "openhands"):
+            self.verified_network = self.handle.verify_network()
         self.session.attach(self.reader, self.handle.container, self.handle.pid, since,
                             self.config.task_timeout_s, self.environment.resources)
         self.handle.verify()
@@ -209,6 +216,8 @@ class Attempt:
                     if self.released_ns is None and watch.due(now):
                         self.try_release(since, deadline)
                         if self.released_ns is not None:
+                            if self.task.inputs.get("dataset") == "terminal-bench-2.1":
+                                deadline = self.released_ns / 1e9 + self.config.task_timeout_s
                             watch.close()
                     time.sleep(0.05)
             self.exit_code = self.process.wait()
@@ -272,11 +281,12 @@ class Attempt:
                 if path.parent == self.runtime:
                     staging.append(path)
         archive.write_json("environment.json", {**discover(), "docker": self.engine,
+                           "verified_network": self.verified_network,
                            "local_image": asdict(self.image) if self.image else None,
                            **({"reader_image": asdict(self.reader) if self.reader else None} if self.benchmark else {})})
         released = self.released_ns is not None
         coverage, complete = self.session.finalize((self.secret, self.chat.token), finished_ns=self.finished_ns,
-                                                   end_utc_ns=self.end_utc_ns,
+                                                   end_utc_ns=self.end_utc_ns, execution=self.execution,
                                                    expect_model=released and self.session.sources.plugin and self.adapter.observes_model)
         complete = complete and released
         if self.tools:

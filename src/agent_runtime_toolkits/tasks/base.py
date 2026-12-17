@@ -23,6 +23,7 @@ class TaskSpec:
     scorer: str | None
     metadata: dict = field(default_factory=dict)
     resource_overrides: dict[str, int] = field(default_factory=dict)
+    allow_internet: bool = False
     requires: tuple[str, ...] = ("docker", "shell")
 
     @property

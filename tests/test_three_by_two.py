@@ -62,7 +62,7 @@ class Response(BaseHTTPRequestHandler):
         self.end_headers()
         if streaming:
             calls = [{"index": 0, **call}]
-            if first:
+            if first and not shell:
                 if "/app/logs" in str(messages):
                     name, args = "read", {"path": "summary.csv"}
                 else:
@@ -70,8 +70,8 @@ class Response(BaseHTTPRequestHandler):
                                           "edits": [{"oldText": "ok", "newText": "edited"}]}
                 calls.append({"index": 1, "id": "file-action", "type": "function",
                               "function": {"name": name, "arguments": json.dumps(args)}})
-            delta = {"role": "assistant", **({"tool_calls": calls} if first else {"content": "Done"})}
-            for part, finish in [(delta, None), ({}, "tool_calls" if first else "stop")]:
+            delta = {"role": "assistant", **({"tool_calls": calls} if first or shell else {"content": "Done"})}
+            for part, finish in [(delta, None), ({}, "tool_calls" if first or shell else "stop")]:
                 packet.update(object="chat.completion.chunk", choices=[{"index": 0, "delta": part, "finish_reason": finish}])
                 self.wfile.write(f"data: {json.dumps(packet)}\n\n".encode())
             self.wfile.write(b"data: [DONE]\n\n")
@@ -134,7 +134,7 @@ class SixCells(unittest.TestCase):
             self.assertGreaterEqual(report["sources"][source]["coverage"], .95)
         self.assertTrue(all(c["tool_definition_bytes"] > 2 for c in rows(folder / "trace/context-snapshots.jsonl")))
         requests = rows(folder / "trace/model-requests.jsonl")
-        if harness == "pi":
+        if harness in ("pi", "openhands"):
             self.assertTrue(all(r["first_content_ns"] > 0 for r in requests))
         else:
             self.assertTrue(all(r["first_content_ns"] is None for r in requests))

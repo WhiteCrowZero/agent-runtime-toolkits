@@ -8,7 +8,7 @@ from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.docker_task import docker_task
 from agent_runtime_toolkits.harnesses.config import HarnessConfig
-from agent_runtime_toolkits.harnesses.model import ModelConfig
+from agent_runtime_toolkits.harnesses.model import GLM_CONTEXT, GLM_OPTIONS, GLM_OUTPUT, MAX_RETRIES, ModelConfig
 
 
 class PiAdapter:
@@ -50,15 +50,20 @@ class PiAdapter:
         spec = {"id": model.name, "reasoning": model.protocol in ("bigmodel", "deepseek"),
                 "cost": {"input": model.input_per_million, "output": model.output_per_million,
                          "cacheRead": model.input_per_million, "cacheWrite": model.input_per_million}}
+        if model.glm_flash:
+            spec.update(contextWindow=GLM_CONTEXT, maxTokens=GLM_OUTPUT)
+        if config.max_output_tokens is not None:
+            spec["maxTokens"] = config.max_output_tokens
         provider = {"baseUrl": model.base_url, "api": "openai-completions", "apiKey": "$ART_PI_KEY",
                     "compat": compat, "models": [spec]}
         task = docker_task(config, workspace, runtime_dir, run_id, self.task_container_role, container_cwd)
+        task.update(maxRetries=MAX_RETRIES, requestOptions=GLM_OPTIONS if model.glm_flash else {})
         return json.dumps({"providers": {"toolkit": provider}, **task}, indent=2)
 
     def build_command(self, source: HarnessSource, *, task: str, model: str,
-                      config_path: Path, cost_limit: float) -> tuple[str, ...]:
+                      config_path: Path, cost_limit: float | None) -> tuple[str, ...]:
         return ("node", "--import", "tsx", str(Path(__file__).with_suffix(".mjs")),
-                str(config_path), model, str(cost_limit), task)
+                str(config_path), model, json.dumps(cost_limit), task)
 
     def build_environment(self, *, base_env: dict[str, str], runtime_dir: Path,
                           config_path: Path, model_name: str, api_key: str) -> dict[str, str]:

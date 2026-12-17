@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -5,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from agent_runtime_toolkits.collectors.harness_session import _last_periodic_line, _wait_for_sampler
+from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.config import load_harness_config
@@ -18,6 +20,36 @@ MINI_CONFIG = ROOT / "configs/harnesses/mini-swe-agent.toml"
 
 
 class HarnessIntegrationTests(unittest.TestCase):
+    def test_adapter_request_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.toml"
+            for harness, field, value in (("openhands", "request_timeout_s", 600),
+                                          ("pi", "max_output_tokens", 32768)):
+                source = (MINI_CONFIG.parent / f"{harness}.toml").read_text()
+                source = "".join(line for line in source.splitlines(True) if not line.startswith(field))
+                def render(seconds):
+                    cfg = replace(load_harness_config(path), task_timeout_s=seconds)
+                    return json.loads(get_adapter(harness).render_config(
+                        MODEL, workspace=Path(tmp), runtime_dir=Path(tmp), run_id="test", config=cfg))
+
+                path.write_text(source)
+                default = render(900)
+                path.write_text(f"{field} = {value}\n" + source)
+                if harness == "openhands":
+                    self.assertNotIn("timeout", default["llm"])
+                    self.assertEqual(render(900)["llm"]["timeout"], 600)
+                    self.assertEqual(render(120)["llm"]["timeout"], 120)
+                else:
+                    self.assertNotIn("maxTokens", default["providers"]["toolkit"]["models"][0])
+                    self.assertEqual(render(900)["providers"]["toolkit"]["models"][0]["maxTokens"], 32768)
+                for bad in ("0", "-1", "true", '"60"'):
+                    path.write_text(f"{field} = {bad}\n" + source)
+                    with self.assertRaisesRegex(ConfigError, field):
+                        load_harness_config(path)
+                path.write_text(f"{field} = {value}\n" + MINI_CONFIG.read_text())
+                with self.assertRaisesRegex(ConfigError, field):
+                    load_harness_config(path)
+
     def test_mini_overlay_renders_string_args_and_empty_forward_env(self):
         config = load_harness_config(MINI_CONFIG)
         adapter = get_adapter(config.harness_id)

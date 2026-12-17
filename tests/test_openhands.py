@@ -29,7 +29,10 @@ class OpenHandsTests(unittest.TestCase):
         args = dict(workspace=Path("/private/task"), runtime_dir=Path("/run/oh"), run_id="test", config=cfg)
         smoke = json.loads(adapter.render_config(MODEL, **args))
         self.assertIn("--mount", smoke["dockerArgs"])
-        self.assertEqual(smoke["llm"], {"base_url": MODEL.base_url, **MODEL.token_prices})
+        expected = {"base_url": MODEL.base_url, **MODEL.token_prices, "stream": True, "num_retries": 4}
+        if cfg.request_timeout_s is not None:
+            expected["timeout"] = min(cfg.request_timeout_s, cfg.task_timeout_s)
+        self.assertEqual(smoke["llm"], expected)
         for cwd in ("/testbed", "/app"):
             data = json.loads(adapter.render_config(MODEL, container_cwd=cwd, **args))
             self.assertEqual(data["cwd"], cwd)
@@ -53,14 +56,17 @@ class Fixture(BaseHTTPRequestHandler):
         name, args = ("shell", {"command": command}) if step == 1 else ("finish", {"message": "Done"})
         call = {"id": f"call-{step}", "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}
-        message = {"role": "assistant", "content": None, "tool_calls": [call]}
-        response = {"id": f"test-{step}", "object": "chat.completion", "model": body["model"],
-                    "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}],
-                    "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60}}
+        delta = {"role": "assistant", "tool_calls": [{"index": 0, **call}]}
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        self.wfile.write(json.dumps(response).encode())
+        for part, finish in [(delta, None), ({}, "tool_calls")]:
+            packet = {"id": f"test-{step}", "object": "chat.completion.chunk", "model": body["model"],
+                      "choices": [{"index": 0, "delta": part, "finish_reason": finish}]}
+            if finish:
+                packet["usage"] = {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60}
+            self.wfile.write(f"data: {json.dumps(packet)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
 
 
 @unittest.skipUnless(os.getenv("ART_TEST_OPENHANDS_DOCKER") == "1", "requires Docker and OpenHands SDK")
@@ -81,8 +87,7 @@ class OpenHandsIntegration(unittest.TestCase):
             cfg = root / "configs/harnesses/openhands.toml"
             cfg.parent.mkdir(parents=True)
             cfg.write_text(CONFIG.read_text().replace("../../../harnesses/openhands", str(ROOT.parent / "harnesses/openhands"))
-                           .replace("model_step_limit = 4", f"model_step_limit = {steps}")
-                           .replace("model_cost_limit = 0.05", f"model_cost_limit = {cost}"))
+                           .replace("[resources]", f"model_step_limit = {steps}\nmodel_cost_limit = {cost}\n[resources]"))
             (root / ".env").write_text(
                 "MODEL_API_KEY_ENV=MY_KEY\nMY_KEY=local-fixture-only\nMODEL_PROTOCOL=openai\n"
                 f"MODEL_NAME=team/alias\nMODEL_BASE_URL=http://127.0.0.1:{server.server_port}\n")

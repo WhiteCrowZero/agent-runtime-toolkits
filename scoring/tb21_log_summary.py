@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from common import finish, open_run
+from common import TB21_ROOT, finish, open_run
 
 
 def submission(run: Path) -> bytes | None:
@@ -48,13 +48,10 @@ def score(run: Path, tests: Path, out: Path) -> dict:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("run", type=Path)
-    parser.add_argument("--tests", type=Path)
+    parser.add_argument("--tb21-root", type=Path, default=TB21_ROOT)
     args = parser.parse_args()
     run, inputs, out = open_run(args.run, "terminal-bench-2.1")
     if inputs["task_id"] != "log-summary-date-ranges":
         parser.error("Only log-summary-date-ranges is supported by this script")
-    tests = run / "task/tests"
-    if not tests.exists():
-        tests = (Path(__file__).resolve().parents[2] / "workloads/terminal-bench-2.1/terminal-bench-2-1"
-                 / inputs["task_id"] / "tests")
-    raise SystemExit(finish(out, score(run, args.tests or tests, out)))
+    tests = args.tb21_root / "terminal-bench-2-1" / inputs["task_id"] / "tests"
+    raise SystemExit(finish(out, score(run, tests, out)))

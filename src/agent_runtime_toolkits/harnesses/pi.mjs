@@ -10,6 +10,7 @@ import { Observer } from "./pi-observer.mjs";
 const [configPath, modelName, costLimit, task] = process.argv.slice(2);
 const config = JSON.parse(readFileSync(configPath, "utf8"));
 const runtime = dirname(configPath);
+const budget = JSON.parse(costLimit);
 const observer = new Observer();
 const sdkImport = observer.start("sdk_import");
 const source = resolve("packages/coding-agent/src");
@@ -130,7 +131,7 @@ async function run() {
     const model = modelRuntime.getModel("toolkit", modelName);
     if (!model) throw new Error("Pi could not resolve model " + modelName);
     const settingsManager = pi.SettingsManager.inMemory({
-        compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } },
+        compaction: { enabled: false }, retry: { enabled: true, maxRetries: config.maxRetries, provider: { maxRetries: 0 } },
     });
     const resourceLoader = new pi.DefaultResourceLoader({
         cwd: runtime, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager,
@@ -157,11 +158,26 @@ async function run() {
     try {
         const agent = session.agent;
         agent.toolExecution = "sequential";
-        agent.onPayload = payload => observer.payload(payload, modelName);
+        agent.onPayload = payload => {
+            if (budget != null && observer.usageMissing) {
+                throw new Error("Missing token usage for Pi budget enforcement");
+            }
+            if (payload.stream !== true) throw new Error("Pi requires streaming Chat Completions");
+            return observer.payload({ ...payload, ...config.requestOptions }, modelName);
+        };
+        agent.onResponse = ({ headers }) => {
+            if (headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "text/event-stream") {
+                throw new Error("Expected a streaming SSE response");
+            }
+        };
+        session.subscribe(event => {
+            if (event.type === "auto_retry_start") observer.retry(event.attempt);
+        });
         agent.subscribe(event => observer.onEvent(event));
         let limited = false;
         agent.shouldStopAfterTurn = ({ toolResults }) => {
-            limited = toolResults.length > 0 && (observer.turn >= config.stepLimit || observer.cost >= Number(costLimit));
+            limited = toolResults.length > 0 && ((config.stepLimit != null && observer.turn >= config.stepLimit)
+                || (budget != null && observer.cost >= budget));
             return limited;
         };
         observer.end(observer.start("session_ready"));
@@ -183,7 +199,10 @@ try {
     console.error(error);
     process.exitCode = 1;
 } finally {
+    observer.finishTurn();
     writeFileSync(join(runtime, "exit.json"), JSON.stringify({
         status, stopReason: observer.stopReason, turns: observer.turn, cost: observer.cost,
+        attempts: observer.requests, usageMissing: observer.usageMissing,
+        limit: status === "LimitsExceeded" ? (budget != null && observer.cost >= budget ? "cost" : "steps") : null,
     }));
 }

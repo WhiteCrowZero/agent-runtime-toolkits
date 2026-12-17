@@ -7,8 +7,6 @@ environment_image = "python:3.12-slim"
 task_timeout_s = 120
 collection_profile = "standard"
 collection_interval_ms = 200
-model_cost_limit = 5.0
-model_step_limit = 20
 
 [resources]
 cpu_millis = 1000

@@ -1,4 +1,4 @@
-"""One offline Docker environment, created by a bridge and adopted by the runner."""
+"""One Docker environment, created by a bridge and adopted by the runner."""
 from dataclasses import dataclass
 from pathlib import Path
 import subprocess
@@ -15,12 +15,17 @@ class EnvironmentRequest:
     run_id: str
     role: str
     resources: Resources
+    allow_internet: bool = False
+
+    @property
+    def network(self) -> str:
+        return "bridge" if self.allow_internet else "none"
 
     @property
     def docker_args(self) -> list[str]:
         limits = self.resources
         args = [
-            "--pull=never", "--network=none", "--cpu-period", "100000",
+            "--pull=never", f"--network={self.network}", "--cpu-period", "100000",
             "--cpu-quota", str(limits.cpu_millis * 100),
             "--memory", f"{limits.memory_mib}m",
             "--memory-swap", f"{limits.memory_mib + limits.swap_mib}m",
@@ -28,6 +33,8 @@ class EnvironmentRequest:
             "--label", f"agent-runtime-toolkits.run={self.run_id}",
             "--label", f"agent-runtime-toolkits.role={self.role}",
         ]
+        if self.allow_internet:
+            args.append("--cap-drop=NET_RAW")
         if self.mount:
             args.extend(["--mount", f"type=bind,source={self.mount},target=/workspace"])
         return args
@@ -64,6 +71,12 @@ class EnvironmentHandle:
     container: str
     pid: int
     started_at: str | None
+
+    def verify_network(self):
+        mode = docker("container", "inspect", "--format", "{{.HostConfig.NetworkMode}}", self.container)
+        if mode != self.request.network:
+            raise DockerError(f"Expected task network {self.request.network}, got {mode}")
+        return mode
 
     def verify(self):
         if self.request.acquire() != self:

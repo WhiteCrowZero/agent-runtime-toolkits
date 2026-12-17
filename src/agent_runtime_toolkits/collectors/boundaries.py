@@ -44,13 +44,16 @@ def request_snapshot() -> str | None:
         if not path.parent.is_dir():
             return None
         path.touch(exist_ok=False)
-        deadline = time.monotonic() + 0.1
+        deadline = time.monotonic() + int(os.getenv("ART_SNAPSHOT_WAIT_MS", "100")) / 1000
         result = Path(directory) / path.with_suffix(".json").name
         while time.monotonic() < deadline:
             if result.is_file():
                 return result.name
             time.sleep(0.001)
         path.unlink(missing_ok=True)
+        # The sampler publishes atomically before deleting the request.
+        if result.is_file():
+            return result.name
     except OSError:
         pass
     return None
@@ -91,6 +94,11 @@ class Recorder:
             except (OSError, ValueError, TypeError):
                 # Observation cannot change the result of an agent operation.
                 pass
+
+    def progress(self, **fields):
+        key = self._current.get()
+        if key:
+            self._emit({"event_id": key, **fields})
 
     @contextmanager
     def span(self, phase: str, **fields):

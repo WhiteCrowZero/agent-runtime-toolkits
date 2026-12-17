@@ -138,6 +138,7 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
     try:
         if args.command == "harness" and args.harness_command == "check-config":
             from agent_runtime_toolkits.harnesses.config import load_harness_config
+            from agent_runtime_toolkits.harnesses import get_adapter
             from agent_runtime_toolkits.harnesses.model import load_model
             from agent_runtime_toolkits.tasks import resolve_task
             resolved = resolve_task(load_harness_config(args.path), task_config=args.task_config, task_id=args.task_id)
@@ -146,6 +147,7 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
             _print_json({"experiment_id": config.experiment_id, "harness_id": config.harness_id,
                          "source_path": str(config.source_path), "agent_config": None,
                          "workspace_root": str(config.workspace_root), "model": asdict(model),
+                         **config.runtime_policy, "streaming": get_adapter(config.harness_id).streaming,
                          "resources": asdict(config.resources), "environment_image": config.environment_image,
                          **({"task": resolved.inputs} if args.task_config else {})})
         elif args.command == "replay-tools":

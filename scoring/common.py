@@ -7,6 +7,10 @@ from uuid import uuid4
 # The per-dataset interpreters do not install the runtime or its SDK dependencies.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agent_runtime_toolkits.archive.store import RunArchive
+from agent_runtime_toolkits.tasks.tb21 import workspace_paths
+
+
+TB21_ROOT = Path(__file__).resolve().parents[2] / "workloads/terminal-bench-2.1"
 
 
 def verified_run(path: Path):
@@ -16,17 +20,21 @@ def verified_run(path: Path):
     if info["manifest"]["lifecycle"] != "sealed":
         raise ValueError("Run is not sealed")
     inputs = archive._read_json("inputs.json")
-    if info["result"].get("submission_status", "saved") != "saved":
+    if info["result"].get("submission_status") != "saved":
         raise ValueError("No complete submission was saved")
-    if "submission_type" in inputs:
-        expected = {"summary_csv": {"submission/summary.csv"},
-                    "app_tar": {"submission/app.tar"},
-                    "git_patch": {"submission/model.patch", "submission/baseline.json"}}
-        required = expected.get(inputs["submission_type"])
-        if not required or not required.issubset(info["manifest"]["artifacts"]):
-            raise ValueError("Incomplete submission manifest")
-        if not all(archive._file(name).is_file() for name in required):
-            raise ValueError("Missing submission file")
+    match inputs["submission_type"]:
+        case "summary_csv":
+            required = {"submission/summary.csv"}
+        case "app_tar":
+            required = {f"submission/{name}" for name in workspace_paths(inputs["task_id"])}
+        case "git_patch":
+            required = {"submission/model.patch", "submission/baseline.json"}
+        case _:
+            raise ValueError("Unknown submission type")
+    if missing := required.difference(info["manifest"]["artifacts"]):
+        raise ValueError("Incomplete submission manifest: " + ", ".join(sorted(missing)))
+    if missing := sorted(name for name in required if not archive._file(name).is_file()):
+        raise ValueError("Missing submission file: " + ", ".join(missing))
     return run, inputs
 
 

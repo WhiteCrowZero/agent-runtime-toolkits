@@ -81,8 +81,8 @@ def plan_tasks(path: Path, raw: dict):
             cell = {
                 "cell": len(cells) + 1, "harness": config.harness_id, "harness_config": name,
                 "task_config": filename, "dataset": spec["dataset"], "task_id": task_id,
-                "model_step_limit": spec["model_step_limit"], "model_cost_limit": config.model_cost_limit,
-                "task_timeout_s": spec["task_timeout_s"], **route,
+                "model_step_limit": spec.get("model_step_limit"), "model_cost_limit": config.model_cost_limit,
+                "task_timeout_s": spec.get("task_timeout_s"), **route,
             }
             task = None
             if error:
@@ -93,7 +93,9 @@ def plan_tasks(path: Path, raw: dict):
                     cell.pop("cell")
                     skipped.append({**cell, "missing_capabilities": missing})
                     continue
-                cell["task_timeout_s"] = task.config.task_timeout_s
+                cell.update(task.config.runtime_policy, streaming=adapter.streaming)
+                if public.metadata.get("timeout_source"):
+                    cell["timeout_source"] = public.metadata["timeout_source"]
                 if v2:
                     cell.update(resources=asdict(task.config.resources), budget_sources=task.budget_sources,
                                 resource_scope="task_container", image=public.image,

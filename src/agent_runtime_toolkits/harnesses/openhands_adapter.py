@@ -8,7 +8,7 @@ import tomllib
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses.base import HarnessSource
 from agent_runtime_toolkits.harnesses.config import HarnessConfig
-from agent_runtime_toolkits.harnesses.model import ModelConfig
+from agent_runtime_toolkits.harnesses.model import GLM_CONTEXT, GLM_OPTIONS, GLM_OUTPUT, MAX_RETRIES, ModelConfig
 from agent_runtime_toolkits.harnesses.docker_task import docker_task
 
 
@@ -17,7 +17,7 @@ class OpenHandsAdapter:
     config_suffix = ".json"
     task_container_role = "openhands-task"
     capabilities = frozenset(("docker", "shell"))
-    streaming = False
+    streaming = True
     observes_model = True
     observes_tools = True
 
@@ -40,14 +40,21 @@ class OpenHandsAdapter:
 
     def render_config(self, model: ModelConfig, *, workspace: Path, runtime_dir: Path, run_id: str,
                       config: HarnessConfig, container_cwd: str | None = None) -> str:
-        settings = {"base_url": model.base_url, **model.token_prices}
+        # SDK RetryMixin uses stop_after_attempt, including the first call.
+        settings = {"base_url": model.base_url, **model.token_prices, "stream": True,
+                    "num_retries": MAX_RETRIES + 1}
+        if model.glm_flash:
+            settings.update(max_input_tokens=GLM_CONTEXT, max_output_tokens=GLM_OUTPUT,
+                            litellm_extra_body=GLM_OPTIONS)
+        if config.request_timeout_s is not None:
+            settings["timeout"] = min(config.request_timeout_s, config.task_timeout_s)
         task = docker_task(config, workspace, runtime_dir, run_id, self.task_container_role, container_cwd)
         return json.dumps({"llm": settings, **task}, indent=2)
 
     def build_command(self, source: HarnessSource, *, task: str, model: str,
-                      config_path: Path, cost_limit: float) -> tuple[str, ...]:
+                      config_path: Path, cost_limit: float | None) -> tuple[str, ...]:
         return (str(source.path / ".venv/bin/python"), "-P", "-m",
-                "agent_runtime_toolkits.harnesses.openhands_bridge", str(config_path), model, str(cost_limit), task)
+                "agent_runtime_toolkits.harnesses.openhands_bridge", str(config_path), model, json.dumps(cost_limit), task)
 
     def build_environment(self, *, base_env: dict[str, str], runtime_dir: Path, config_path: Path,
                           model_name: str, api_key: str) -> dict[str, str]:

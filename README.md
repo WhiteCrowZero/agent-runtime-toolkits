@@ -9,6 +9,7 @@ Agent Runtime Toolkits 是一套用于运行和观测 AI Harness 实验的工具
 | 文档 | 内容 |
 | --- | --- |
 | [研究问题与范围](docs/requirements.md) | 研究目标和测量边界 |
+| [实验设计与接入原则](docs/实验设计与接入原则.md) | 新增 Harness、Workload 或模型时的职责、约束来源与可比性判断 |
 | [实验方法](docs/experiment-method.md) | 测量边界、指标口径、工作负载、Replay 和对照实验 |
 | [实现说明](docs/implementation-spec.md) | 当前 CLI、配置和运行生命周期概览 |
 | [实验数据契约](docs/data-contract.md) | 持久化目录、字段、回放样本和失败恢复 |
@@ -59,7 +60,7 @@ GEEK_API_KEY=
 | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` | `https://api.deepseek.com/v1` |
 | `bigmodel` | `BIGMODEL_API_KEY` | `glm-5.3-flash` | `https://open.bigmodel.cn/api/paas/v4` |
 
-`harness check-config` 在本地检查所选密钥是否非空，输出模型、实际基础地址和预算估价。它不请求模型，也不显示密钥。只有主机 Harness 获得选中的密钥。网关需要支持工具调用，Pi 还需要流式响应。
+`harness check-config` 在本地检查所选密钥是否非空，输出模型、实际基础地址和预算估价。它不请求模型，也不显示密钥。只有主机 Harness 获得选中的密钥。Pi 和 OpenHands 要求网关支持工具调用和 SSE 流式响应。
 
 费用预算可通过 `MODEL_INPUT_USD_PER_MILLION` 和 `MODEL_OUTPUT_USD_PER_MILLION` 一起指定每百万 token 的美元单价。缺省时使用项目估价，未知模型按输入 2.5、输出 10 估算，标记为 `fallback_estimate`。这会影响预算停止时机，实际收费以服务商账单为准。
 
@@ -77,7 +78,7 @@ uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/pi
 uv run --locked agent-runtime-toolkits harness run configs/harnesses/pi.toml
 ~~~
 
-OpenHands 使用 [openhands.toml](configs/harnesses/openhands.toml)。需要在 `../harnesses/openhands` 的 `.venv` 中安装该仓库的 OpenHands SDK。主机运行 SDK，shell 命令在单个断网容器里执行。下面第一条命令检查配置，第二条会调用所选模型。无需线上额度的[离线验收](docs/harness-integration.md#openhands-sdk)使用本地模拟响应。
+OpenHands 使用 [openhands.toml](configs/harnesses/openhands.toml)。需要在 `../harnesses/openhands` 的 `.venv` 中安装该仓库的 OpenHands SDK。主机运行 SDK，shell 命令在单个任务容器里执行。下面第一条命令检查配置，第二条会调用所选模型。无需线上额度的[离线验收](docs/harness-integration.md#openhands-sdk)使用本地模拟响应。
 
 ```bash
 uv run --locked agent-runtime-toolkits harness check-config configs/harnesses/openhands.toml
@@ -96,7 +97,7 @@ Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `ex
 
 ### 切换数据集
 
-单题和批量共用同一套 Harness 配置。任务容器断网，Harness 在主机调用 `.env` 选定的模型。Agent 退出后结束采集，保存提交、回收容器并封存。数据集运行无需评分镜像或 SWE-bench 评分包。省略 `--task-config` 仍运行 smoke 并检查输出文件。
+单题和批量共用同一套 Harness 配置。Pi 和 OpenHands 的 TB2.1 任务容器遵循原题联网策略，其他入口默认断网。Harness 在主机调用 `.env` 选定的模型。Agent 退出后结束采集，保存提交、回收容器并封存。数据集运行无需评分镜像或 SWE-bench 评分包。省略 `--task-config` 仍运行 smoke 并检查输出文件。
 
 | 数据集 | 任务配置 | 默认任务 | 保存的提交 |
 | --- | --- | --- | --- |
@@ -114,6 +115,21 @@ uv run --locked agent-runtime-toolkits harness run "$agent" --task-config config
 
 需要本地 `python:3.12-slim`、任务镜像以及各数据集 `dataset_root` 中的 `first-batch/pulled-images.tsv`。TB2.1 从 `../workloads/terminal-bench-2.1/terminal-bench-2-1/<task_id>/` 读取任务。Lite 使用 `../workloads/swe-bench-lite/.venv-lite/bin/python` 中的 PyArrow 读取本地测试集 Parquet。旧版自定义任务配置请移除 Lite 的 `test_sha256` 和 TB2.1 的 `[sha256]` 表。
 
+### Pi 和 OpenHands 复跑 TB2.1 五题
+
+[tb21-retest.toml](configs/matrices/tb21-retest.toml) 包含 `build-cython-ext`、`headless-terminal`、`chess-best-move`、`gcode-to-text`、`write-compressor`。每个 Harness 各跑一次，串行共 10 次，无预热。第一条命令只预览。检查 `cells` 中的模型地址、版本、限时、费用和联网策略。第二条命令才会调用真实模型。最后一条给该实验目录的运行独立评分，评分镜像要求见[评分说明](scoring/README.md)。
+
+```bash
+.venv/bin/art batch configs/matrices/tb21-retest.toml --plan
+.venv/bin/art batch configs/matrices/tb21-retest.toml
+.venv/bin/python scoring/score.py runs/tb21-retest
+```
+
+- 只按每题 `agent.timeout_sec` 限制放行后的时间。这五题原题均为 900 秒。删除自定义 TB2.1 TOML 的 `task_timeout_s` 和 `model_step_limit`。两套 Harness 不继承 smoke 步数或费用限制。
+- 默认没有美元保护线。如需保护，在 [tb21.toml](configs/tasks/tb21.toml) 顶层设置正数 `model_cost_limit`，单位为美元每题每次运行。请核对 `.env` 中两项单价。SDK 按轮检查估算费用，单次请求可能超出余额。
+- 仅临时模型故障最多额外重试三次，受剩余题目时间和 SDK 分类约束。两套 Harness 对长推理和中断的处理见[接入指南](docs/harness-integration.md#pi-coding-agent)。
+- 原题允许联网或无明确限制时使用 Docker bridge，显式禁网时使用 none。TB2.1 容器不挂载宿主工作区，不传入模型密钥。bridge 能访问的目标取决于宿主网络和防火墙，可能包含内网。请在隔离实验环境运行。评分、模型回放和工具回放仍断网。
+
 ### 批量运行
 
 原有两份 v1 矩阵默认使用 Mini-SWE。将矩阵里的 `harness_config` 改为 `"../harnesses/pi.toml"` 或 `"../harnesses/openhands.toml"` 即可切换到 Pi 或 OpenHands，任务列表和评分脚本保持不变。
@@ -130,6 +146,17 @@ uv run --locked agent-runtime-toolkits batch configs/matrices/batch-task.toml
 ```
 
 查看 `runs/<experiment_id>/batches/<batch_id>/attempts.jsonl`，通过 `reference` 找到每题的运行目录。先看 `execution_status`、`harness_exit_status`、`collection_status` 和 `submission_status`。`completed` 只表示进程正常退出并保存了产物，答案是否正确留给[独立评分脚本](scoring/README.md)判定。批量命令不会启动评分。再次运行同一矩阵会创建新批次，重新执行列表中的任务。
+
+### 对已完成的 TB2.1 运行补评分
+
+[独立评分脚本](scoring/README.md)覆盖首批 20 题。首次使用先按说明构建评分镜像。提交来自封存归档的 `submission/`，无需复制主机的 `workspaces/`。单次运行、整个实验和批次目录均可作为参数，支持一次指定多个目录。
+
+```bash
+.venv/bin/python scoring/score.py "runs/$experiment_id"
+.venv/bin/python scoring/score.py --tb21-root ../workloads/terminal-bench-2.1 "runs/$experiment_id/batches/$batch_id"
+```
+
+评分容器断网，不调用模型。报告单独写入数据根目录下的 `scores/`。默认从项目旁的 `../workloads/terminal-bench-2.1` 读取原题测试。`build-pmars` 需要额外的安装目录归档，`headless-terminal` 和 `build-cython-ext` 需要全局 Python 包归档。缺失必要归档时不计分。
 
 ### 同一矩阵运行三个 Harness
 

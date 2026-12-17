@@ -23,6 +23,8 @@ with observer.span("sdk_import"):
 class ObservedLLM(LLM):
     """Observe synchronous Chat Completions at the SDK's formatted transport boundary."""
 
+    enforce_cost: bool = False
+
     def generate(self, *args, **kwargs):
         observer.turn += 1
         observer.request_id = None
@@ -30,6 +32,9 @@ class ObservedLLM(LLM):
         with observer.span("model_turn") as turn:
             metrics = self.session_for(kwargs.get("call_context")).metrics
             before = metrics.accumulated_cost
+            # With no callback the SDK silently turns streaming off.
+            if kwargs.get("on_token") is None:
+                kwargs["on_token"] = lambda chunk: None
             response = super().generate(*args, **kwargs)
             # An OpenAI-compatible endpoint can report tokens without a price.
             # Fill only missing charges in the ledger checked by Conversation.
@@ -37,9 +42,12 @@ class ObservedLLM(LLM):
                 usage = response.raw_response.get("usage") or {}
                 cost = ((usage.get("prompt_tokens") or 0) * self.input_cost_per_token
                         + (usage.get("completion_tokens") or 0) * self.output_cost_per_token)
-                if cost <= 0:
-                    raise ValueError("Missing token usage for OpenHands budget enforcement")
-                metrics.add_cost(cost)
+                if cost > 0:
+                    metrics.add_cost(cost)
+                else:
+                    turn["cost_missing"] = True
+                    if self.enforce_cost:
+                        raise ValueError("Missing token usage for OpenHands budget enforcement")
             with observer.span("parse_actions") as parsed:
                 calls = response.message.tool_calls or []
                 parsed["tool_call_ids"] = [call.id for call in calls]
@@ -48,6 +56,10 @@ class ObservedLLM(LLM):
             return response
 
     def _transport_call(self, *, messages, **kwargs):
+        if not kwargs.get("enable_streaming") or not kwargs.get("stream"):
+            raise RuntimeError("OpenHands attempted a non-streaming model request")
+        if observer.attempt >= self.num_retries:
+            raise RuntimeError("OpenHands model attempt budget exhausted")
         observer.attempt += 1
         observer.request_id = f"{observer.turn}.{observer.attempt}"
         with observer.span("context_measure") as context:
@@ -55,8 +67,36 @@ class ObservedLLM(LLM):
                 context.update(context_size(messages), tool_definition_bytes=byte_count(kwargs.get("tools") or []))
                 trajectory = observer.path.with_name("events.jsonl")
                 context["trajectory_bytes_at_request"] = trajectory.stat().st_size if trajectory.is_file() else None
-        with observer.span("model_request", model=self.model, attempt=observer.attempt) as request:
-            response = super()._transport_call(messages=messages, **kwargs)
+        with observer.span("model_request", model=self.model, attempt=observer.attempt, streaming=True,
+                           max_output_tokens=kwargs.get("max_tokens", kwargs.get("max_completion_tokens"))) as request:
+            callback = kwargs.pop("on_token")
+            start = time.monotonic_ns()
+            saved = None
+
+            def on_chunk(chunk):
+                nonlocal saved
+                for choice in chunk.choices:
+                    delta = choice.delta
+                    kind = ("thinking_delta" if getattr(delta, "reasoning_content", None) else
+                            "text_delta" if getattr(delta, "content", None) else
+                            "toolcall_delta" if getattr(delta, "tool_calls", None) else None)
+                    if kind:
+                        elapsed = time.monotonic_ns() - start
+                        request.setdefault("first_content_ns", elapsed)
+                        request.setdefault("first_content_event", kind)
+                        request["last_content_ns"] = elapsed
+                        if saved is None or elapsed - saved >= 1_000_000_000:
+                            saved = elapsed
+                            observer.progress(first_content_ns=request["first_content_ns"],
+                                              first_content_event=request["first_content_event"],
+                                              last_content_ns=elapsed)
+                callback(chunk)
+
+            response = super()._transport_call(messages=messages, on_token=on_chunk, **kwargs)
+            if saved is None:
+                from openhands.sdk.llm.exceptions import LLMNoResponseError
+                raise LLMNoResponseError("No usable streaming content received")
+            request["stop_reason"] = response.choices[0].finish_reason
             usage = response.get("usage") or {}
             details = usage.get("prompt_tokens_details") or {}
             cached = details.get("cached_tokens") if isinstance(details, dict) else getattr(details, "cached_tokens", None)
@@ -165,6 +205,7 @@ def main(config_path, model, cost_limit, task):
     runtime = Path(config_path).parent
     config = json.loads(Path(config_path).read_bytes())
     api_key = os.environ.pop("ART_OPENHANDS_KEY")
+    budget = json.loads(cost_limit)
     executor = ShellExecutor(start_container(config), config["cwd"])
     register_tool(ShellTool.name, ShellTool.create(executor)[0])
     result = {"status": "Error", "reason": None}
@@ -180,7 +221,7 @@ def main(config_path, model, cost_limit, task):
     try:
         with observer.span("model_init"):
             llm = ObservedLLM(model="openai/" + model, api_key=api_key,
-                              api_mode="chat", native_tool_calling=True, stream=False, num_retries=0,
+                              api_mode="chat", native_tool_calling=True, enforce_cost=budget is not None,
                               **config["llm"])
         agent = Agent(llm=llm, tools=[Tool(name=ShellTool.name)], tool_concurrency_limit=1)
         workspace = runtime / "sdk"
@@ -191,7 +232,9 @@ def main(config_path, model, cost_limit, task):
         with observer.span("session_init"):
             conversation = Conversation(agent=agent, workspace=workspace, callbacks=[record], visualizer=None,
                                     conversation_id=conversation_id,
-                                    max_iteration_per_run=config["stepLimit"], max_budget_per_run=float(cost_limit))
+                                    # The SDK requires an integer and defaults to 500 iterations.
+                                    max_iteration_per_run=config["stepLimit"] or sys.maxsize,
+                                    max_budget_per_run=budget)
         try:
             with observer.span("session_ready"):
                 conversation.send_message(task)

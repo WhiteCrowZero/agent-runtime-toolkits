@@ -105,6 +105,27 @@ class TraceTests(unittest.TestCase):
         self.assertNotIn("observations", formatted)
         self.assertEqual(formatted["unmatched_observations"], [{"tool_call_id": "skipped", "placeholder": True}])
 
+    def test_request_cutoff_distinguishes_unknown_end_from_observed_progress(self):
+        with self.recorder.span("model_request", streaming=True):
+            self.recorder.progress(first_content_ns=12, first_content_event="thinking_delta", last_content_ns=77)
+        lines = self.path.read_text().splitlines()
+        start = json.loads(lines[0])["start_ns"]
+        self.path.write_text("\n".join(lines[:-1]) + "\n")
+        trace = collect_trace(self.archive, "fixture", self.root, "", [], [],
+                              finished_ns=start + 100, execution="timeout")
+        self.assertEqual(trace["interrupted_model_requests"], 1)
+        self.assertEqual(trace["open_intervals"], 0)
+        event, = self.rows("events")
+        self.assertEqual(event["timing_quality"], "runner_cutoff")
+        self.assertEqual(event["end_mono_ns"] - event["start_mono_ns"], 100)
+        self.assertIsNone(event["origin_t"]["end_ns"])
+        self.assertIsNone(event["duration_ns"])
+        self.assertIsNone(trace["phase_union_ns"]["model_request"])
+        request, = self.rows("model-requests")
+        self.assertEqual(request["first_content_event"], "thinking_delta")
+        self.assertEqual(request["last_content_ns"], 77)
+        self.assertEqual(request["stop_reason"], "timeout")
+
     def test_interruption_keeps_start_and_marks_incomplete(self):
         with self.recorder.span("tool_execute", tool_call_id="t"):
             pass

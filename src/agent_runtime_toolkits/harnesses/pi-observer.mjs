@@ -22,12 +22,15 @@ async function snapshot() {
     const path = join(dir, "pending", id + ".request");
     try {
         writeFileSync(path, "", { flag: "wx" });
-        const deadline = now() + 100_000_000;
+        const deadline = now() + Number(process.env.ART_SNAPSHOT_WAIT_MS ?? 100) * 1e6;
         while (now() < deadline) {
             if (existsSync(join(dir, id + ".json"))) return id + ".json";
             await sleep(1);
         }
-        unlinkSync(path);
+        try { unlinkSync(path); } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+        }
+        if (existsSync(join(dir, id + ".json"))) return id + ".json";
     } catch {
         // Missing sampler or late response.
     }
@@ -70,7 +73,19 @@ export class Observer {
     initial = new Map();
     turn = 0;
     cost = 0;
+    requests = 0;
+    attempt = 1;
+    usageMissing = false;
     executions = 0;
+
+    retry(attempt) {
+        this.nextAttempt = attempt + 1;
+    }
+
+    finishTurn() {
+        if (this.modelTurn && this.turnResult) this.end(this.modelTurn, this.turnResult);
+        this.modelTurn = this.turnResult = null;
+    }
 
     start(phase, parent = null, fields = {}) {
         if (!process.env.ART_BOUNDARIES) return null;
@@ -78,7 +93,7 @@ export class Observer {
         const rss = residentBytes();
         this.initial.set(id, counters());
         emit({ event_id: id, phase, source: "harness_plugin", parent_event_id: parent,
-            turn_id: this.turn || null, request_id: this.turn ? this.turn + ".1" : null,
+            turn_id: this.turn || null, request_id: this.turn ? this.turn + "." + this.attempt : null,
             start_ns: now(), process_rss_start_bytes: rss, ...fields });
         return id;
     }
@@ -93,6 +108,7 @@ export class Observer {
     }
 
     payload(payload, model) {
+        this.requests++;
         if (!process.env.ART_BOUNDARIES) return payload;
         const context = this.start("context_measure", this.modelTurn);
         const messages = payload.messages ?? payload.input;
@@ -100,37 +116,51 @@ export class Observer {
         this.end(context, Array.isArray(messages)
             ? { ...contextSize(messages), tool_definition_bytes: bytes(payload.tools ?? []), trajectory_bytes_at_request: size ?? null }
             : { status: "unavailable" });
-        this.first = null;
+        this.first = this.progress = null;
         this.requestStart = now();
-        this.request = this.start("model_request", this.modelTurn, { model, attempt: 1, streaming: true });
+        this.request = this.start("model_request", this.modelTurn, {
+            model, attempt: this.attempt, streaming: true,
+            max_output_tokens: payload.max_tokens ?? payload.max_completion_tokens,
+        });
         return payload;
     }
 
-    // Agent listeners are awaited. The adapter selects sequential tools and disables retries.
+    // The SDK emits another turn_start when retrying the same logical request.
     async onEvent(event) {
         const msg = event.message;
-        if (!process.env.ART_BOUNDARIES) {
-            if (event.type === "turn_start") this.turn++;
-            if (event.type === "message_end" && msg.role === "assistant") {
-                this.cost += msg.usage.cost.total;
-                this.stopReason = msg.stopReason;
+        if (event.type === "turn_start") {
+            this.attempt = this.nextAttempt ?? 1;
+            this.nextAttempt = null;
+            if (this.attempt === 1) {
+                this.turn++;
+                this.modelTurn = this.start("model_turn");
             }
-            return;
+            this.request = null;
         }
-        if (event.type === "message_update" && this.request && !this.first) {
+        if (event.type === "message_end" && msg.role === "assistant") {
+            if (!msg.usage.totalTokens && !["error", "aborted"].includes(msg.stopReason)) this.usageMissing = true;
+            this.cost += msg.usage.cost.total;
+            this.stopReason = msg.stopReason;
+        }
+        if (!process.env.ART_BOUNDARIES) return;
+        if (event.type === "message_update" && this.request) {
             const delta = event.assistantMessageEvent;
             if (["text_delta", "thinking_delta", "toolcall_delta"].includes(delta?.type) && delta.delta) {
-                this.first = { type: delta.type, delay: now() - this.requestStart };
+                const elapsed = now() - this.requestStart;
+                this.progress = elapsed;
+                if (!this.first || elapsed - this.saved >= 1e9) {
+                    this.first ??= { type: delta.type, delay: elapsed };
+                    this.saved = elapsed;
+                    emit({ event_id: this.request, first_content_ns: this.first.delay,
+                        first_content_event: this.first.type, last_content_ns: elapsed });
+                }
             }
-        } else if (event.type === "turn_start") {
-            this.turn++;
-            this.modelTurn = this.start("model_turn");
-            this.request = null;
         } else if (event.type === "message_end" && msg.role === "assistant") {
             const usage = msg.usage;
             const status = ["error", "aborted"].includes(msg.stopReason) ? "error" : "ok";
             if (this.request) this.end(this.request, {
                 first_content_ns: this.first?.delay ?? null, first_content_event: this.first?.type ?? null,
+                last_content_ns: this.progress, stop_reason: msg.stopReason,
                 usage_source: "pi_sdk", cache_source: "pi_sdk", status, response_id: msg.responseId, prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
                 completion_tokens: usage.output, total_tokens: usage.totalTokens, cached_tokens: usage.cacheRead,
                 cache_write_tokens: usage.cacheWrite, usage_semantics: "sdk_normalized",
@@ -138,9 +168,9 @@ export class Observer {
             });
             const calls = msg.content.filter(block => block.type === "toolCall").map(block => block.id);
             this.end(this.start("parse_actions", this.modelTurn), { tool_call_ids: calls });
-            this.end(this.modelTurn, { status, cost: usage.cost.total, action_count: calls.length });
-            this.cost += usage.cost.total;
-            this.stopReason = msg.stopReason;
+            this.turnResult = { status, cost: usage.cost.total, action_count: calls.length,
+                request_id: this.turn + "." + this.attempt };
+            if (status === "ok") this.finishTurn();
         } else if (event.type === "tool_execution_start") {
             const fields = { tool_call_id: event.toolCallId, tool: event.toolName };
             this.dispatch = this.start("tool_dispatch", null, fields);

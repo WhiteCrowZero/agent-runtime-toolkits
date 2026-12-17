@@ -1,21 +1,26 @@
-"""Dispatch one sealed dataset run or a batch to a separate scorer interpreter."""
+"""Score sealed runs, experiments or batches with independent dataset verifiers."""
 import argparse
 import json
 from pathlib import Path
 import subprocess
 import sys
 
-from common import new_score, verified_run, RunArchive
+from common import TB21_ROOT, new_score, verified_run, RunArchive
+from agent_runtime_toolkits.tasks.tb21 import scorer_for
 
 
 HERE = Path(__file__).resolve().parent
 LITE = HERE.parents[1] / "workloads/swe-bench-lite/.venv-lite/bin/python"
 
 
-def score(path: Path, lite_python: Path = LITE) -> dict:
+def score(path: Path, lite_python: Path, tb21_root: Path) -> dict:
     run, inputs = verified_run(path)
-    if inputs.get("dataset") == "terminal-bench-2.1" and inputs.get("task_id") == "log-summary-date-ranges":
-        kind, script, python = "summary_csv", "tb21_log_summary", sys.executable
+    task_id = inputs["task_id"]
+    options = []
+    if inputs.get("dataset") == "terminal-bench-2.1" and (script := scorer_for(task_id)):
+        kind = "summary_csv" if script == "tb21_log_summary" else "app_tar"
+        python = sys.executable
+        options = ["--tb21-root", tb21_root]
     elif inputs.get("dataset") == "swe-bench-lite":
         kind, script, python = "git_patch", "swe_lite", lite_python
     else:
@@ -23,9 +28,9 @@ def score(path: Path, lite_python: Path = LITE) -> dict:
         report = {"status": "unsupported", "score_id": out.name, "task_id": inputs["task_id"]}
         (out / "report.json").write_text(json.dumps(report) + "\n")
         return report
-    if inputs.get("submission_type") != kind or inputs.get("scorer") != script:
-        raise ValueError("Submission type or scorer mismatch")
-    process = subprocess.run([python, HERE / (script + ".py"), run], capture_output=True, text=True)
+    if inputs["submission_type"] != kind:
+        raise ValueError("Submission type mismatch")
+    process = subprocess.run([python, HERE / (script + ".py"), run, *options], capture_output=True, text=True)
     folder = next((line.removeprefix("Scoring output: ") for line in process.stdout.splitlines()
                    if line.startswith("Scoring output: ")), None)
     if not folder:
@@ -34,11 +39,15 @@ def score(path: Path, lite_python: Path = LITE) -> dict:
     report_path = out / "report.json"
     if process.returncode not in (0, 1) or not report_path.is_file():
         (out / "scorer.log").write_text(process.stdout + process.stderr)
-        report = {"status": "error", "score_id": out.name, "exit_code": process.returncode}
+        report = {"status": "error", "score_id": out.name, "exit_code": process.returncode,
+                  "task_id": task_id, "error": process.stderr.strip().rpartition("\n")[2] or "See scorer.log"}
         report_path.write_text(json.dumps(report) + "\n")
         return report
     report = json.loads(report_path.read_bytes())
-    return {key: report[key] for key in ("score_id", "status", "reward")}
+    row = {"task_id": task_id, "score_id": out.name, "status": report["status"], "reward": report["reward"]}
+    if inputs["dataset"] == "terminal-bench-2.1" and "summary" in report:
+        row.update(passed_tests=report["summary"]["passed"], total_tests=report["summary"]["tests"])
+    return row
 
 
 def runs(path: Path):
@@ -47,7 +56,12 @@ def runs(path: Path):
         yield {}, path
         return
     if path.parent.name != "batches":
-        raise ValueError("Expected a run or a batches/<batch_id> directory")
+        children = sorted(p.parent for p in path.glob("*/manifest.json") if not p.parent.is_symlink())
+        if not children:
+            raise ValueError("Expected a run, an experiment or a batches/<batch_id> directory")
+        for child in children:
+            yield {}, child
+        return
     with (path / "attempts.jsonl").open() as stream:
         for line in stream:
             row = json.loads(line)
@@ -61,23 +75,40 @@ def runs(path: Path):
             yield meta, archive.path
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("path", type=Path)
-    parser.add_argument("--lite-python", type=Path, default=LITE)
-    args = parser.parse_args()
+def score_path(path: Path, lite_python: Path, tb21_root: Path):
     code = 0
-    for meta, run in runs(args.path):
+    for meta, run in runs(path):
         if run is None:
             report = {"status": "not_saved"}
         else:
             meta["reference"] = f"{run.parent.name}/{run.name}"
             try:
-                report = score(run, args.lite_python)
+                report = score(run, lite_python, tb21_root)
             except (ValueError, KeyError, OSError, RuntimeError) as exc:
                 report = {"status": "error", "error": str(exc)}
+                # Keep preflight failures outside the sealed run as well.
+                if (run / "manifest.json").is_file():
+                    out = new_score(run)
+                    report.update(score_id=out.name, reference=meta["reference"])
+                    (out / "report.json").write_text(json.dumps(report) + "\n")
         print(json.dumps({**meta, **report}), flush=True)
         code = max(code, {"passed": 0, "failed": 1}.get(report["status"], 2))
+    return code
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("path", type=Path, nargs="+", help="Run, experiment or batches/<batch_id> directory")
+    parser.add_argument("--tb21-root", type=Path, default=TB21_ROOT, help="Dataset root containing terminal-bench-2-1/")
+    parser.add_argument("--lite-python", type=Path, default=LITE)
+    args = parser.parse_args()
+    code = 0
+    for path in args.path:
+        try:
+            code = max(code, score_path(path, args.lite_python, args.tb21_root))
+        except (ValueError, KeyError, OSError, RuntimeError) as exc:
+            print(json.dumps({"path": str(path), "status": "error", "error": str(exc)}), flush=True)
+            code = 2
     return code
 
 

@@ -35,12 +35,14 @@
 
 `batch` 逐项复用单任务 runner。每个 `tasks` 条目指定 `config`，并可选 `task_id` 或 `task_list`。路径相对矩阵文件。条目按列表顺序展开，遵循已有的重复、预热和轮次设置。单题数据缺失、启动失败、超时或提交保存失败会记入日志并继续，公共配置错误、归档错误或取消会停止后续执行。详见 [README](../README.md#批量运行)。
 
+Pi 和 OpenHands 运行 TB2.1 时，`tasks/tb21.py` 从原题读取 `agent.timeout_sec`、`environment.allow_internet`。任务配置仅可额外指定每题费用保护线。任务放行后重新起算整题时限，启动等待有独立保护。两者都不受 smoke 的步数、时间和费用配置影响。显式禁网题及离线回放使用 none，其余 TB2.1 在线任务使用 bridge。运行器在放行前核对网络模式。
+
 ### 规划与执行的分工
 
 1. `tasks.WORKLOADS` 注册两个数据集模块。`TaskSpec` 提供公开题面、输入文件、镜像、目录、资源覆盖、提交与评分标识。`bind_task` 将其与指定 Harness 合并为可执行的 `Task`。数据集模块不导入 Harness 配置，也不加载测试补丁。
 2. `planner.py` 解析单题或矩阵，按能力匹配。v1 单 Harness 矩阵保持原计划格式。v2 只接受任务矩阵，使用非空 `harness_configs` 列表和 `concurrency = 1`。同题加载一次后绑定到各个 Harness。`round_robin` 按轮执行，`by_cell` 按单元执行。重复 ID 保留。单题直接提交一个已解析的尝试，没有额外批次目录。
 3. v2 每次命令只解析一次矩阵。启动时检查模型公开参数和 Harness 版本。预览中的镜像是数据集锁定的引用，实际镜像身份运行时核对和记录。
-4. `executor.Attempt` 管理一次准备、启动、放行、终态、导出、清理和封存。`runtimes/environment.py` 负责断网容器请求、按标签接管、身份复核和回收。容器仍由各桥接器创建，Runner 只接管一次。数据集导出走独立环境句柄，采集已停止。旧 Harbor、校准和 Replay 保留原入口。
+4. `executor.Attempt` 管理一次准备、启动、放行、终态、导出、清理和封存。`runtimes/environment.py` 负责任务容器的网络与资源参数、按标签接管、身份复核和回收。容器仍由各桥接器创建，Runner 只接管一次。数据集导出走独立环境句柄，采集已停止。旧 Harbor、校准和 Replay 保留原入口。
 5. `collectors/harness_session.py` 管理主机线程、容器读取器与 Docker 订阅。限额不一致或基线无效时中止等待放行的进程。周期采样启动失败时可用独立起点核验，采集标为部分完成。若写入进程仍可能活跃，保留未封存归档供恢复。
 
 ### 容器发现与主机采样
@@ -62,9 +64,9 @@
 
 ## 外部 Harness 的观测路径
 
-OpenHands 通过 `harnesses/openhands_adapter.py` 启动外部 SDK 环境中的 `openhands_bridge.py`。SDK 在主机串行调用模型和分派工具。适配器在 Chat Completions 传输层记录消息大小和请求，在断网容器里执行 shell 并采集前后快照。会话初始化后显式注册带观测的模型，以便 SDK 按累计费用和迭代次数停止。
+OpenHands 通过 `harnesses/openhands_adapter.py` 启动外部 SDK 环境中的 `openhands_bridge.py`。SDK 在主机串行调用模型和分派工具。适配器在 Chat Completions 传输层记录消息大小和请求，在任务容器里执行 shell 并采集前后快照。会话初始化后显式注册带观测的模型，使 SDK 能执行已配置的费用保护。启用流式回调和原生重试，首次加最多三次重试。
 
-Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机调用模型，将四种工具转发到任务容器。工具串行执行，禁用自动重试和上下文压缩。`pi-observer.mjs` 在请求发送前及 Agent 事件中记录边界，沿用共享的快照协议。预算在工具轮结束时检查，单次调用可能超过预估费用上限。
+Pi 通过 `harnesses/pi.py` 和 `pi.mjs` 加载外部 TypeScript SDK。在主机调用模型，将四种工具转发到任务容器。工具串行执行，使用会话级最多三次额外重试，关闭提供商层重试和上下文压缩。`pi-observer.mjs` 在请求发送前及 Agent 事件中记录边界，沿用共享的快照协议。预算在工具轮结束时检查，单次调用可能超过预估费用上限。
 
 `harnesses/model.py` 从项目根目录 `.env` 解析模型 ID、协议、网关和估算单价，将密钥与可归档配置分开返回。`harness check-config` 与单题、批量执行共享该解析逻辑。未指定网关时由协议选择官方地址，见[统一模型配置](../README.md#统一模型配置)。三个适配器按运行生成配置，共用 `harnesses/docker_task.py` 生成容器参数。Mini 的加载器要求 `.yaml` 后缀，适配器用兼容 YAML 的 JSON 语法生成覆盖配置。Pi 和 OpenHands 直接使用 `.json`。`harness check-config` 只检查输入，输出中的 `agent_config` 为 null。
 

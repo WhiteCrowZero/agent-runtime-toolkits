@@ -81,7 +81,7 @@ class PiIntegrationTests(unittest.TestCase):
             cfg = root / "configs/harnesses/pi.toml"
             cfg.parent.mkdir(parents=True)
             cfg.write_text(CONFIG.read_text().replace("../../../harnesses/pi", str(ROOT.parent / "harnesses/pi"))
-                           .replace("model_step_limit = 4", f"model_step_limit = {steps}"))
+                           .replace("[resources]", f"model_step_limit = {steps}\n[resources]"))
             (root / ".env").write_text(
                 "MODEL_API_KEY_ENV=MY_KEY\nMY_KEY=local-fixture-only\nMODEL_PROTOCOL=openai\n"
                 f"MODEL_NAME=team/alias\nMODEL_BASE_URL=http://127.0.0.1:{server.server_port}\n")

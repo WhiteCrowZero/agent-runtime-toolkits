@@ -169,6 +169,7 @@ def trace_quality(requests, contexts, calls):
                 "cache_write_tokens",
                 "reasoning_tokens",
                 "first_content_ns",
+                "last_content_ns",
                 "response_id",
             ),
         ),

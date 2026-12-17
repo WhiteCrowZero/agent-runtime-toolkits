@@ -16,6 +16,13 @@ _OFFICIAL = {
     "deepseek": "https://api.deepseek.com/v1",
 }
 
+# https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash.md
+GLM_CONTEXT = 1_000_000
+GLM_OUTPUT = 128_000
+GLM_OPTIONS = {"thinking": {"type": "enabled", "clear_thinking": False},
+               "reasoning_effort": "max", "tool_stream": True}
+MAX_RETRIES = 3
+
 # Budget estimates in USD per million tokens. Gateway prices can differ.
 _RATES = {
     "glm-5.3-flash": (0.114286, 0.4),
@@ -32,6 +39,10 @@ class ModelConfig:
     input_per_million: float
     output_per_million: float
     price_source: str
+
+    @property
+    def glm_flash(self) -> bool:
+        return self.protocol == "bigmodel" and self.name.lower() in {"glm-5.3-flash", "glm-5.3-flashx"}
 
     @property
     def token_prices(self) -> dict[str, float]:

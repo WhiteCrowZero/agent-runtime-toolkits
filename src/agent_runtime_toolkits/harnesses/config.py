@@ -3,9 +3,11 @@
 from dataclasses import dataclass
 from pathlib import Path
 import tomllib
+import math
 from typing import Any
 
 from agent_runtime_toolkits.config import ConfigError, Resources, validate_id
+from agent_runtime_toolkits.harnesses.model import MAX_RETRIES
 
 _ROOT_FIELDS = {
     "schema_version", "experiment_id", "harness_id", "source_path",
@@ -25,13 +27,26 @@ class HarnessConfig:
     environment_image: str
     task_timeout_s: int
     collection_interval_ms: int
-    model_cost_limit: float
-    model_step_limit: int
+    model_cost_limit: float | None
+    model_step_limit: int | None
     resources: Resources
     smoke: dict[str, str]
 
     collection_profile: str = "standard"
     observe_plugin: bool = True
+    allow_internet: bool = False
+    request_timeout_s: int | None = None
+    max_output_tokens: int | None = None
+
+    @property
+    def runtime_policy(self) -> dict:
+        return {
+            "task_timeout_s": self.task_timeout_s,
+            "model_step_limit": self.model_step_limit,
+            "model_cost_limit": self.model_cost_limit,
+            "network": "bridge" if self.allow_internet else "none",
+            "max_retries": MAX_RETRIES if self.harness_id in ("pi", "openhands") else None,
+        }
 
     @property
     def project_root(self) -> Path:
@@ -57,6 +72,14 @@ def _positive_int(value: Any, name: str, *, allow_zero: bool = False) -> int:
     return value
 
 
+def cost_limit(value) -> float | None:
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise ConfigError("model_cost_limit must be a positive finite number")
+    return float(value)
+
+
 def load_harness_config(path: Path) -> HarnessConfig:
     """加载项目内特定harness config"""
     path = path.resolve()
@@ -70,8 +93,15 @@ def load_harness_config(path: Path) -> HarnessConfig:
     profile = document.pop("collection_profile", "standard")
     if profile not in ("off", "basic", "standard", "diagnostic"):
         raise ConfigError("Invalid collection_profile")
+    # Only accept limits the selected adapter can enforce.
+    limits = {}
+    for harness, name in (("openhands", "request_timeout_s"), ("pi", "max_output_tokens")):
+        if document.get("harness_id") == harness and name in document:
+            limits[name] = _positive_int(document.pop(name), name)
     unknown = document.keys() - _ROOT_FIELDS
     missing = _ROOT_FIELDS - document.keys()
+    if document.get("harness_id") in ("pi", "openhands"):
+        missing -= {"model_cost_limit", "model_step_limit"}
     if missing:
         raise ConfigError(f"Harness config missing fields: {', '.join(sorted(missing))}")
     if unknown:
@@ -98,9 +128,7 @@ def load_harness_config(path: Path) -> HarnessConfig:
     smoke = _table(document["smoke"], "smoke", {"task", "expected_file", "expected_content"})
     if not all(isinstance(value, str) and value for value in smoke.values()):
         raise ConfigError("smoke values must be non-empty strings")
-    cost = document["model_cost_limit"]
-    if type(cost) not in (int, float) or cost <= 0:
-        raise ConfigError("model_cost_limit must be a positive number")
+    cost = cost_limit(document.get("model_cost_limit"))
     image = document["environment_image"]
     if not isinstance(image, str) or not image:
         raise ConfigError("environment_image must be a non-empty image reference")
@@ -111,8 +139,9 @@ def load_harness_config(path: Path) -> HarnessConfig:
         environment_image=image,
         task_timeout_s=_positive_int(document["task_timeout_s"], "task_timeout_s"),
         collection_interval_ms=_positive_int(document["collection_interval_ms"], "collection_interval_ms"),
-        model_cost_limit=float(cost),
-        model_step_limit=_positive_int(document["model_step_limit"], "model_step_limit"),
+        model_cost_limit=cost,
+        model_step_limit=_positive_int(document["model_step_limit"], "model_step_limit") if "model_step_limit" in document else None,
         resources=Resources(**resource_values),
         smoke={key: value for key, value in smoke.items()},
+        **limits,
     )

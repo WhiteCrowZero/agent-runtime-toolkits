@@ -244,7 +244,7 @@ class HarnessSession:
                 self.issues.append("docker_events_incomplete")
         self.sources.finish()
 
-    def finalize(self, secret: str | tuple, *, finished_ns: int, end_utc_ns: int, expect_model: bool):
+    def finalize(self, secret: str | tuple, *, finished_ns: int, end_utc_ns: int, expect_model: bool, execution: str | None = None):
         count, measured, last, gap = _periodic(self.samples, self.issues, end_utc_ns)
         if self.sampler and (type(self.receipt.get("samples")) is not int or count != self.receipt["samples"]):
             self.issues.append("sampler_record_count_mismatch")
@@ -267,7 +267,7 @@ class HarnessSession:
                 self.issues.append("periodic_sampling_gap")
         try:
             trace = collect_trace(self.archive, self.instance, self.runtime, secret, self.executions,
-                                  self.issues, self.pid)
+                                  self.issues, self.pid, finished_ns=finished_ns, execution=execution)
             coverage["trace"] = trace
             coverage["host_process_sampling"] = trace["host_process_observations"] > 0
             if expect_model and (not trace["model_turn_count"] or not trace["model_request_count"]):

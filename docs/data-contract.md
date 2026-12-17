@@ -55,7 +55,7 @@ runs/<experiment_id>/
 
 - 新运行的 `inputs.json` 记录 `dataset`、`task_id` 和题面引用 `instruction_source`。`environment.json` 记录任务和采集镜像身份。`config.resolved.json` 中的 `container_cwd` 指向镜像内部，`workspace` 为 null。
 - 采集结束后的 `save_submission` 区间不计入 `timing.run_wall_ns`。即使超时或出错，若容器仍可用也会尝试保留部分成果。`submission_status` 取 `saved`、`error` 或 `not_saved`，只读取成功保存的产物。`saved` 允许空补丁或缺少目标文件。
-- TB2.1 归档题面和任务 TOML。日志题只导出 `submission/summary.csv`，不重复保存输入日志。其余题沿用 `submission/app.tar`，`build-pmars` 另存 `submission/local-bin.tar`。这些文件只代表指定导出范围。
+- TB2.1 归档题面和任务 TOML。日志题只导出 `submission/summary.csv`，不重复保存输入日志。其余题沿用 `submission/app.tar`，`build-pmars` 另存 `submission/local-bin.tar`。`headless-terminal` 和 `build-cython-ext` 另存 `submission/site-packages.tar`，来源为 `/usr/local/lib/python3.13/site-packages`。这些文件只代表指定导出范围。
 - Lite 的 `task/instance.json` 包含题面、仓库、版本、实例 ID 和 `base_commit`。`submission/baseline.json` 保存干净镜像 HEAD，`submission/model.patch` 是相对此提交的 Git 补丁，包含未被忽略的新文件。运行阶段不加载参考解、测试补丁或评分脚本。
 - `execution_status` 描述进程，`harness_exit_status` 另存 Mini 的 `Submitted`、`LimitsExceeded` 等原因或 Pi 适配器的 `Completed`、`LimitsExceeded`、`Error`，缺失时为 null。新数据集归档保持 `validation_status = "not_run"`，不写 `reward`，`flags.measurement_eligible` 保守地为 false。后续分析按运行引用关联评分和采集质量。
 - 混合批次使用矩阵的 `experiment_id`。`config.resolved.json.batch` 记录批次、轮次和预热标志，`batches/<batch_id>/attempts.jsonl` 每次追加一行。可用 `reference` 定位归档。批次汇总的 `completed` 是已完成并保存提交的运行数。单题装载失败时可能没有归档引用，错误直接保留在该行。
@@ -140,13 +140,15 @@ runs/<experiment_id>/
 
 `context_bytes` 为传给客户端的 messages 按紧凑 UTF-8 JSON 计算的字节数，包含列表括号及分隔符。`message_count_by_role` 和 `message_bytes_by_role` 分角色统计消息数与消息对象字节数，后者不含列表开销。不含客户端额外的工具定义和 HTTP 头。请求 Token 用量来自响应，两种度量独立。`trajectory_bytes_at_request` 为当时已落盘的轨迹文件大小。上下文测量本身单独计时，`context_measure` 包含为计量所做的序列化，不能当成模型客户端的序列化耗时。
 
-**工具。** `tool_dispatch` 包含同步请求前后快照的等待时间，`before_wait_ns` 和 `after_wait_ns` 单列。常驻采集器在两次周期采样间约每 5 ms 检查请求，插件每次最多轮询约 100 ms，失败留空并继续任务。`tool_execute` 包含 Docker CLI 和 Mini 的环境调用，排除上述快照等待。`docker_exec` 来自隔离容器的 exec_start / exec_die 实时订阅，只在时间窗唯一包含且无歧义时关联。Bash 中的多个子命令共用一次 exec。各项耗时包含对应观察边界内的开销。
+**工具。** `tool_dispatch` 包含同步请求前后快照的等待时间，`before_wait_ns` 和 `after_wait_ns` 单列。常驻采集器在两次周期采样间约每 5 ms 检查请求，Pi 和 OpenHands 的等待上限取 100 ms 与采样周期的较大值，其他插件默认 100 ms，失败留空并继续任务。`tool_execute` 包含 Docker CLI 和 Mini 的环境调用，排除上述快照等待。`docker_exec` 来自隔离容器的 exec_start / exec_die 实时订阅，只在时间窗唯一包含且无歧义时关联。Bash 中的多个子命令共用一次 exec。各项耗时包含对应观察边界内的开销。
 
 - `returncode` 是环境执行结果，Docker 的返回码取关联的 `docker_exec` 事件的 `returncode`，`observation_returncode` 为消息占位或回执。Mini 正常提交标为 `submitted`，其观察占位值 -1 单独保留。失败、超时与提交分开计算。只有模型提出的动作可在 `parse_actions.tool_call_ids` 中核对，未进入执行接口的动作不产生虚构的执行区间。无法关联到调用的格式化回执保留在 `format_observations.unmatched_observations`。
 - `command_bytes` 仅表示命令文本。文件操作留空。`argument_bytes` 按紧凑 UTF-8 JSON 计工具参数。`combined_output_bytes` 是各执行步骤输出字节数之和，具体口径见第 9 节。`observation_bytes` 计框架回执。仅在能核实截断量时记录 `elided_bytes`。回执包含包装、转义或提示，不能用两个大小之差推算丢弃量。
 - 通过 `before_snapshot_id`、`after_snapshot_id` 取到的原始快照可用于离线计算容器窗口内的 CPU、I/O 等计数差。期间如有其他工作也会计入。`memory.peak` 为容器累计高水位，不可用两次峰值之差代表单个工具的峰值。`periodic_sample_lines` 以 1 为首行，按 UTC 关联落在执行区间的周期点。`samples_with_extra_process` 统计看到容器初始 PID 以外进程的样本数，无法证明该进程属于指定命令。
 
 **质量。** `result.json` 的 `coverage.trace` 分开报告主机样本、完整内存记录与跳过数、模型轮次与请求、上下文、解析动作与执行次数、快照对数、周期命中、Docker exec 及匹配数。`issues` 记录不完整区间、采集失败等问题，存在问题时整体采集标为 partial。周期覆盖率仍仅描述周期采样。成功退出、独立验收和采集质量各自记录。原有采集器回执只统计常驻 cgroup 采集进程，不含观察插件、主机采样线程或 Docker 订阅的全部成本。当前没有通用资源汇总或跨实例对齐报告。
+
+**流式请求与中断。** Pi 和 OpenHands 的 `turn_id` 表示逻辑轮次，`request_id` 为“轮次.尝试序号”。每次请求独立关联上下文、状态和响应。首个有效增量立即落盘，持续接收时最多每秒另存一次进展，结束时更新最终值。`last_content_ns` 与 `first_content_ns` 都是相对该次请求的时差。强制截停时只知道最后落盘的进展。运行器对未闭合的模型轮次和请求标记 `status=interrupted`、`timing_quality=runner_cutoff`，`end_mono_ns` 为本地监督结束时间。真实 `origin_t.end_ns` 和 `duration_ns` 留空，不参与阶段耗时并集。请求的 `stop_reason` 标明中断原因，`coverage.trace.interrupted_model_requests` 单独计数，整次采集保留 `partial`。正常收到 SDK 终态的请求保留其原始结果。
 
 **Pi 观测边界。** 主机采样覆盖 Node.js 和可见的 Docker CLI 子进程。模型请求区间从 SDK 的 `onPayload` 到助手消息结束，包含流式接收与解析。上下文大小取请求的 `messages` 或 Responses 的 `input` 数组。工具区间从 Pi 的执行开始事件完成前快照后，到执行结束事件请求后快照前。文件工具用 `argument_bytes` 统计参数 JSON，Bash 另用 `command_bytes` 统计命令字符串，`observation_bytes` 统计工具结果的内容块数组。涉及多个 exec 时 `returncode` 取最后一次的返回码，逐次结果见 Docker 事件。`docker_exec_matched` 统计关联成功的 Docker 执行数，可能大于工具数。
 
@@ -165,13 +167,15 @@ runs/<experiment_id>/
 
 `coverage.measurement_sample_count` 只计截至监督结束 UTC（`timing.end_utc_ns`）的有效周期点，回执中的 `samples` 包含停止前全部写入。按有效点数与预期点数计算覆盖率，终态回退仍引用完整流中的最后有效行。`max_periodic_gap_ns` 表示窗口内相邻周期点的最大单调时间差，不足两点为 null。落盘有效行数与回执不符、周期时钟倒退、间隙超过三个周期、核心 CPU、内存或进程计数不可用均在 `coverage.trace.issues` 标记，不能判为完整。跨时钟域按 UTC 对齐，仍受时钟偏差影响。未能确认写入者停止时不封存活跃文件。
 
-新归档从 `config.resolved.json.budget_sources` 查看 CPU、内存、swap 和 PID 限制分别来自工作负载或 Harness。`streaming` 表示当前桥接器的流式配置。`coverage.trace.runner_phases` 列出实际记录的运行器阶段。缺少放行事件、已完成运行缺原生产物、主机记录损坏或观测不到模型请求时会标记问题。损坏的主机行原样保留，有效行仍参与统计。模型提出的动作数与实际工具次数允许不同，例如 OpenHands 的 finish 不启动容器命令。
+Pi 和 OpenHands 的 `config.resolved.json` 记录 `network`、`max_retries` 和生效预算，步数或费用为 null 表示没有该限制。`environment.json.verified_network` 记录放行前实际核对的 Docker 网络模式，未核对时为 null。新归档从 `config.resolved.json.budget_sources` 查看 CPU、内存、swap 和 PID 限制分别来自工作负载或 Harness。`streaming` 表示当前桥接器的流式配置。`coverage.trace.runner_phases` 列出实际记录的运行器阶段。缺少放行事件、已完成运行缺原生产物、主机记录损坏或观测不到模型请求时会标记问题。损坏的主机行原样保留，有效行仍参与统计。模型提出的动作数与实际工具次数允许不同，例如 OpenHands 的 finish 不启动容器命令。
 
 ## 6. 多 Harness 矩阵与评分
 
 矩阵 v2 的单元记录 `capabilities`，包括环境能力和模型、工具插桩声明。批次的 `plan.json` 中，`cells` 保存单元配置，`attempts` 按 `cell` 引用，`seq` 在批次内唯一，`round` 从 1 开始。`skipped` 单列不满足环境能力的组合。加载失败的题保留单元和尝试记录。计划不保存密钥。`config.resolved.json.batch` 保存批次和尝试身份。运行结果另查 `attempts.jsonl` 的 `reference`，用同一批次的 `seq` 关联。
 
-`inputs.json` 新增 `submission_type` 和 `scorer`。TB2.1 日志题使用 `summary_csv` 和 `tb21_log_summary`，其余题为 `app_tar`，未支持题的 scorer 为 null。Lite 为 `git_patch` 和 `swe_lite`。提交文件列在 `manifest.artifacts` 中。评分时只检查封存状态、提交状态和评分需要的文件。独立评分把新报告放在 `runs/scores/<experiment_id>/<run_id>/<score_id>/`。评分成功执行时 `passed/failed` 对应 1/0，`unsupported`、`not_saved` 和 `error` 均无 reward。
+`inputs.json` 记录 `submission_type` 和 `scorer`。TB2.1 日志题使用 `summary_csv` 和 `tb21_log_summary`，首批其余 19 题使用 `app_tar` 和 `tb21_workspace`。Lite 为 `git_patch` 和 `swe_lite`。评分按数据集、题号和提交类型选择脚本，归档的 `scorer` 仅供追溯。评分器检查封存状态、提交状态和必需文件在 `manifest.artifacts` 与磁盘中是否齐全。缺少必需文件时不评分，也不搜索主机工作区。
+
+[独立评分](../scoring/README.md)在 `<数据根>/scores/<experiment_id>/<run_id>/<score_id>/` 写入报告。评分成功执行时 `passed/failed` 对应 1/0，`unsupported`、`not_saved` 和 `error` 均无 reward。工作区评分的 `report.json` 另存题号、镜像、输入文件、时限和测试摘要，原题明细在 `ctrf.json`。
 
 ## 7. 外部 Harness 的采集会话
 
@@ -203,7 +207,7 @@ runs/<experiment_id>/
 - 用量以单次请求为单位，输入包含已计入的缓存读写，输出包含推理 token，不能再加一次。Pi 的 SDK 会将未报告的用量补零，标准表将这些无法区分的零保留为 null 并注明 `sdk_zero_or_missing`，原生账本保留 SDK 值。费用按 `model_turn` 取一次。
 - `next_context_event_id` 指向执行结束后的首个已准备上下文，`to_next_context_ns` 为等待时间。仅当工具 ID 与其中的工具消息唯一对应时，记录 `next_context_bytes`。这是对应 content 的字节数，不能等同于原始输出保留比例。
 
-每条时间线保留 `phase`，新增 `common_phase`。模型请求耗时包括端侧等待，`first_content_ns` 是 Pi 从准备提交载荷至 SDK 首个非空文本、思考或工具参数增量的时差，类型在 `first_content_event`。非流式和缺事件留空。用量和缓存的来源在 `usage_source/cache_source`。上下文的 `tool_definition_bytes` 独立计算。Docker 时间按 UTC 映射，跨时钟误差未知时 `clock_mapping_error_ns` 为 null。工具按唯一包含关系和预期次数关联 exec。阶段按原始名称计算闭合区间并集 `phase_union_ns`。不同阶段仍可重叠。插件的 `context_measure` 与 `plugin_snapshot_wait_ns` 分别反映上下文计量与等待快照的开销。
+每条时间线保留 `phase`，新增 `common_phase`。模型请求耗时包括端侧等待，`first_content_ns` 是 Pi 或 OpenHands 从准备请求至 SDK 首个非空文本、思考或工具增量的时差，类型在 `first_content_event`。非流式和缺事件留空。用量和缓存的来源在 `usage_source/cache_source`。上下文的 `tool_definition_bytes` 独立计算。Docker 时间按 UTC 映射，跨时钟误差未知时 `clock_mapping_error_ns` 为 null。工具按唯一包含关系和预期次数关联 exec。阶段按原始名称计算闭合区间并集 `phase_union_ns`。不同阶段仍可重叠。插件的 `context_measure` 与 `plugin_snapshot_wait_ns` 分别反映上下文计量与等待快照的开销。
 
 ## 8. 固定模型响应
 

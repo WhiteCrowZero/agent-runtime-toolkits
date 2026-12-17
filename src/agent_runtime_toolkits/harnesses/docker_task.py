@@ -9,7 +9,7 @@ from agent_runtime_toolkits.runtimes.environment import EnvironmentRequest
 def environment_request(config: HarnessConfig, workspace: Path, run_id: str, role: str,
                         container_cwd: str | None) -> EnvironmentRequest:
     return EnvironmentRequest(config.environment_image, container_cwd or "/workspace",
-                              None if container_cwd else workspace, run_id, role, config.resources)
+                              None if container_cwd else workspace, run_id, role, config.resources, config.allow_internet)
 
 
 def docker_task(config: HarnessConfig, workspace: Path, runtime_dir: Path, run_id: str,

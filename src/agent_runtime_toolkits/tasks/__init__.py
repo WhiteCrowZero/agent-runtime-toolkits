@@ -8,7 +8,7 @@ import tomllib
 
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.config import ConfigError, validate_id
-from agent_runtime_toolkits.harnesses.config import HarnessConfig
+from agent_runtime_toolkits.harnesses.config import HarnessConfig, cost_limit
 from . import swe_lite, tb21
 from .base import TaskSpec, WorkloadAdapter
 
@@ -56,12 +56,17 @@ def load_spec(path: Path) -> dict:
     dataset = spec.get("dataset")
     if not isinstance(dataset, str) or dataset not in WORKLOADS:
         raise ConfigError(f"Unknown dataset in {path}")
+    if dataset == "terminal-bench-2.1":
+        fields -= {"task_timeout_s", "model_step_limit"}
+        if "model_cost_limit" in spec:
+            fields.add("model_cost_limit")
+            spec["model_cost_limit"] = cost_limit(spec["model_cost_limit"])
     fields.update(WORKLOADS[dataset].fields(spec))
     if spec.keys() != fields or spec["schema_version"] != 1:
         raise ConfigError(f"Invalid task config version or fields in {path}: {sorted(fields ^ spec.keys())}")
     validate_id(spec["experiment_id"], "experiment_id")
     for key in ("task_timeout_s", "model_step_limit"):
-        if type(spec[key]) is not int or spec[key] <= 0:
+        if key in fields and (type(spec[key]) is not int or spec[key] <= 0):
             raise ConfigError(f"{key} must be a positive integer")
     return spec
 
@@ -83,8 +88,11 @@ def read_task(path: Path, options: dict, task_id: str | None = None) -> TaskSpec
 
 
 def bind_task(config: HarnessConfig, options: dict, task: TaskSpec) -> Task:
+    tb_agent = task.dataset == "terminal-bench-2.1" and config.harness_id in ("pi", "openhands")
     effective = replace(config, experiment_id=options["experiment_id"], task_timeout_s=task.timeout_s,
-                        model_step_limit=options["model_step_limit"], environment_image=task.image,
+                        model_step_limit=None if tb_agent else options.get("model_step_limit", config.model_step_limit),
+                        model_cost_limit=options.get("model_cost_limit") if tb_agent else config.model_cost_limit,
+                        allow_internet=tb_agent and task.allow_internet, environment_image=task.image,
                         resources=replace(config.resources, **task.resource_overrides))
     return Task(effective, task.instruction, task.inputs, container_cwd=task.cwd, files=task.files,
                 save_submission=WORKLOADS[task.dataset].save_submission, spec=task)
