@@ -1,0 +1,44 @@
+.guide {
+  background: #edf4fd;
+  border: 1px solid #d9e6fa;
+  border-radius: 9px;
+  padding: 10px 15px;
+  margin: 15px 0;
+  color: #395675;
+  font-size: 13px;
+}
+.guide p {
+  margin-top: 4px;
+}
+.helpword {
+  cursor: help;
+}
+.helpword i {
+  display: inline-flex;
+  font: 11px Arial;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid #97aabc;
+  border-radius: 50%;
+  color: #627e96;
+  margin-left: 5px;
+}
+.helpword:hover,
+.helpword:focus {
+  color: #2258cf;
+}
+.bubble {
+  position: fixed;
+  z-index: 100;
+  pointer-events: none;
+  background: #122d41;
+  color: white;
+  border-radius: 9px;
+  max-width: min(308px, 90vw);
+  font-size: 13px;
+  padding: 12px 15px;
+  box-shadow: 0 6px 22px #1233;
+  line-height: 1.75;
+}
