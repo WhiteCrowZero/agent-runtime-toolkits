@@ -152,6 +152,21 @@ runs/<experiment_id>/
 
 **Pi 观测边界。** 主机采样覆盖 Node.js 和可见的 Docker CLI 子进程。模型请求区间从 SDK 的 `onPayload` 到助手消息结束，包含流式接收与解析。上下文大小取请求的 `messages` 或 Responses 的 `input` 数组。工具区间从 Pi 的执行开始事件完成前快照后，到执行结束事件请求后快照前。文件工具用 `argument_bytes` 统计参数 JSON，Bash 另用 `command_bytes` 统计命令字符串，`observation_bytes` 统计工具结果的内容块数组。涉及多个 exec 时 `returncode` 取最后一次的返回码，逐次结果见 Docker 事件。`docker_exec_matched` 统计关联成功的 Docker 执行数，可能大于工具数。
 
+### eBPF 内核事件
+
+外部 Harness 布局 v4 新增可选流 `instances/<instance_id>/resources/ebpf.jsonl` 和运行级 `result.json.coverage.ebpf`。旧归档无需迁移。仅在 standard、diagnostic 下尝试挂载。放行前核对同一启动内核、任务 PID 和 cgroup 路径，以本地目录 inode 取得 cgroup ID。启动时登记可见的 Harness 进程树线程及容器初始 PID，跟踪新派生线程和在目标组中执行的程序。启动前已结束的进程、登记期间的竞争、跨组迁移、未登记的受害线程可能漏记。容器侧包括部分 runc 初始化工作。
+
+每行含 `kind`、`scope`（host 为 Harness 树，container 为任务组）、宿主机命名空间的 `pid`（TGID）、`tid` 和主机绝对单调时间 `t_mono_ns`。与 manifest 的时钟锚点相减后可与 trace 对齐。进程名 `comm`、父进程 `ppid` 仅在可用时提供。不要把同一 PID 的所有记录视作同一生命周期，也不要仅凭时间重叠判定工具归属。
+
+| kind | 含义 |
+|---|---|
+| fork / exec / exit | 创建、程序执行、退出。创建和退出包括线程，exec 可能复用进程。 |
+| oom | mark_victim 标出的已跟踪受害者。单个子进程被选中与任务容器整体退出分别判断。 |
+| direct_reclaim / memcg_reclaim | 同线程、同类型开始到结束的 `duration_ns` 和内核返回的回收页数 `pages`。时间戳为结束附近。只覆盖这两类同步回收，区间可能重叠。 |
+| exit / wait | 分别在退出或窗口关闭时一次性输出该线程的 `wait_count`、`wait_ns`、`wait_max_ns`。从唤醒、新任务就绪或仍可运行的切出到下次切入。排除未完成等待。汇总时刻无法定位每次等待。 |
+
+回执的 status 为 complete、partial、unavailable 或 disabled。缺文件或未采集不能解释为零次。可用字段包括 `reason`、`cgroup_id`、`probes`、`window_start_ns`、`window_end_ns`、`rows`、`counts`、`written_bytes`、`lost`、`reader_cpu_us`、`reader_peak_rss_bytes`。窗口为探针就绪到读取器收到停止信号的主机单调时间，边界附近可能包含挂载、卸载期间的事件。lost 汇总已发现的输出丢失、状态表写入失败和回收配对异常。complete 表示读取器正常结束且没有报告丢失。仍可能漏掉部分内核活动。读取器 CPU 和峰值 RSS 不包含全部内核成本。此可选源独立于基础 collection_status 和周期覆盖率。完整流校验事件字段、计数、长度及窗口。
+
 ## 4. 封存与隐私
 
 1. 输出流增量落盘。封存先完成结果和源文件，再原子写入封存状态与文件清单。

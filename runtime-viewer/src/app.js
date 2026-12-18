@@ -59,7 +59,7 @@ const tone = (x) =>
       ? 'bad'
       : '';
 const badge = (x, prefix = '') => '<span class="pill ' + tone(x) + '">' + prefix + esc(tags[x] || x) + '</span>';
-const names = { host: 'Harness 进程树', system: '宿主机', container: '任务容器', docker_events: 'Docker 事件' };
+const names = { ebpf: '内核事件 · eBPF', host: 'Harness 进程树', system: '宿主机', container: '任务容器', docker_events: 'Docker 事件' };
 const phases = {
   tool_dispatch: '工具分发',
   format_observations: '整理工具输出',
@@ -217,6 +217,7 @@ const fileNames = [
   'system.jsonl',
 ];
 const sampleNames = [
+  'ebpf',
   'container-samples',
   'host-samples',
   'tool-snapshots',
@@ -1091,14 +1092,72 @@ function receiptTable(r) {
     }),
   );
 }
+function kernelPanel(r) {
+  const { report: q, rows } = r.ebpf;
+  const status = { complete: '采集完成', partial: '记录不完整', unavailable: '不可用', disabled: '未开启' };
+  const reasons = {
+    helper_missing: '未找到 art-ebpf', container_not_local: '无法核对本机容器',
+    load_failed: '内核加载失败，请检查权限和 BTF', attach_failed: '探针挂载失败',
+    loss: '缓冲区或跟踪记录有丢失', stream_mismatch: '文件缺失或记录与回执不符',
+    no_container: '未连接任务容器', profile: '当前采集档位未启用', configuration: '运行配置已关闭',
+  };
+  const label = esc(status[q.status] || '未知') + (q.reason ? ' · ' + esc(reasons[q.reason] || q.reason) : '');
+  if (!rows.length && q.status !== 'complete') return box('内核事件', empty(label));
+  const counts = (scope) => {
+    const a = rows.filter((x) => x.scope === scope);
+    const count = (kind) => a.filter((x) => x.kind === kind).length;
+    const sum = (k) => a.reduce((v, x) => v + (num(x[k]) ? x[k] : 0), 0);
+    return [names[scope], count('fork'), count('exec'), count('exit'), count('oom'),
+      count('direct_reclaim') + count('memcg_reclaim'), sum('pages'), fmt(sum('duration_ns') / 1e6, 3),
+      sum('wait_count'), fmt(sum('wait_ns') / 1e6, 3)];
+  };
+  const kind = { fork: '创建', exec: '执行', exit: '退出', wait: '窗口结束', oom: 'OOM 受害者',
+    direct_reclaim: '直接回收', memcg_reclaim: '内存组回收' };
+  function records(items, waits = false) {
+    if (!items.length) return empty(q.status === 'complete' ? '采集窗口内未观测到此类事件' : '记录不完整，无法确认是否发生');
+    const cols = ['时间 s', '范围', '事件类型', '进程名', 'PID / TID'];
+    const reclaim = items[0].kind.endsWith('_reclaim');
+    const extra = waits ? ['等待次数', '累计 ms', '最长 ms'] : reclaim ? ['回收页数', '回收 ms'] : ['父 PID'];
+    const n = 100;
+    let offset = 0;
+    function slice(i) {
+      return table([...cols, ...extra, '定位'], items.slice(i, i + n).map((x) => [
+        fmt(x.t, 4), names[x.scope], kind[x.kind], esc(x.comm), x.pid + ' / ' + x.tid,
+        ...(waits ? [x.wait_count, fmt(x.wait_ns / 1e6, 3), fmt(x.wait_max_ns / 1e6, 3)]
+          : reclaim ? [esc(x.pages), fmt(x.duration_ns / 1e6, 3)] : [esc(x.ppid)]),
+        (num(x.t) ? jump(x.t) : '') + ref('ebpf.jsonl', x.line),
+      ]));
+    }
+    const more = (i) => button('第 ' + (i / n + 1) + ' 页', () => {
+      offset = i;
+      $('#kernelRows').innerHTML = pageRows();
+    });
+    function pageRows() {
+      return (offset ? more(offset - n) : '') + ' 共 ' + items.length + ' 条 ' +
+        (offset + n < items.length ? more(offset + n) : '') + slice(offset);
+    }
+    return '<div id="kernelRows">' + pageRows() + '</div>';
+  }
+  return box('内核事件 · ' + label,
+    table(['范围', '创建', '执行', '退出', 'OOM', '回收次数', '回收页数', '回收 ms', '等待次数', '等待 ms'],
+      ['host', 'container'].map(counts)) +
+    '<p class="hint">观测窗口 ' + fmt(r.ebpf.from, 3) + ' – ' + fmt(r.ebpf.to, 3) + ' s · 探针 ' + esc(q.probes) + ' 个 · 丢失 ' + esc(q.lost) + ' · 读取器 CPU ' +
+    fmt(q.reader_cpu_us / 1000) + ' ms · 峰值 RSS ' + fmt(q.reader_peak_rss_bytes / 1048576) + ' MiB</p>',
+    '创建和退出包含线程。调度等待按线程在退出或窗口结束时汇总，定位时间是汇总时刻。各线程耗时可重叠。') +
+    sections('kernel', {
+      进程生命周期: () => records(rows.filter((x) => ['fork', 'exec', 'exit'].includes(x.kind))),
+      OOM: () => records(rows.filter((x) => x.kind === 'oom')),
+      内存回收: () => records(rows.filter((x) => x.kind.endsWith('_reclaim'))),
+      调度等待: () => records(rows.filter((x) => num(x.wait_count)).sort((a, b) => b.wait_ns - a.wait_ns), true),
+    });
+}
+
 function resource(r) {
   let keys = Object.keys(r.data);
+  if (r.ebpf) keys.push('ebpf');
   if (!keys.length) return empty('当前档位没有周期采集数据');
   if (!keys.includes(scope)) scope = keys[0];
-  let d = r.data[scope],
-    metrics = Object.keys(d.summary).filter((k) => !['readMs', 'gap'].includes(k)),
-    group = 'resource' + ++zoomGroup;
-  return (
+  const tabs =
     '<div class="tabs">' +
     keys
       .map((k) =>
@@ -1112,7 +1171,13 @@ function resource(r) {
         ),
       )
       .join('') +
-    '</div>' +
+    '</div>';
+  if (scope === 'ebpf') return tabs + kernelPanel(r);
+  const d = r.data[scope],
+    metrics = Object.keys(d.summary).filter((k) => !['readMs', 'gap'].includes(k)),
+    group = 'resource' + ++zoomGroup;
+  return (
+    tabs +
     scopeStats(r, scope) +
     resourceTrend(r, metrics, group) +
     '<details class="box"><summary>指标统计与峰值定位 · ' +
@@ -1642,6 +1707,7 @@ $('#export').onclick = () => {
           execution: r.execution,
           validation: r.validation,
           collection: r.status,
+          ebpf: r.ebpf?.report,
           wall_s: r.wall,
           issues: r.issues,
           notes: r.notes,

@@ -11,6 +11,7 @@ from agent_runtime_toolkits.archive.harness_layout import finalize_resources
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.docker_exec import DockerExecMonitor
+from agent_runtime_toolkits.collectors.ebpf import KernelMonitor
 from agent_runtime_toolkits.collectors.harness_trace import collect_trace
 from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
 from agent_runtime_toolkits.collectors.session import CollectionSession
@@ -118,6 +119,8 @@ class HarnessSession:
         self.executions = []
         self.issues = []
         self.sources = CollectionSession(archive, interval_ms, profile, self.issues, plugin)
+        self.kernel = KernelMonitor(self.sources.detailed)
+        self.host_pid = None
         self.start_utc = None
         self.kernel_relation = "unknown"
         self.baseline_ns = self.start_source = None
@@ -125,6 +128,7 @@ class HarnessSession:
         self.oom_killed = False
 
     def start_host(self, pid: int):
+        self.host_pid = pid
         if self.sources.detailed:
             path = self.control / "host-samples.jsonl"
             self.sources.register("host", path, sample_process_tree, pid, path, self.sources.stop,
@@ -179,6 +183,8 @@ class HarnessSession:
             if not isinstance(entry, dict) or entry.get("availability") != "ok" or entry.get("text") != value:
                 raise DockerError(f"Effective cgroup limit differs for {key}")
         self.limits_verified = True
+        if self.sources.detailed and self.host_pid:
+            self.kernel.start(self.host_pid, metadata)
 
     def _terminal(self, final):
         state = container_state(self.container)
@@ -217,6 +223,7 @@ class HarnessSession:
 
     def finish(self):
         self.sources.stop.set()
+        self.kernel.request_stop()
         if self.pid:
             try:
                 with self.recorder.span("terminal_snapshot"):
@@ -229,6 +236,7 @@ class HarnessSession:
                     self._terminal(final)
             except (DockerError, OSError, ValueError) as exc:
                 self.errors.append(f"Final cgroup snapshot unavailable: {exc}")
+        self.kernel.finish(self.folder)
         if self.sampler:
             try:
                 docker("container", "rm", "-f", self.sampler)
@@ -250,6 +258,7 @@ class HarnessSession:
             self.issues.append("sampler_record_count_mismatch")
         report = self.sources.report(self.samples, self.receipt, self.start_utc, finished_ns, end_utc_ns, self.monitor)
         coverage = {
+            "ebpf": self.kernel.report,
             "collection": report, "runner_daemon_kernel": self.kernel_relation,
             "container_observed": self.container is not None, "limits_verified": self.limits_verified,
             "cgroup_start_source": self.start_source,

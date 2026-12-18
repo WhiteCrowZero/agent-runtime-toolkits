@@ -242,6 +242,29 @@ async function parse(files, quick = false, onTrace) {
     profile: cfg.collection_profile,
     model: cfg.model_name || cfg.model?.name,
   });
+  const kernel = result.coverage?.ebpf;
+  const ebpf = kernel || files['ebpf.jsonl'] ? {
+    report: kernel || { status: 'partial' },
+    from: sec(kernel?.window_start_ns - start),
+    to: sec(kernel?.window_end_ns - start),
+    rows: [],
+  } : null;
+  if (ebpf) {
+    await read('ebpf.jsonl', (row, line) => {
+      const fields = ['pid', 'tid', 't_mono_ns'];
+      if (['wait', 'exit'].includes(row.kind)) fields.push('wait_count', 'wait_ns', 'wait_max_ns');
+      if (['direct_reclaim', 'memcg_reclaim'].includes(row.kind)) fields.push('duration_ns', 'pages');
+      if (!['host', 'container'].includes(row.scope) ||
+          !['fork', 'exec', 'exit', 'wait', 'oom', 'direct_reclaim', 'memcg_reclaim'].includes(row.kind) ||
+          fields.some((k) => !num(row[k]) || row[k] < 0)) throw Error('invalid kernel event');
+      ebpf.rows.push({ ...row, t: num(start) ? sec(row.t_mono_ns - start) : null, line });
+    });
+    ebpf.rows.sort((a, b) => a.t_mono_ns - b.t_mono_ns);
+    if (kernel?.status === 'complete' && (!files['ebpf.jsonl'] || kernel.rows !== ebpf.rows.length || kernel.lost !== 0)) {
+      ebpf.report = { ...kernel, status: 'partial', reason: 'stream_mismatch' };
+      notes.push('eBPF 文件缺失、丢失事件或行数与回执不符');
+    }
+  }
   await read('tool-snapshots.jsonl', (r, line) => {
     snapshots[r.snapshot_id] = { line, memory: div(Number(r.snapshot?.files?.['memory.current']?.text), MB) };
   });
@@ -353,6 +376,7 @@ async function parse(files, quick = false, onTrace) {
   if (!result.collection_status) notes.push('归档未声明采集状态');
   return {
     data,
+    ebpf,
     end: end || 1,
     events,
     requests,

@@ -18,7 +18,7 @@ def run_files(folder):
     for name in ("stderr.log", "stdout.log", "exit.json", "session.jsonl", "events.jsonl", "trajectory.json"):
         yield from folder.glob("instances/*/native/" + name)
     for sub, names in (("trace", ["events", "model-requests", "context-snapshots", "tool-calls"]),
-                       ("resources", ["host-samples", "container-samples", "tool-snapshots"])):
+                       ("resources", ["host-samples", "container-samples", "tool-snapshots", "ebpf"])):
         for name in names:
             yield from folder.glob("instances/*/" + sub + "/" + name + ".jsonl")
 

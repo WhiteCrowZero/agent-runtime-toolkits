@@ -231,7 +231,7 @@ class RunArchive:
         if missing:
             raise ArchiveError(f"Archived files are missing: {', '.join(missing)}")
         if manifest.get("harness_layout_version") in (2, 3, 4):
-            from agent_runtime_toolkits.archive.harness_layout import verify_collection, verify_snapshots, verify_trace
+            from agent_runtime_toolkits.archive.harness_layout import verify_collection, verify_ebpf, verify_snapshots, verify_trace
             try:
                 count = 0
                 for entry in manifest["instances"]:
@@ -242,6 +242,7 @@ class RunArchive:
                         verify_trace(self._file(prefix))
                         if manifest["harness_layout_version"] == 4 and "collector.jsonl" in names:
                             result = self._read_json("result.json")
+                            verify_ebpf(self._file(prefix), result.get("coverage", {}).get("ebpf"))
                             if result["collection_status"] == "complete":
                                 verify_collection(self._file(prefix), self.run_id, result["coverage"])
                     count += verify_snapshots(self._file(prefix), self.run_id)

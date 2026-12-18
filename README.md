@@ -9,6 +9,8 @@ Agent Runtime Toolkits 是一套用于运行和观测 AI Harness 实验的工具
 | 文档 | 内容 |
 | --- | --- |
 | [研究问题与范围](docs/requirements.md) | 研究目标和测量边界 |
+| [边缘设备上的框架性能研究](docs/edge-experiment-selection.md) | 课题边界、相关工作、瓶颈验证、轻量化路线和初步实验设计 |
+| [Harness 与 Workload 候选范围](docs/edge-candidates.md) | 跨场景候选、来源、资源风险、可测性和组合规则，供选题讨论 |
 | [实验设计与接入原则](docs/实验设计与接入原则.md) | 新增 Harness、Workload 或模型时的职责、约束来源与可比性判断 |
 | [实验方法](docs/experiment-method.md) | 测量边界、指标口径、工作负载、Replay 和对照实验 |
 | [实现说明](docs/implementation-spec.md) | 当前 CLI、配置和运行生命周期概览 |
@@ -94,6 +96,10 @@ Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `ex
 - `native/` 保存 Harness 原生轨迹、配置和日志。运行根目录 `config.resolved.json` 的 `agent_config` 字段指向本次生成的配置。Mini 保存叠加到上游 `mini.yaml` 的 `agent-config.resolved.yaml`，Pi 和 OpenHands 保存 `agent-config.resolved.json`。
 
 先看 `result.json` 的 `coverage.collection` 和 `coverage.trace`。按 `receipts` 中从 1 开始的行号读根目录 `collector.jsonl`，检查每个来源的覆盖率、字段缺失原因和开销。`complete` 只保证所选档位的必需项。容器读取器另有原始 `resources/sampler-receipt.json`。整机、主机、容器周期采样和工具快照均保存为未压缩的 `.jsonl` 文件。关联和时间窗口见[数据契约](docs/data-contract.md#7-外部-harness-的采集会话)。
+
+### 可选的 eBPF 内核事件
+
+三套外部 Harness 默认保留 standard、200 ms。Linux 上可[构建和启用 libbpf 读取器](ebpf/README.md)，记录进程和线程生命周期、OOM 受害者、直接与内存组回收、线程调度等待。standard 和 diagnostic 查找 `ART_EBPF_HELPER` 指定的程序，未设置时查找 PATH 中的 `art-ebpf`。权限不足或程序缺失时照常执行，单独检查 `result.json → coverage.ebpf`。在[离线查看器](runtime-viewer/RuntimeViewer.html)中打开「资源监控 → 内核事件 · eBPF」。
 
 ### 切换数据集
 

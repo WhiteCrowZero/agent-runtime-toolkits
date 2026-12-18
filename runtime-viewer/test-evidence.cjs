@@ -181,3 +181,25 @@ test('batch previews keep trace counts without reading resource samples', async 
   assert.equal(preview.data, undefined);
   assert.equal(preview.diagnosis.steps, undefined);
 });
+
+test('kernel events align with the host anchor and retain JSONL line references', async () => {
+  const events = ['fork', 'exec', 'oom', 'memcg_reclaim', 'direct_reclaim', 'exit', 'wait'].map((kind, i) =>
+    JSON.stringify({ kind, scope: 'container', t_mono_ns: (9 - i) * 1e9, tid: 12, pid: 11,
+      pages: 3, duration_ns: 14, wait_count: 2, wait_ns: 110, wait_max_ns: 75 }));
+  const files = archive('completed', undefined, undefined, {
+    'manifest.json': { clock_anchor: { t_mono_ns: 1e9 } },
+    'result.json': { coverage: { ebpf: { status: 'complete', rows: 7, lost: 0, window_start_ns: 2e9 } } },
+    'ebpf.jsonl': events.join('\n'),
+  });
+  const run = await parse(files);
+  assert.equal(run.ebpf.report.status, 'complete');
+  assert.equal(run.ebpf.from, 1);
+  assert.equal(run.ebpf.rows[0].line, 7);
+  assert.equal(run.ebpf.rows[0].t, 2);
+  assert.equal(run.ebpf.rows[0].wait_ns, 110);
+  files['ebpf.jsonl'] = new Blob(['bad\n', events[1]]);
+  assert.equal((await parse(files)).ebpf.report.status, 'partial');
+  delete files['ebpf.jsonl'];
+  assert.equal((await parse(files)).ebpf.report.status, 'partial');
+  assert.equal((await parse(archive('completed'))).ebpf, null);
+});

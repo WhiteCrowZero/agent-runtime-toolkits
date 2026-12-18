@@ -2,10 +2,12 @@
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.collectors.ebpf import validate_event
 from agent_runtime_toolkits.collectors.quality import SampleQuality, trace_quality
 from agent_runtime_toolkits.config import validate_id
 
@@ -88,6 +90,20 @@ def _verify_fields(group, expected):
         counts = [field["valid"], *field["missing"].values()]
         if any(type(n) is not int or n < 0 for n in counts) or sum(counts) != expected:
             raise ArchiveError("Invalid field coverage")
+
+
+def verify_ebpf(folder, report):
+    if not report or report.get("status") != "complete":
+        return
+    path = folder / "resources/ebpf.jsonl"
+    counts = Counter()
+    for row in _rows(path):
+        validate_event(row)
+        counts[row["kind"]] += 1
+    if (report["lost"] or report["rows"] != counts.total() or report["counts"] != dict(counts)
+            or report["written_bytes"] != path.stat().st_size
+            or report["window_end_ns"] < report["window_start_ns"]):
+        raise ArchiveError("Invalid eBPF receipt")
 
 
 def verify_collection(folder, run_id, coverage):

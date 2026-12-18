@@ -17,6 +17,12 @@ class PackTests(unittest.TestCase):
             for name in names:
                 (d / (name + ".json")).write_text("{}")
 
+    def test_kernel_events(self):
+        f = self.run / "instances/pi/resources/ebpf.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text("{}")
+        self.assertIn("runs/e/r/instances/pi/resources/ebpf.jsonl", dict(collect(self.run)))
+
     def test_scope_and_direction(self):
         other = self.root / "scores/e/different/s"
         other.mkdir(parents=True)
