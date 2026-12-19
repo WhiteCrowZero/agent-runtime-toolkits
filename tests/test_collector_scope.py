@@ -79,6 +79,7 @@ class ResourceTests(unittest.TestCase):
                                   "import sys; print('ready',flush=True); sys.stdin.readline(); bytearray(96*1024**2)"])
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 try:
+                    group.await_join(child)
                     self.assertEqual(child.stdout.readline(), b"ready\n")
                     group.verify(child.pid)
                     self.assertNotIn(str(os.getpid()), (group.folder/"cgroup.procs").read_text().split())
@@ -91,3 +92,22 @@ class ResourceTests(unittest.TestCase):
         self.assertGreater(group.report["end"]["cpu.stat"]["usage_usec"], 0)
         self.assertNotIn("cleanup_errno", group.report)
         self.assertFalse(Path(group.report["path"]).exists())
+
+    def test_waits_for_membership_before_observing(self):
+        from unittest.mock import Mock
+        proc = Mock(pid=45)
+        proc.poll.return_value = None
+        group = scope.ResourceScope()
+        with TemporaryDirectory() as tmp:
+            group.folder = Path(tmp)
+            members = group.folder / "cgroup.procs"
+            members.write_text("145\n")
+            with self.assertRaisesRegex(ValueError, "before sampling"):
+                group.await_join(proc, timeout=0)
+            with patch.object(scope.time, "sleep", side_effect=lambda _: members.write_text("45\n")):
+                group.await_join(proc)
+            self.assertIn("joined_mono_ns", group.report)
+            self.assertFalse(group.report["verified"])
+            members.write_text("145\n")
+            with self.assertRaisesRegex(ValueError, "did not enter"):
+                group.verify(proc.pid)

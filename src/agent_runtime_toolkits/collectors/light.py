@@ -1,4 +1,5 @@
 """Bounded work per sample, with no descendant discovery or SDK callbacks."""
+from contextlib import ExitStack
 import json
 import os
 import time
@@ -24,7 +25,10 @@ def sample_light(pid, path, stop, interval_ms, group=None):
     deadline = time.monotonic_ns()
     flush_at = deadline + 5_000_000_000
     identity = None
-    with path.open("x", encoding="ascii") as stream:
+    with path.open("x", encoding="ascii") as stream, ExitStack() as files:
+        if group is not None:
+            cpu_fd = files.enter_context((group/"cpu.stat").open("rb", buffering=0)).fileno()
+            memory_fd = files.enter_context((group/"memory.current").open("rb", buffering=0)).fileno()
         while not stop.is_set():
             start = time.monotonic_ns()
             if stop.is_set():
@@ -39,9 +43,12 @@ def sample_light(pid, path, stop, interval_ms, group=None):
                 identity = row["start_ticks"]
                 row["scope"] = "root_pid"
             else:
-                stats = dict(line.split() for line in (group / "cpu.stat").read_text().splitlines())
-                row = dict(scope="cgroup_v2", memory_current_bytes=int((group / "memory.current").read_text()),
-                           cpu_us=int(stats["usage_usec"]))
+                fields = os.pread(cpu_fd, 4096, 0).splitlines()
+                usage = next((line[11:] for line in fields if line.startswith(b"usage_usec ")), None)
+                if usage is None:
+                    raise ValueError("Missing cpu.stat usage_usec")
+                row = dict(scope="cgroup_v2", memory_current_bytes=int(os.pread(memory_fd, 64, 0)),
+                           cpu_us=int(usage))
             row.update(t_mono_ns=start, read_duration_ns=time.monotonic_ns() - start)
             stream.write(json.dumps(row, separators=(",", ":")) + "\n")
             if start >= flush_at:

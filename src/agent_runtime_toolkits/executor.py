@@ -184,6 +184,7 @@ class Attempt:
             self.process = subprocess.Popen(command, cwd=self.source.path, env=env, stdout=stdout, stderr=stderr,
                                             start_new_session=True)
             self.launch_ns = time.monotonic_ns()
+            self.scope.await_join(self.process)
         self.session.start_host(self.process.pid, self.scope.folder)
 
     def try_release(self, since, deadline):

@@ -90,3 +90,26 @@ class LightTests(unittest.TestCase):
                                                   report["window_end_ns"], interval)
                         self.assertGreater(summary["sampled_peak_bytes"], 16*1024**2)
                         self.assertEqual(summary["scope_identity"][0], "cgroup_v2")
+
+    def test_cgroup_reader_rewinds_both_files(self):
+        from agent_runtime_toolkits.collectors.light import sample_light
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "light.jsonl"
+            (root/"cpu.stat").write_text("usage_usec 135\nuser_usec 97\n")
+            (root/"memory.current").write_text("7123\n")
+
+            class Stop:
+                count = 0
+
+                def is_set(self):
+                    return self.count == 2
+
+                def wait(self, timeout):
+                    self.count += 1
+                    (root/"cpu.stat").write_text("user_usec 99\nusage_usec 140\n")
+                    (root/"memory.current").write_text("7456\n")
+
+            sample_light(None, data, Stop(), 1000, root)
+            self.assertEqual([(r["cpu_us"], r["memory_current_bytes"])
+                              for r in map(json.loads, data.read_text().splitlines())], [(135, 7123), (140, 7456)])

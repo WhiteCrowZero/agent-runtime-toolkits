@@ -43,3 +43,17 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.series.window(0, 20)["cpu_delta_us"], 1)
         self.assertIsNone(self.series.window(0, 5)["cpu_mean_cores"])
         self.assertIsNone(self.series.window(40, 60)["cpu_delta_us"])
+
+    def test_idle_settling_and_unstable_tail(self):
+        events = [dict(phase=phase, start_mono_ns=start, end_mono_ns=end)
+                  for phase, start, end in [("idle", 0, 60), ("episode", 60, 80), ("idle", 80, 100)]]
+        self.series.values = [65, 64, 63, 41, 20, 20, 50, 40, 24, 24]
+        result = lifecycle(events, self.series)
+        first = result["phases"][0]
+        self.assertEqual(first["memory"]["median_bytes"], 52)
+        self.assertEqual(first["baseline"]["bytes"], 20)
+        self.assertEqual(result["episodes"][0]["retained_bytes"], 4)
+        self.series.values[5] = 30
+        result = lifecycle(events, self.series)
+        self.assertEqual(result["phases"][0]["baseline"]["reason"], "unstable_idle")
+        self.assertIsNone(result["episodes"][0]["retained_bytes"])

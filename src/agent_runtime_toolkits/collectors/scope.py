@@ -89,6 +89,18 @@ class ResourceScope:
         script = 'printf "%s\\n" "$$" > "$1/cgroup.procs" || exit 125; shift; exec "$@"'
         return ["/bin/sh", "-c", script, "art-scope", str(folder), *command]
 
+    def await_join(self, process, timeout=5):
+        """Do not let the first tree sample bind to the launcher's old group."""
+        if self.folder is None:
+            return
+        members = self.folder / "cgroup.procs"
+        deadline = time.monotonic() + timeout
+        while str(process.pid) not in members.read_text().split():
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise ConfigError("Harness failed to join its resource group before sampling")
+            time.sleep(.001)
+        self.report["joined_mono_ns"] = time.monotonic_ns()
+
     def verify(self, pid):
         if self.folder is not None:
             if str(pid) not in (self.folder / "cgroup.procs").read_text().split():

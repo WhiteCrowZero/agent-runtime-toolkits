@@ -48,6 +48,24 @@ class MemorySeries:
                 series.cpu_us.append(point.get("cpu_us") if "processes" not in point else None)
         return series
 
+    def idle_baseline(self, start, end, whole):
+        """Avoid charging delayed initialization or reclamation to the next episode."""
+        if whole["points"] < 2:
+            return dict(bytes=None, reason="insufficient_samples")
+        # Keep the whole idle window for audit. For longer spans, only use its
+        # final third, chosen by time so missing samples cannot shift it earlier.
+        tail = whole["points"] >= 6
+        begin = end - (end-start)//3 if tail else start
+        region = self.window(begin, end) if tail else whole
+        result = dict(bytes=None, start_mono_ns=begin, points=region["points"], max_range_fraction=0.05)
+        if region["points"] < 2:
+            return dict(result, reason="insufficient_samples")
+        value = region["median_bytes"]
+        result.update(median_bytes=value, range_bytes=region["range_bytes"])
+        if region["range_bytes"] > value * result["max_range_fraction"]:
+            return dict(result, reason="unstable_idle")
+        return dict(result, bytes=value)
+
     def window(self, start, end):
         if start is None or end is None or end < start:
             return {"points": 0, "reason": "incomplete_interval"}
@@ -85,6 +103,8 @@ def lifecycle(events, memory):
         row = {k: event.get(k) for k in ("phase", "event_id", "session_id", "episode_id",
                                          "start_mono_ns", "end_mono_ns")}
         row["memory"] = memory.window(row["start_mono_ns"], row["end_mono_ns"])
+        if row["phase"] == "idle":
+            row["baseline"] = memory.idle_baseline(row["start_mono_ns"], row["end_mono_ns"], row["memory"])
         phases.append(row)
     phases.sort(key=lambda x: x["start_mono_ns"])
     episodes = []
@@ -115,7 +135,7 @@ def lifecycle(events, memory):
                    and (p["end_mono_ns"] is None or p["end_mono_ns"] > idle["start_mono_ns"])
                    for p in timeline):
                 return None
-            return idle["memory"]["median_bytes"]
+            return idle["baseline"]["bytes"]
 
         before, after = baseline(i-1), baseline(i+1)
         result.update(idle_before_bytes=before, idle_after_bytes=after)
