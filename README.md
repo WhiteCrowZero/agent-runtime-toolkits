@@ -19,6 +19,15 @@ Agent Runtime Toolkits 是一套用于运行和观测 AI Harness 实验的工具
 | [外部 Harness 接入指南](docs/harness-integration.md) | Mini-SWE-agent、Pi Coding Agent、OpenHands SDK 和 Harness 接入契约 |
 | [重构执行计划](docs/重构执行计划.md) | 三个参考仓库的源码对照、任务依赖和验收条件，已实施范围见进度文档 |
 
+## Edge 单任务与批量采集
+
+在已准备好外部项目的 WSL 或 Linux 中，用下面两条命令执行单题并从磁盘复核。默认使用本地流式模型响应、真实 Harness 和 Workload，启用标准采集。完整 7 × 8 矩阵、虚拟机 cgroup 委派、断点续跑和真实模型选项见 [Edge 运行指南](docs/edge-matrix.md)。
+
+```bash
+.venv/bin/art edge --harness zeroclaw --workload simuhome --output runs/one
+.venv/bin/art edge-report runs/one --details
+```
+
 ## 骨架快速开始
 
 在项目根目录用 PowerShell 运行。安装锁定于 Python 3.12，以下命令可在 Windows 上验证骨架。

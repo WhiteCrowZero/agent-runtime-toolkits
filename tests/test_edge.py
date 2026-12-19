@@ -110,10 +110,58 @@ class StreamingBridge(unittest.TestCase):
     def test_charged_turn_stops_at_cost_boundary(self, upstream):
         self.g.budget = .00001
         upstream.return_value = gateway.fixed(request(), "get_rooms", False)
-        list(self.g.stream(request()))
+        with self.assertRaisesRegex(RuntimeError, "Cost"):
+            list(self.g.stream(request()))
         with self.assertRaisesRegex(RuntimeError, "Cost"):
             self.g.tool({"action": "get_rooms"})
         self.assertEqual(self.g.calls, 0)
+
+    @patch.object(gateway, "upstream")
+    def test_duplicate_and_unsolicited_tools_never_reach_worker(self, upstream):
+        upstream.return_value = gateway.fixed(request(), "get_rooms", False)
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            self.g.tool(dict(action="get_rooms"))
+        list(self.g.stream(request()))
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            self.g.tool(dict(action="unexpected"))
+        self.g.tool(dict(action="get_rooms"))
+        with self.assertRaisesRegex(ValueError, "already dispatched"):
+            self.g.tool(dict(action="get_rooms"))
+        self.assertEqual(self.g.worker.stdin.getvalue(), b'"get_rooms"\n')
+
+    @patch.object(gateway, "upstream")
+    def test_split_tool_id_and_name(self, upstream):
+        def chunks():
+            for part in (dict(id="one"), dict(function=dict(name="work")), dict(function=dict(name="load"))):
+                yield {"choices": [dict(delta=dict(tool_calls=[part]))]}
+            yield {"choices": [dict(delta={}, finish_reason="tool_calls")]}
+        upstream.return_value = chunks()
+        list(self.g.stream(request()))
+        self.assertEqual(self.g.pending, ["one"])
+
+    @patch.object(gateway.time, "sleep")
+    @patch.object(gateway, "upstream")
+    def test_failed_attempt_usage_counts_before_retry(self, upstream, sleep):
+        self.g.budget = .00001
+        def interrupted():
+            yield dict(choices=[], usage=dict(prompt_tokens=100, completion_tokens=10))
+            raise ConnectionError("truncated")
+        upstream.side_effect = interrupted(), gateway.fixed(request(), "get_rooms", False)
+        with self.assertRaisesRegex(RuntimeError, "Cost"):
+            list(self.g.stream(request()))
+        self.assertAlmostEqual(self.g.cost, .00035)
+        self.assertEqual(upstream.call_count, 1)
+
+    @patch.object(gateway, "upstream")
+    def test_invalid_usage_fails_with_budget(self, upstream):
+        self.g.budget = 1
+        events = list(gateway.fixed(request(), "get_rooms", False))
+        events[-1]["usage"]["prompt_tokens"] = -100
+        upstream.return_value = events
+        with self.assertRaisesRegex(ValueError, "Missing usage"):
+            list(self.g.stream(request()))
+        self.assertFalse(self.g.cost_known)
+        self.assertEqual(self.g.cost, 0)
 
     def test_batch_failure_is_not_a_pass(self):
         args = SimpleNamespace(timeout=None, budget=None, live=False, output=self.path / "matrix",

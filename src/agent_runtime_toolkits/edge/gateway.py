@@ -92,17 +92,34 @@ class Gateway(ThreadingHTTPServer):
             raise RuntimeError(self.failure)
         if self.deadline and time.monotonic() >= self.deadline:
             raise TimeoutError("Task timeout")
-        if self.budget and self.cost >= self.budget:
+        if self.budget and (not self.cost_known or self.cost >= self.budget):
             raise RuntimeError("Cost budget exhausted")
+
+    def _charge(self, row):
+        usage = row.get("usage", {})
+        tokens = [usage.get(k) for k in ("prompt_tokens", "completion_tokens")]
+        if not all(type(n) is int and n >= 0 for n in tokens):
+            self.cost_known = False
+            row["estimated_usd"] = None
+            return False
+        row["estimated_usd"] = (tokens[0] * self.model.input_per_million
+                                + tokens[1] * self.model.output_per_million) / 1e6
+        self.cost += row["estimated_usd"]
+        return True
 
     def tool(self, body):
         self.check()
         start = time.monotonic_ns()
         action = body["action"]
         inv = secrets.token_hex(12)
-        call_id = body.get("id") or (self.pending[0] if len(self.pending) == 1 else inv)
-        if call_id in self.pending:
-            self.pending.remove(call_id)
+        if action != self.action:
+            raise ValueError("Unexpected workload action")
+        # MCP bridges and Python executors omit the provider ID. Match in
+        # dispatch order, consuming each streamed call exactly once.
+        call_id = body.get("id") or (self.pending[0] if self.pending else None)
+        if not call_id or call_id not in self.pending:
+            raise ValueError("Unknown or already dispatched tool call")
+        self.pending.remove(call_id)
         before, before_wait = self.capture.snapshot()
         self.worker.stdin.write(encode(action) + b"\n")
         self.worker.stdin.flush()
@@ -134,6 +151,8 @@ class Gateway(ThreadingHTTPServer):
         self.check()
         if request.get("stream") is not True:
             raise ValueError("Non-streaming request blocked")
+        if self.pending:
+            raise ValueError("Undispatched tool calls before next request")
         # Suppress ambient shell/filesystem tools from general purpose agents.
         allowed = {t["function"]["name"] for t in request.get("tools", [])
                    if t["function"]["name"].lower().endswith("workload") or t["function"]["name"] == "finish"}
@@ -191,11 +210,15 @@ class Gateway(ThreadingHTTPServer):
                     for choice in event.get("choices", []):
                         delta = choice.get("delta", {})
                         for call in delta.get("tool_calls") or []:
-                            tool = call.get("function", {}).get("name")
-                            if call.get("id") and tool != "finish":
-                                calls[call.get("index", 0)] = call["id"]
-                            if tool and tool not in allowed:
-                                raise ValueError("Unadvertised tool blocked")
+                            # Some providers send the ID before the function name.
+                            slot = calls.setdefault(call.get("index", 0), {"name": "", "id": None})
+                            if call.get("id"):
+                                slot["id"] = call["id"]
+                            name = call.get("function", {}).get("name")
+                            if name:
+                                slot["name"] += name
+                                if not any(tool.startswith(slot["name"]) for tool in allowed):
+                                    raise ValueError("Unadvertised tool blocked")
                         if any(delta.get(k) for k in ("content", "tool_calls", "reasoning_content")):
                             row.setdefault("first_content_ns", time.monotonic_ns())
                             row["last_content_ns"] = time.monotonic_ns()
@@ -212,16 +235,15 @@ class Gateway(ThreadingHTTPServer):
                     yield event
                 if not row.get("first_content_ns") or not row.get("finish_reason"):
                     raise ConnectionError("Incomplete model response")
-                if self.model:
-                    usage = row.get("usage", {})
-                    if "prompt_tokens" in usage and "completion_tokens" in usage:
-                        self.cost += (usage["prompt_tokens"] * self.model.input_per_million
-                                      + usage["completion_tokens"] * self.model.output_per_million) / 1e6
-                    else:
-                        self.cost_known = False
-                        if self.budget:
-                            raise ValueError("Missing usage for cost protection")
-                self.pending = list(calls.values())
+                if any(c["name"] not in allowed or not c["id"] for c in calls.values()):
+                    raise ValueError("Incomplete streamed tool call")
+                self.pending = [c["id"] for c in calls.values() if c["name"] != "finish"]
+                if len(set(self.pending)) != len(self.pending):
+                    raise ValueError("Duplicate streamed tool ID")
+                if self.model and not self._charge(row) and self.budget:
+                    raise ValueError("Missing usage for cost protection")
+                if self.budget and self.cost > self.budget:
+                    raise RuntimeError("Cost budget exceeded")
                 self.finished = self.feedback > 0 and not self.pending and row["finish_reason"] in ("stop", "tool_calls")
                 row["ok"] = True
                 return
@@ -235,6 +257,9 @@ class Gateway(ThreadingHTTPServer):
                 end = time.monotonic_ns()
                 status = "ok" if row.get("ok") else "error"
                 usage = row.get("usage", {})
+                # A truncated or failed stream can already have billable usage.
+                if self.model and usage and "estimated_usd" not in row:
+                    self._charge(row)
                 self.capture.interval("model_request", start, end, **details, status=status,
                                       attempt=attempt + 1, streaming=True, response_id=row.get("response_id"),
                                       prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
