@@ -12,12 +12,13 @@ import threading
 import time
 from uuid import uuid4
 
-from agent_runtime_toolkits.collectors.light import sample_light, summarize_light
+from agent_runtime_toolkits.collectors.light import sample_light
 from agent_runtime_toolkits.collectors.scope import ResourceScope
 from agent_runtime_toolkits.harnesses.model import load_model
 from .gateway import Gateway, append, encode
 from .worker import WORKLOADS
 from . import native
+from .collection import Capture
 
 HERE = Path(__file__).resolve().parent
 HARNESSES = ("pi", "openhands", "nanobot", "oh-my-pi", "dsh", "zeroclaw", "picoclaw")
@@ -72,11 +73,12 @@ def terminate(process):
 
 
 @contextmanager
-def measured(role, cmd, cwd, env, folder, result):
+def measured(role, cmd, cwd, env, capture, result):
     parent = os.environ.get("ART_CGROUP_PARENT")
     scope = ResourceScope({"parent": parent} if parent else None, role)
     receipt = result[role + "_resources"] = scope.report
-    samples = folder / (role + ".jsonl")
+    folder = capture.path
+    samples = capture.workload
     stop = threading.Event()
     process = sampler = None
     with (folder / (role + ".log")).open("wb") as log:
@@ -99,10 +101,21 @@ def measured(role, cmd, cwd, env, folder, result):
                     receipt["error"] = str(exc)
                 receipt["sampler_cpu_ns"] = time.thread_time_ns() - cpu
 
-            sampler = threading.Thread(target=observe)
-            sampler.start()
-            yield process
+            capture.parents[role] = (process.pid, scope.folder)
+            if worker:
+                sampler = threading.Thread(target=observe)
+                sampler.start()
+                yield process
+            else:
+                capture.session.start_host(process.pid, scope.folder)
+                with capture.runner.span("release"):
+                    pass
+                with capture.runner.span("harness"), capture.runner.span("episode", episode_id=1):
+                    yield process
         finally:
+            if role == "harness" and capture.session.host_pid:
+                capture.session.finish()
+                capture.end = time.monotonic_ns()
             if process:
                 terminate(process)
                 receipt["exit_code"] = process.returncode
@@ -110,17 +123,20 @@ def measured(role, cmd, cwd, env, folder, result):
             if sampler:
                 sampler.join()
             scope.close()
-            if samples.exists():
-                receipt.update(summarize_light(samples, start, time.monotonic_ns(), 200))
+            if sampler and samples.exists():
+                capture.work_window = (samples, start, time.monotonic_ns(), receipt.get("sampler_cpu_ns"))
+            if receipt.get("error") or receipt.get("cleanup_errno"):
+                capture.errors.append(role + "_resource_error")
 
 
 def timeout_handler(*args):
     raise TimeoutError("Task time exhausted")
 
 
-def run(root, folder, name, workload, index, args, model, key):
-    folder.mkdir(mode=0o700)
-    result = dict(compaction_enabled=True, harness=name, workload=workload, index=index, ok=False,
+def run(root, output, case, name, workload, index, args, model, key):
+    capture = Capture(output, case, name, args.profile, os.environ.get("ART_CGROUP_PARENT"))
+    folder = capture.path
+    result = dict(reference=capture.archive.reference, profile=args.profile, compaction_enabled=True, harness=name, workload=workload, index=index, ok=False,
                   mode="live" if model else "fixed_sse", model=model.name if model else "gpt-4o",
                   benchmark_scored=False, timeout_s=args.timeout, budget_usd=args.budget,
                   start_ns=time.monotonic_ns(), interval_ms=200, retries=3)
@@ -146,14 +162,14 @@ def run(root, folder, name, workload, index, args, model, key):
                     worker_env["XAUTHORITY"] = os.environ["XAUTHORITY"]
                 if (source.parent / "display").exists():
                     worker_env["LD_LIBRARY_PATH"] = str(source.parent / "display")
-            with measured("workload", cmd, source, worker_env, folder, result) as worker:
+            with measured("workload", cmd, source, worker_env, capture, result) as worker:
                 line = worker.stdout.readline()
                 if not line:
                     raise RuntimeError("Workload failed during initialization, see workload.log")
                 spec = json.loads(line)
                 action, = spec["actions"]
                 result["task"] = spec["task"]
-                gateway = Gateway(folder, worker, action, model, key, args.budget, deadline)
+                gateway = Gateway(capture, worker, action, model, key, args.budget, deadline)
                 thread = threading.Thread(target=gateway.serve_forever, args=(.05,))
                 thread.start()
                 try:
@@ -165,7 +181,7 @@ def run(root, folder, name, workload, index, args, model, key):
                     env = environment(home)
                     gateway.tool_spec = dict(name="workload", description=cfg["description"], inputSchema=SCHEMA)
                     command = harness(name, sdk, home, cfg, env)
-                    with measured("harness", command, home if name in ("dsh", "zeroclaw") else sdk, env, folder, result) as agent:
+                    with measured("harness", command, home if name in ("dsh", "zeroclaw") else sdk, env, capture, result) as agent:
                         if name == "picoclaw":
                             with (folder / "client.log").open("wb") as out:
                                 client = subprocess.Popen(["node", HERE / "pico.mjs"], cwd=home, env=env,
@@ -200,7 +216,7 @@ def run(root, folder, name, workload, index, args, model, key):
                     raise RuntimeError(gateway.failure or "Missing tool execution or feedback")
         for role in ("workload", "harness"):
             report = result[role + "_resources"]
-            if report.get("error") or report.get("cleanup_errno") or not report.get("samples") or report["exit_code"]:
+            if report.get("error") or report.get("cleanup_errno") or report["exit_code"]:
                 raise RuntimeError(f"Check {role} collection/exit")
         result["ok"] = True
     except Exception as exc:
@@ -212,7 +228,11 @@ def run(root, folder, name, workload, index, args, model, key):
             result.update(turns=gateway.turns, calls=gateway.calls, feedback=gateway.feedback,
                           estimated_usd=gateway.cost, gateway_error=gateway.failure)
         result["end_ns"] = time.monotonic_ns()
-        (folder / "result.json").write_bytes(encode(result))
+        try:
+            capture.finalize(result)
+        except Exception as exc:
+            result.update(ok=False, error=f"Archive: {type(exc).__name__}: {exc}", collection_status="incomplete")
+            (folder / "archive-error.json").write_bytes(encode(result))
     return result
 
 
@@ -225,6 +245,7 @@ def add_cli(commands):
     parser.add_argument("--live", action="store_true", help="Use project .env and bill actual requests")
     parser.add_argument("--timeout", type=float, help="User wall clock protection per case, seconds")
     parser.add_argument("--budget", type=float, help="User cost protection per case, USD")
+    parser.add_argument("--profile", choices=("light", "standard"), default="standard")
     parser.add_argument("--output", type=Path)
 
 
@@ -243,8 +264,9 @@ def main(args):
     good = True
     for i, (h, w, n) in enumerate(product(harnesses, workloads, args.task), 1):
         case = f"{i:03d}-{h}-{w}-{n}"
-        result = run(args.lab.resolve(), path / case, h, w, n, args, model, key)
-        append(path / "batch.jsonl", dict(case=case, **result))
+        result = run(args.lab.resolve(), path, case, h, w, n, args, model, key)
+        append(path / "batch.jsonl", dict(case=case, **{k: v for k, v in result.items()
+                                               if k not in ("coverage", "harness_resources", "workload_resources")}))
         print(case, result.get("error", "OK"), flush=True)
         good &= result["ok"]
     return 0 if good else 1

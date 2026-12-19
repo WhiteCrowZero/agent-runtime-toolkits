@@ -171,6 +171,9 @@ def _tool_rows(groups, control):
             call.update(item, observation_event_id=formatted["event_id"])
         # A Pi edit can read and write in separate execs. Require the adapter's
         # exact count and exclusive containment before associating any of them.
+        if call.get("backend") == "workload_process":
+            calls.append(call)
+            continue
         matches = [exe for exe in groups["docker_exec"] if _inside(exe, event)]
         if len(matches) == call.get("docker_exec_expected", 1) and all(
             sum(_inside(exe, tool) for tool in groups["tool_execute"]) == 1 for exe in matches
@@ -318,7 +321,7 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
         issues.append("missing_tool_snapshots")
     if calls and any(not e.get("parent_event_id") for e in groups["docker_exec"]):
         issues.append("unattributed_docker_exec")
-    if any("docker_exec_id" not in call and "docker_exec_ids" not in call for call in calls):
+    if any(call.get("backend") != "workload_process" and "docker_exec_id" not in call and "docker_exec_ids" not in call for call in calls):
         issues.append("unmatched_docker_exec")
     if any(c.get("observation_event_id") is None for c in calls):
         issues.append("missing_tool_observation")

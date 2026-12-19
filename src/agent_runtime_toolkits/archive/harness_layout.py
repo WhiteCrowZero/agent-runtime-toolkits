@@ -149,11 +149,11 @@ def verify_collection(folder, run_id, coverage):
     for name, seq in report["receipts"].items():
         if receipts[name]["seq"] != seq:
             raise ArchiveError("Invalid collector sequence")
-        if name == "light":
+        if name in ("light", "workload"):
             row = receipts[name]
             if row["interval_ms"] != config["collection_interval_ms"]:
                 raise ArchiveError("Fast sample interval differs from configuration")
-            actual = summarize_light(folder / "resources/light.jsonl", row["window_start_ns"],
+            actual = summarize_light(folder / f"resources/{name}.jsonl", row["window_start_ns"],
                                      row["window_end_ns"], row["interval_ms"])
             scope = "root_pid" if requested is None else "cgroup_v2"
             if (actual["coverage"] < .95 or actual["max_gap_ns"] > row["interval_ms"] * 3_000_000

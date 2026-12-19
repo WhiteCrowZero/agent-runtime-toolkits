@@ -146,12 +146,15 @@ class CollectionSession:
         if any(t.is_alive() for _, t in self.workers.values()):
             raise ArchiveError("Cannot seal while collector is writing")
 
-    def report(self, samples, receipt, start_utc, end_ns, end_utc, monitor):
+    def report(self, samples, receipt, start_utc, end_ns, end_utc, monitor, *, workload=None):
         sources = {}
         receipts = {}
         required = (["system", "container"] if self.periodic else []) + (
             ["host", "docker_events"] if self.detailed else []
         )
+        if workload is not None:
+            required = [key for key in required if key not in ("container", "docker_events")]
+            required.append("workload")
         if self.light:
             required.append("light")
         if self.plugin:
@@ -199,7 +202,15 @@ class CollectionSession:
                     path.stat().st_size if path.exists() else 0,
                     q,
                 )
-            if self.periodic:
+            if workload is not None:
+                path, start, end, cpu = workload
+                q = summarize_light(path, start, end, self.interval_ms)
+                sources["workload"] = q
+                if q["coverage"] < .95 or q["max_gap_ns"] > self.interval_ms * 3_000_000:
+                    self.issues.append("workload_sampling_gap")
+                emit("workload", q["scope_identity"][0] if q["scope_identity"] else "unknown",
+                     "host_monotonic", cpu, None, path.stat().st_size, q)
+            elif self.periodic:
                 q = summarize(samples, self.issues, "container", self.interval_ms, start_utc, end_utc, utc=True, diagnostic=self.profile == "diagnostic")
                 if self.profile == "standard" and start_utc is not None:
                     detail_ms = self.interval_for("host")

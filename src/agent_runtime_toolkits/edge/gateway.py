@@ -9,6 +9,7 @@ import time
 from urllib.parse import urlsplit
 
 from agent_runtime_toolkits.harnesses.model import MAX_RETRIES
+from agent_runtime_toolkits.collectors.boundaries import context_size, byte_count
 
 
 def encode(value):
@@ -71,11 +72,13 @@ def upstream(model, key, request, timeout):
 
 
 class Gateway(ThreadingHTTPServer):
-    def __init__(self, path, worker, action, model=None, key=None, budget=None, deadline=None):
+    def __init__(self, capture, worker, action, model=None, key=None, budget=None, deadline=None):
         super().__init__(("127.0.0.1", 0), Handler)
         self.prefix = "/" + secrets.token_hex(24)
         self.url = f"http://127.0.0.1:{self.server_port}" + self.prefix
-        self.path, self.worker, self.action = path, worker, action
+        self.capture, self.worker, self.action = capture, worker, action
+        self.path = capture.path
+        self.pending = []
         self.model, self.key, self.budget, self.deadline = model, key, budget, deadline
         self.lock = threading.Lock()
         self.failure = None
@@ -95,19 +98,35 @@ class Gateway(ThreadingHTTPServer):
         self.check()
         start = time.monotonic_ns()
         action = body["action"]
+        inv = secrets.token_hex(12)
+        call_id = body.get("id") or (self.pending[0] if len(self.pending) == 1 else inv)
+        if call_id in self.pending:
+            self.pending.remove(call_id)
+        before, before_wait = self.capture.snapshot()
         self.worker.stdin.write(encode(action) + b"\n")
         self.worker.stdin.flush()
         result = json.loads(self.worker.stdout.readline())
         end = time.monotonic_ns()
-        marker = secrets.token_hex(12)
+        after, after_wait = self.capture.snapshot()
+        marker = inv
+        link = dict(turn=self.turns, request=self.request_id, tool_call_id=call_id,
+                    invocation_id=inv, status="ok" if result["ok"] else "error")
+        parent = self.capture.interval("tool_dispatch", start, time.monotonic_ns(), **link,
+                                       before=before, after=after, before_wait_ns=before_wait, after_wait_ns=after_wait)
+        self.capture.interval("tool_execute", result["start_ns"], result["end_ns"], **link,
+                              source="workload", parent_event_id=parent, backend="workload_process",
+                              tool=action, argument_bytes=len(encode(body)), combined_output_bytes=len(encode(result)))
+        fmt = time.monotonic_ns()
         data = dict(receipt=marker, **result)
         row = dict(id=marker, turn=self.turns, native_id=body.get("id"), action=action,
                    argument_bytes=len(encode(body)), observation_bytes=len(encode(data)),
                    dispatch_ns=start, received_ns=end, **result)
+        self.capture.interval("format_observations", fmt, time.monotonic_ns(), **link,
+                              observations=[dict(tool_call_id=call_id, observation_bytes=row["observation_bytes"])])
         append(self.path / "tools.jsonl", row)
         if result["ok"]:
             self.calls += 1
-            self.markers[marker] = self.calls
+            self.markers[marker] = call_id
         return data
 
     def stream(self, request):
@@ -120,8 +139,18 @@ class Gateway(ThreadingHTTPServer):
         if "tools" in request:
             request["tools"] = [t for t in request["tools"] if t["function"]["name"] in allowed]
         self.turns += 1
+        turn_start = time.monotonic_ns()
         messages = encode(request["messages"])
         observed = [key for key in self.markers if key.encode() in messages]
+        sizes = context_size(request["messages"])
+        inputs = sizes["_tool_inputs"]
+        for marker in observed:
+            key = self.markers[marker]
+            if not any(t[0] == key for t in inputs):
+                for message in request["messages"]:
+                    if marker.encode() in encode(message):
+                        inputs.append([key, byte_count(message.get("content"))])
+                        break
         self.feedback += len(observed)
         for key in observed:
             del self.markers[key]
@@ -129,7 +158,17 @@ class Gateway(ThreadingHTTPServer):
             raise ValueError("Missing tool receipt in next model context")
         for attempt in range(MAX_RETRIES + 1):
             self.check()
+            self.request_id = f"{self.turns}-{attempt + 1}"
+            context_start = time.monotonic_ns()
+            details = dict(turn=self.turns, request=self.request_id)
+            definitions = encode(request.get("tools", []))
             start = time.monotonic_ns()
+            self.capture.interval("context_measure", turn_start if attempt == 0 else context_start,
+                                  start, **details, status="ok", **sizes, tool_definition_bytes=len(definitions))
+            self.capture.interval("tool_expose", context_start, start, **details, status="ok",
+                                  tool_count=len(allowed), tool_definition_bytes=len(definitions))
+            calls = {}
+            self.pending = []
             row = dict(turn=self.turns, attempt=attempt + 1, start_ns=start, stream=True,
                        context_bytes=len(messages), messages=len(request["messages"]),
                        tools_bytes=len(encode(request.get("tools", []))), feedback=observed,
@@ -147,12 +186,16 @@ class Gateway(ThreadingHTTPServer):
                         delta = choice.get("delta", {})
                         for call in delta.get("tool_calls") or []:
                             tool = call.get("function", {}).get("name")
+                            if call.get("id") and tool != "finish":
+                                calls[call.get("index", 0)] = call["id"]
                             if tool and tool not in allowed:
                                 raise ValueError("Unadvertised tool blocked")
                         if any(delta.get(k) for k in ("content", "tool_calls", "reasoning_content")):
                             row.setdefault("first_content_ns", time.monotonic_ns())
+                            row["last_content_ns"] = time.monotonic_ns()
                         if choice.get("finish_reason"):
                             row["finish_reason"] = choice["finish_reason"]
+                    row["response_id"] = event.get("id")
                     row["chunks"] += 1
                     yield event
                 if not row.get("first_content_ns") or not row.get("finish_reason"):
@@ -164,6 +207,7 @@ class Gateway(ThreadingHTTPServer):
                                       + usage["completion_tokens"] * self.model.output_per_million) / 1e6
                     elif self.budget:
                         raise ValueError("Missing usage for cost protection")
+                self.pending = list(calls.values())
                 self.finished = self.feedback > 0 and row["finish_reason"] in ("stop", "tool_calls")
                 row["ok"] = True
                 return
@@ -173,7 +217,20 @@ class Gateway(ThreadingHTTPServer):
                 if row["chunks"] or attempt == MAX_RETRIES:
                     raise
             finally:
-                append(self.path / "requests.jsonl", dict(**row, end_ns=time.monotonic_ns()))
+                end = time.monotonic_ns()
+                status = "ok" if row.get("ok") else "error"
+                usage = row.get("usage", {})
+                self.capture.interval("model_request", start, end, **details, status=status,
+                                      attempt=attempt + 1, streaming=True, response_id=row.get("response_id"),
+                                      prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
+                                      total_tokens=usage.get("total_tokens"), usage_source="provider" if self.model else "fixture",
+                                      first_content_ns=row.get("first_content_ns"), last_content_ns=row.get("last_content_ns"))
+                if status == "ok" or attempt == MAX_RETRIES:
+                    self.capture.interval("model_turn", turn_start, end, **details, status=status)
+                if status == "ok":
+                    self.capture.interval("parse_actions", end, time.monotonic_ns(), **details,
+                                          status=status, tool_call_ids=self.pending)
+                append(self.path / "requests.jsonl", dict(**row, end_ns=end))
             time.sleep(2 ** attempt)
 
 
