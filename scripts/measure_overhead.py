@@ -17,6 +17,8 @@ from agent_runtime_toolkits.replay.chat import ChatSession
 ROOT = Path(__file__).resolve().parents[1]
 MODES = {
     "off": ("off", 200, False),
+    "light100": ("light", 100, False),
+    "light200": ("light", 200, False),
     "light1000": ("light", 1000, False),
     "basic": ("basic", 200, False),
     "standard200": ("standard", 200, True),

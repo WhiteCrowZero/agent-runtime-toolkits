@@ -92,8 +92,14 @@ class CollectionSession:
         self.start_ns = None
         self.detailed = profile in ("standard", "diagnostic")
         self.plugin = self.detailed and plugin
-        self.light = profile == "light"
+        self.light = profile in ("light", "standard")
         self.periodic = profile not in ("off", "light")
+
+    def interval_for(self, source):
+        # Keep fast accounting independent of smaps walks and machine-wide sensors.
+        if self.profile == "standard" and source in ("host", "system"):
+            return max(2000, self.interval_ms)
+        return self.interval_ms
 
     def register(self, name, path, target, *args, **kwargs):
         def run():
@@ -123,7 +129,7 @@ class CollectionSession:
                 sample_system,
                 path,
                 self.stop,
-                self.interval_ms,
+                self.interval_for("system"),
                 self.archive.run_id,
                 self.profile == "diagnostic",
                 self.observers,
@@ -177,7 +183,7 @@ class CollectionSession:
                         emit(name, q["scope_identity"][0] if q["scope_identity"] else "unknown",
                              "host_monotonic", self.cpu_ns.get(name), None, path.stat().st_size, q)
                     continue
-                q = summarize(path, self.issues, name, self.interval_ms, self.start_ns, end_ns, diagnostic=self.profile == "diagnostic")
+                q = summarize(path, self.issues, name, self.interval_for(name), self.start_ns, end_ns, diagnostic=self.profile == "diagnostic")
                 cpu = self.cpu_ns.get(name)
                 if name == "host" and self.audit_stats:
                     q["global_audit"] = dict(self.audit_stats)

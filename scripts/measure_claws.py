@@ -59,11 +59,12 @@ def observe(path, group, pid):
         if name == "light":
             q = summarize_light(file, sources.start_ns, end, 200)
         else:
-            interval = sources.interval_for(name) if hasattr(sources, "interval_for") else 200
+            interval = sources.interval_for(name)
             q = summarize(file, session.issues, name, interval, sources.start_ns, end)
         cpu = sources.cpu_ns[name] + (sources.audit_stats.get("cpu_ns", 0) if name == "host" else 0)
         results[name] = dict(q, collector_cpu_ns=cpu, written_bytes=file.stat().st_size)
-    if session.issues or not all(q["coverage"] >= .95 for q in results.values()):
+    if session.issues or not all(q["coverage"] >= .95 and (q["max_gap_ns"] or 0) <= sources.interval_for(k) * 3_000_000
+                                 for k, q in results.items()):
         raise RuntimeError(f"Invalid host samples {session.issues}")
     report = dict(sources=results, peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
                   process_cpu_ns=time.process_time_ns())

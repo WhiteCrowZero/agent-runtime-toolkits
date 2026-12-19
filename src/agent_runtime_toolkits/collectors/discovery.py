@@ -72,7 +72,8 @@ def _descendants(root, candidates):
 class TreeDiscovery:
     """Audit periodically and fall back to psutil on unsafe or unavailable scopes."""
 
-    def __init__(self, root, stats=None):
+    def __init__(self, root, stats=None, delegated=None):
+        self.delegated = delegated
         self.root = root
         self.group = None
         self.baseline = None
@@ -124,6 +125,12 @@ class TreeDiscovery:
     def _scan(self, now_ns):
         pid = self.root.pid
         group, members = _members(pid)
+        if self.delegated is not None:
+            # Only use this shortcut for a fresh, verified leaf. Group totals
+            # include orphans, but the tree still requires a live parent chain.
+            if self.delegated != Path("/sys/fs/cgroup") / group.lstrip("/"):
+                raise _UnsafeScope("group_changed")
+            return _descendants(self.root, members), {"method": "delegated_leaf"}
         if self.group is not None and self.group != group:
             raise _UnsafeScope("group_changed")
         self.group = group

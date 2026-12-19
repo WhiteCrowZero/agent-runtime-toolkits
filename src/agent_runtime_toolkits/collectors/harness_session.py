@@ -137,7 +137,8 @@ class HarnessSession:
         if self.sources.detailed:
             path = self.control / "host-samples.jsonl"
             self.sources.register("host", path, sample_process_tree, pid, path, self.sources.stop,
-                                  self.interval_ms, instance_id=self.instance,
+                                  self.sources.interval_for("host"), instance_id=self.instance,
+                                  group=group if self.sources.profile == "standard" else None,
                                   diagnostic=self.sources.profile == "diagnostic", audit_stats=self.sources.audit_stats)
         self.sources.start()
 

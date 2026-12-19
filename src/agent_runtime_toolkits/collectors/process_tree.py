@@ -113,12 +113,12 @@ def _complete_counters(process, record):
 
 
 def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
-                        instance_id: str | None = None, diagnostic=False, audit_stats=None) -> None:
+                        instance_id: str | None = None, diagnostic=False, audit_stats=None, group=None) -> None:
     try:
         root = psutil.Process(pid)
     except psutil.NoSuchProcess:
         return
-    context = TreeDiscovery(root, audit_stats) if instance_id is not None else nullcontext()
+    context = TreeDiscovery(root, audit_stats, group) if instance_id is not None else nullcontext()
     period_ns = interval_ms * 1_000_000
     deadline = time.monotonic_ns()
     with context as discovery, path.open("x", encoding="utf-8") as stream:

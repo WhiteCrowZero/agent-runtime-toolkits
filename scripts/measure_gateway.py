@@ -109,18 +109,19 @@ def main():
     parser.add_argument("--idle-seconds", type=int, default=30)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--burst", type=int, default=100)
+    parser.add_argument("--interval-ms", type=int, default=200)
     parser.add_argument("--pairs", type=int, default=1)
     args = parser.parse_args()
-    if min(args.idle_seconds, args.rounds, args.burst, args.pairs) < 1 or not os.getenv("ART_CGROUP_PARENT"):
+    if min(args.idle_seconds, args.rounds, args.burst, args.pairs, args.interval_ms) < 1 or not os.getenv("ART_CGROUP_PARENT"):
         parser.error("Use with_cgroup.sh and positive durations and counts")
     root = args.output.resolve()
     root.mkdir(mode=0o700)
     for n in range(args.pairs):
-        for interval in ((0, 1000) if n % 2 == 0 else (1000, 0)):
+        for interval in ((0, args.interval_ms) if n % 2 == 0 else (args.interval_ms, 0)):
             run(args.reader.resolve(), args.pi.resolve(), root / f"{n}-{interval}", interval,
                 args.idle_seconds, args.rounds, args.burst)
     for n in range(args.pairs):
-        analyze_run(root / f"{n}-1000")
+        analyze_run(root / f"{n}-{args.interval_ms}")
 
 
 if __name__ == "__main__":

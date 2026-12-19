@@ -80,6 +80,16 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(session.periodic, mode != "off")
             self.assertEqual(session.plugin, mode in ("standard", "diagnostic"))
 
+    def test_standard_rates_do_not_slow_down_fast_counters_or_diagnostics(self):
+        session = CollectionSession(self.archive, 200, "standard", [], True)
+        self.assertTrue(session.light and session.detailed and session.plugin)
+        self.assertEqual([session.interval_for(k) for k in ("host", "system", "light", "container")],
+                         [2000, 2000, 200, 200])
+        session = CollectionSession(self.archive, 50, "diagnostic", [], True)
+        self.assertFalse(session.light)
+        self.assertEqual(session.interval_for("host"), 50)
+        self.assertEqual(session.interval_for("system"), 50)
+
     def test_reject_invalid_profile(self):
         root = Path(__file__).resolve().parents[1]
         cfg = self.root / "pi.toml"

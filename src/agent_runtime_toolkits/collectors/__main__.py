@@ -13,7 +13,7 @@ from .light import sample_light, summarize_light
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--interval-ms", type=int, default=1000, help="0 disables periodic sampling")
+    parser.add_argument("--interval-ms", type=int, default=200, help="0 disables periodic sampling")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command

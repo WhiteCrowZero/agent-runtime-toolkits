@@ -28,6 +28,17 @@ class DiscoveryTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)
 
+    @patch.object(discovery.sys, "platform", "linux")
+    @patch.object(discovery, "_visible", side_effect=AssertionError("global scan"))
+    @patch.object(discovery, "_members", side_effect=[("/leaf", {10}), ("/other", {10})])
+    def test_delegated_leaf_requires_matching_membership(self, members, visible):
+        root = process(10, 1, 9)
+        root.children.return_value = []
+        with discovery.TreeDiscovery(root, delegated=Path("/sys/fs/cgroup/leaf")) as tree:
+            self.assertEqual(tree.children(0), ([], {"method": "delegated_leaf"}))
+            self.assertEqual(tree.children(1)[1]["fallback"], "group_changed")
+            root.children.assert_called_once_with(recursive=True)
+
     def test_only_small_consistent_leaf_groups(self):
         (self.path / "10").mkdir()
         leaf = self.path / "leaf"
