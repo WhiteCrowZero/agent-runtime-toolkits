@@ -3,12 +3,14 @@ import argparse
 import json
 from pathlib import Path
 
+from .context_links import context_report
 from .tools import tool_pipeline
 from .lifecycle import MemorySeries, lifecycle
 
 
 def analyze(events, memory):
-    return {"lifecycle": lifecycle(events, memory), "tools": tool_pipeline(events, memory)}
+    return {"lifecycle": lifecycle(events, memory), "tools": tool_pipeline(events, memory),
+            "context_memory": context_report(events, memory)}
 
 
 def main():

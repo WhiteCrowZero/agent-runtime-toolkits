@@ -7,6 +7,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.collectors.attribution import memory_windows
+from agent_runtime_toolkits.collectors.context_links import context_report
+from agent_runtime_toolkits.collectors.lifecycle import MemorySeries, lifecycle
+from agent_runtime_toolkits.collectors.tools import tool_pipeline
 from agent_runtime_toolkits.collectors.ebpf import validate_event
 from agent_runtime_toolkits.collectors.light import summarize_light
 from agent_runtime_toolkits.collectors.quality import SampleQuality, trace_quality
@@ -160,11 +164,39 @@ def verify_collection(folder, run_id, coverage):
             raise ArchiveError("Field coverage differs from measured samples")
         if count != receipt["samples"]:
             raise ArchiveError("Unexpected sample count")
+    if "lifecycle" in trace:
+        verify_analysis(folder, trace)
     maximum = receipts.get("container", {}).get("samples", 0)
     for call in _rows(folder / _CALLS):
         lines = call.get("periodic_sample_lines", [])
         if lines != sorted(set(lines)) or any(type(n) is not int or not 1 <= n <= maximum for n in lines):
             raise ArchiveError("Invalid periodic sample reference")
+
+
+def verify_analysis(folder, trace):
+    """Recompute offline joins from persisted, redacted evidence only."""
+    meta = json.loads((folder.parents[1] / "manifest.json").read_bytes())
+    series = MemorySeries()
+    for name in ("light.jsonl", "host-samples.jsonl"):
+        path = folder / "resources" / name
+        if path.is_file():
+            series = MemorySeries.load(path, meta["clock_anchor"]["t_mono_ns"])
+            break
+    directory = folder / "trace"
+    events = list(_rows(directory / "events.jsonl"))
+    calls = list(_rows(directory / "tool-calls.jsonl"))
+    contexts = list(_rows(directory / "context-snapshots.jsonl"))
+    if lifecycle(events + memory_windows(events), series) != trace["lifecycle"]:
+        raise ArchiveError("Lifecycle differs from observed samples")
+    for key, name, expected in (
+        ("tool_pipeline", "tool-pipeline.json", tool_pipeline(events, series, calls)),
+        ("context_memory", "context-memory.json", context_report(events, series, contexts, calls)),
+    ):
+        if key not in trace:
+            continue
+        if json.loads((directory / name).read_bytes()) != expected or any(
+                expected.get(k) != v for k, v in trace[key].items()):
+            raise ArchiveError(f"Invalid derived report: {name}")
 
 
 def _links(calls):

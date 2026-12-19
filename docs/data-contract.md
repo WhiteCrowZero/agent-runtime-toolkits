@@ -292,3 +292,16 @@ coverage.trace.lifecycle 自动分析已有启动和放行窗口。没有显式 
 {"phase":"tool_execute","invocation_id":"a1","tool":"lookup","backend":"http","start_mono_ns":12,"end_mono_ns":45}
 {"phase":"tool_format","invocation_id":"a1","observation_bytes":24,"start_mono_ns":50,"end_mono_ns":60}
 ```
+
+## 14. 工具结果、上下文和内存
+
+trace/context-memory.json（独立 analyze 的 context_memory）按 session_id、model_role（缺省 agent）、tool_call_id 关联执行完成后的 context_measure。跨任务保留历史时不按 episode_id 截断，在同会话复用调用 ID 时拒绝归因。context-snapshots.jsonl 的 tool_inputs 仅保存 [调用 ID, content 字节数] 列表，缺失与空表不同。例子沿用上节时间规则。
+
+```jsonl
+{"phase":"tool_execute","event_id":"t","tool_call_id":"k","start_mono_ns":1,"end_mono_ns":2,"combined_output_bytes":12}
+{"phase":"context_measure","event_id":"c","request_id":"2.1","start_mono_ns":5,"end_mono_ns":6,"tool_inputs":[["k",8]],"context_bytes":90}
+{"phase":"context_compact","start_mono_ns":7,"end_mono_ns":9,"before_bytes":90,"after_bytes":35}
+```
+
+- tool_links.appearances 以从零起的 context_index 引用 contexts。linked_bytes 累计明确匹配的内容，context_multiplier 除以正的原始输出字节数。重复准备（含重试）逐次计入，表示准备好的上下文，不保证已发往网络。歧义条目和缺失清单分别计数，未知不按零处理。
+- post_execution_memory 为执行结束至下一次同会话同角色上下文开始的内存窗口。contexts 另报测量区间、相邻上下文之间的内存变化与 context_delta_bytes。compression 仅接收显式压缩事件。进程 RSS 边界与周期点分别保存，时间相关不能证明分配归属。完整归档的 verify 用原始测量流重算生命周期、工具流程和上下文报告。旧归档无这些字段，无需迁移。

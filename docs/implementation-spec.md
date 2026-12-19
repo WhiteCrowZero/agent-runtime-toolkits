@@ -98,3 +98,7 @@ docs/                    # 实现、数据和实验说明及历史记录
 ```
 
 仓库不再维护固定路线图或任务队列；当前工作以用户明确提出的任务为准。
+
+## 独立采集与离线分析
+
+[数据契约第 10–14 节](data-contract.md#10-harness-独立记账可选)描述独立资源组、light、生命周期、工具与上下文。新入口 `python -m agent_runtime_toolkits.collectors` 和 `scripts/light_sampler.c` 可直接运行 Linux 命令，不依赖任务容器。采样和原生事件可在进程退出后通过 `python -m agent_runtime_toolkits.collectors.analyze` 合并。现有外部执行器仍按任务配置核验 Docker 并在封存时生成派生报告。light 本身不注入工具或上下文事件，未提供事件的阶段留空。

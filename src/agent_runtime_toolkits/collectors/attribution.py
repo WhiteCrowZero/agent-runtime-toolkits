@@ -4,6 +4,8 @@ import json
 from bisect import bisect_left, bisect_right
 from collections import Counter
 
+from .context_links import scope
+
 
 def memory_windows(events):
     """Derived windows have no invented boundary events or extra CPU attribution."""
@@ -86,8 +88,10 @@ def annotate_memory(events, path, anchor):
 def link_contexts(contexts, calls, events):
     """Only attribute content when the prepared request explicitly identifies the tool."""
     by_id = {e["event_id"]: e for e in events}
-    entries = [(c, c.pop("_tool_inputs", [])) for c in contexts]
-    ids = Counter(c["tool_call_id"] for c in calls)
+    for ctx in contexts:
+        if "_tool_inputs" in ctx:
+            ctx["tool_inputs"] = ctx.pop("_tool_inputs")
+    ids = Counter((scope(c), c["tool_call_id"]) for c in calls)
     for call in calls:
         call["next_context_bytes"] = None
         end = by_id[call["event_id"]]["end_mono_ns"]
@@ -95,7 +99,8 @@ def link_contexts(contexts, calls, events):
             call["next_context_bytes_reason"] = "incomplete"
             continue
         following = next(
-            ((ctx, tools) for ctx, tools in entries if by_id[ctx["event_id"]]["start_mono_ns"] >= end), None
+            ((ctx, ctx.get("tool_inputs", [])) for ctx in contexts if scope(ctx) == scope(call)
+             and by_id[ctx["event_id"]]["start_mono_ns"] >= end), None
         )
         if following is None:
             call["next_context_bytes_reason"] = "no_next_request"
@@ -105,7 +110,7 @@ def link_contexts(contexts, calls, events):
         call["to_next_context_ns"] = by_id[ctx["event_id"]]["start_mono_ns"] - end
         key = call["tool_call_id"]
         matches = [size for tool_id, size in tools if tool_id == key]
-        if key and ids[key] == 1 and len(matches) == 1:
+        if key and ids[scope(call), key] == 1 and len(matches) == 1:
             call["next_context_bytes"] = matches[0]
         else:
             call["next_context_bytes_reason"] = "ambiguous" if matches else "no_explicit_link"

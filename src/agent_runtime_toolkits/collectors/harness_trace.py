@@ -10,6 +10,7 @@ import re
 
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.collectors.attribution import annotate_memory, link_contexts, memory_windows
+from agent_runtime_toolkits.collectors.context_links import context_report
 from agent_runtime_toolkits.collectors.tools import tool_pipeline
 from agent_runtime_toolkits.collectors.lifecycle import MemorySeries, lifecycle
 from agent_runtime_toolkits.collectors.quality import trace_quality
@@ -288,6 +289,8 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
             except (OSError, ValueError, TypeError, KeyError):
                 issues.append("invalid_lifecycle_samples")
             break
+    links = context_report(events, series, contexts, calls)
+    archive.write_json(f"{prefix}/trace/context-memory.json", links)
     pipeline = tool_pipeline(events, series, calls)
     archive.write_json(f"{prefix}/trace/tool-pipeline.json", pipeline)
     for name, records in (("events", events), ("tool-calls", calls),
@@ -317,6 +320,7 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
         issues.append("missing_context")
     return {
         **({"_tool_replay_reasons": eligibility(calls,groups["tool_execute"])} if instance != "tool-worker" else {}),
+        "context_memory": {k: links[k] for k in ("memory_metric", "missing_inventories", "linked_executions")},
         "tool_pipeline": {k: v for k, v in pipeline.items() if k not in ("inventory", "invocations")},
         "memory_windows": windows,
         "lifecycle": lifecycle(events + windows, series),
