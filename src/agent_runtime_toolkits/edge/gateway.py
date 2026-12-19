@@ -82,6 +82,7 @@ class Gateway(ThreadingHTTPServer):
         self.model, self.key, self.budget, self.deadline = model, key, budget, deadline
         self.lock = threading.Lock()
         self.failure = None
+        self.cost_known = True
         self.cost = self.turns = self.calls = self.feedback = 0
         self.markers = {}
         self.finished = False
@@ -138,6 +139,7 @@ class Gateway(ThreadingHTTPServer):
                    if t["function"]["name"].lower().endswith("workload") or t["function"]["name"] == "finish"}
         if "tools" in request:
             request["tools"] = [t for t in request["tools"] if t["function"]["name"] in allowed]
+        self.finished = False
         self.turns += 1
         turn_start = time.monotonic_ns()
         messages = encode(request["messages"])
@@ -156,6 +158,8 @@ class Gateway(ThreadingHTTPServer):
             del self.markers[key]
         if not self.model and self.turns > 1 and not observed:
             raise ValueError("Missing tool receipt in next model context")
+        # Only restart a request while no semantic event has reached the agent.
+        # Some services send a role-only prologue before an overload error.
         for attempt in range(MAX_RETRIES + 1):
             self.check()
             self.request_id = f"{self.turns}-{attempt + 1}"
@@ -168,6 +172,8 @@ class Gateway(ThreadingHTTPServer):
             self.capture.interval("tool_expose", context_start, start, **details, status="ok",
                                   tool_count=len(allowed), tool_definition_bytes=len(definitions))
             calls = {}
+            preamble = []
+            retry = False
             self.pending = []
             row = dict(turn=self.turns, attempt=attempt + 1, start_ns=start, stream=True,
                        context_bytes=len(messages), messages=len(request["messages"]),
@@ -195,6 +201,12 @@ class Gateway(ThreadingHTTPServer):
                             row["last_content_ns"] = time.monotonic_ns()
                         if choice.get("finish_reason"):
                             row["finish_reason"] = choice["finish_reason"]
+                    if not row.get("first_content_ns"):
+                        preamble.append(event)
+                        continue
+                    if preamble:
+                        yield from preamble
+                        preamble.clear()
                     row["response_id"] = event.get("id")
                     row["chunks"] += 1
                     yield event
@@ -205,17 +217,20 @@ class Gateway(ThreadingHTTPServer):
                     if "prompt_tokens" in usage and "completion_tokens" in usage:
                         self.cost += (usage["prompt_tokens"] * self.model.input_per_million
                                       + usage["completion_tokens"] * self.model.output_per_million) / 1e6
-                    elif self.budget:
-                        raise ValueError("Missing usage for cost protection")
+                    else:
+                        self.cost_known = False
+                        if self.budget:
+                            raise ValueError("Missing usage for cost protection")
                 self.pending = list(calls.values())
-                self.finished = self.feedback > 0 and row["finish_reason"] in ("stop", "tool_calls")
+                self.finished = self.feedback > 0 and not self.pending and row["finish_reason"] in ("stop", "tool_calls")
                 row["ok"] = True
                 return
-            except (OSError, http.client.HTTPException) as exc:
+            except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
                 row["error"] = type(exc).__name__
                 # Do not splice two streams once an SDK has consumed a delta.
                 if row["chunks"] or attempt == MAX_RETRIES:
                     raise
+                retry = True
             finally:
                 end = time.monotonic_ns()
                 status = "ok" if row.get("ok") else "error"
@@ -224,14 +239,18 @@ class Gateway(ThreadingHTTPServer):
                                       attempt=attempt + 1, streaming=True, response_id=row.get("response_id"),
                                       prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
                                       total_tokens=usage.get("total_tokens"), usage_source="provider" if self.model else "fixture",
-                                      first_content_ns=row.get("first_content_ns"), last_content_ns=row.get("last_content_ns"))
-                if status == "ok" or attempt == MAX_RETRIES:
+                                      first_content_ns=(row["first_content_ns"] - start if row.get("first_content_ns") else None),
+                                      last_content_ns=(row["last_content_ns"] - start if row.get("last_content_ns") else None))
+                if not retry:
                     self.capture.interval("model_turn", turn_start, end, **details, status=status)
                 if status == "ok":
                     self.capture.interval("parse_actions", end, time.monotonic_ns(), **details,
                                           status=status, tool_call_ids=self.pending)
                 append(self.path / "requests.jsonl", dict(**row, end_ns=end))
-            time.sleep(2 ** attempt)
+            delay = 2 ** attempt
+            if self.deadline and self.deadline - time.monotonic() <= delay:
+                raise TimeoutError("Insufficient task time for retry")
+            time.sleep(delay)
 
 
 class Handler(BaseHTTPRequestHandler):

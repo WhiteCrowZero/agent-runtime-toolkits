@@ -40,11 +40,11 @@ class Capture:
         (self.session.snapshots / key).write_text(json.dumps(data))
         return key, time.monotonic_ns() - start
 
-    def interval(self, phase, start, end, *, turn, request, source="edge_gateway", **fields):
+    def interval(self, phase, start, end, *, turn, request, source="edge_gateway", status, **fields):
         key = uuid4().hex
         self.observer._emit(dict(event_id=key, source=source, phase=phase, start_ns=start,
                                  turn_id=turn, request_id=request, **fields))
-        self.observer._emit(dict(event_id=key, end_ns=end))
+        self.observer._emit(dict(event_id=key, end_ns=end, status=status))
         return key
 
     def finalize(self, result):

@@ -10,10 +10,12 @@ import subprocess
 import tempfile
 import threading
 import time
+import tomllib
 from uuid import uuid4
 
 from agent_runtime_toolkits.collectors.light import sample_light
 from agent_runtime_toolkits.collectors.scope import ResourceScope
+from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses.model import load_model
 from .gateway import Gateway, append, encode
 from .worker import WORKLOADS
@@ -96,7 +98,7 @@ def measured(role, cmd, cwd, env, capture, result):
             def observe():
                 cpu = time.thread_time_ns()
                 try:
-                    sample_light(process.pid, samples, stop, 200, scope.folder)
+                    sample_light(process.pid, samples, stop, capture.session.interval_ms, scope.folder)
                 except Exception as exc:
                     receipt["error"] = str(exc)
                 receipt["sampler_cpu_ns"] = time.thread_time_ns() - cpu
@@ -113,16 +115,22 @@ def measured(role, cmd, cwd, env, capture, result):
                 with capture.runner.span("harness"), capture.runner.span("episode", episode_id=1):
                     yield process
         finally:
-            if role == "harness" and capture.session.host_pid:
-                capture.session.finish()
-                capture.end = time.monotonic_ns()
-            if process:
-                terminate(process)
-                receipt["exit_code"] = process.returncode
-            stop.set()
-            if sampler:
-                sampler.join()
-            scope.close()
+            # Once the task has ended, never interrupt cleanup with its alarm.
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            try:
+                if role == "harness" and capture.session.host_pid:
+                    capture.session.finish()
+                    capture.end = time.monotonic_ns()
+            finally:
+                try:
+                    if process:
+                        terminate(process)
+                        receipt["exit_code"] = process.returncode
+                finally:
+                    stop.set()
+                    if sampler:
+                        sampler.join()
+                    scope.close()
             if sampler and samples.exists():
                 capture.work_window = (samples, start, time.monotonic_ns(), receipt.get("sampler_cpu_ns"))
             if receipt.get("error") or receipt.get("cleanup_errno"):
@@ -146,11 +154,19 @@ def run(root, output, case, name, workload, index, args, model, key):
         source = root / "workloads/ToolSandbox"
     sdk = root / "harnesses" / name
     gateway = None
-    deadline = time.monotonic() + args.timeout if args.timeout else None
     previous = signal.signal(signal.SIGALRM, timeout_handler)
     try:
-        if args.timeout:
-            signal.setitimer(signal.ITIMER_REAL, args.timeout)
+        timeout = args.timeout
+        result["timeout_source"] = "cli" if timeout else None
+        if workload == "prosus-vending-bench":
+            spec = source / "tasks/vending-bench/task.toml"
+            native_seconds = tomllib.loads(spec.read_text())["agent"]["timeout_sec"]
+            if not timeout or native_seconds < timeout:
+                timeout = result["timeout_s"] = native_seconds
+                result["timeout_source"] = "task.toml:agent.timeout_sec"
+        deadline = time.monotonic() + timeout if timeout else None
+        if timeout:
+            signal.setitimer(signal.ITIMER_REAL, timeout)
         with tempfile.TemporaryDirectory() as tmp:
             worker_home = Path(tmp) / "worker"
             worker_home.mkdir()
@@ -226,7 +242,7 @@ def run(root, output, case, name, workload, index, args, model, key):
         signal.signal(signal.SIGALRM, previous)
         if gateway:
             result.update(turns=gateway.turns, calls=gateway.calls, feedback=gateway.feedback,
-                          estimated_usd=gateway.cost, gateway_error=gateway.failure)
+                          estimated_usd=gateway.cost if gateway.cost_known else None, gateway_error=gateway.failure)
         result["end_ns"] = time.monotonic_ns()
         try:
             capture.finalize(result)
@@ -252,9 +268,9 @@ def add_cli(commands):
 def main(args):
     for limit in (args.timeout, args.budget):
         if limit is not None and (not math.isfinite(limit) or limit <= 0):
-            raise ValueError("Limits must be positive and finite")
+            raise ConfigError("Limits must be positive and finite")
     if args.budget and not args.live:
-        raise ValueError("--budget requires --live")
+        raise ConfigError("--budget requires --live")
     model, key = load_model(Path(".env")) if args.live else (None, None)
     path = args.output or args.data_root / "edge" / uuid4().hex
     path.mkdir(mode=0o700, parents=True)
@@ -262,8 +278,10 @@ def main(args):
     harnesses = HARNESSES if "all" in args.harness else args.harness
     workloads = WORKLOADS if "all" in args.workload else args.workload
     good = True
-    for i, (h, w, n) in enumerate(product(harnesses, workloads, args.task), 1):
-        case = f"{i:03d}-{h}-{w}-{n}"
+    cases = {f"{i:03d}-{h}-{w}-{n}": (h, w, n)
+             for i, (h, w, n) in enumerate(product(harnesses, workloads, args.task), 1)}
+    (path / "plan.json").write_bytes(encode(dict(cases=cases, profile=args.profile)))
+    for case, (h, w, n) in cases.items():
         result = run(args.lab.resolve(), path, case, h, w, n, args, model, key)
         append(path / "batch.jsonl", dict(case=case, **{k: v for k, v in result.items()
                                                if k not in ("coverage", "harness_resources", "workload_resources")}))

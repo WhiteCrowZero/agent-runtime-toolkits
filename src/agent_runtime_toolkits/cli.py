@@ -37,6 +37,10 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     from agent_runtime_toolkits.edge.runner import add_cli
     add_cli(commands)
+    summary = commands.add_parser("edge-report", help="Verify edge archives and summarize collection coverage")
+    summary.add_argument("paths", type=Path, nargs="+")
+    summary.add_argument("--require-grid", action="store_true")
+    summary.add_argument("--details", action="store_true")
 
     tools = commands.add_parser("replay-tools", help="Execute a trusted trace in a fresh offline Docker task without a model or SDK")
     tools.add_argument("reference", help="Verified run reference containing recorded commands")
@@ -137,10 +141,17 @@ def _print_json(document: dict[str, object]) -> None:
 
 def main(argv: list[str] | None = None, *, short: bool = False) -> int:
     args = _parser(short=short).parse_args(argv)
-    if args.command == "edge":
-        from agent_runtime_toolkits.edge import runner
-        return runner.main(args)
     try:
+        if args.command == "edge":
+            from agent_runtime_toolkits.edge import runner
+            return runner.main(args)
+        if args.command == "edge-report":
+            from agent_runtime_toolkits.edge.report import check
+            report = check(args.paths, args.require_grid)
+            if not args.details:
+                report.pop("cases")
+            _print_json(report)
+            return 0 if report["ok"] else 1
         if args.command == "harness" and args.harness_command == "check-config":
             from agent_runtime_toolkits.harnesses.config import load_harness_config
             from agent_runtime_toolkits.harnesses import get_adapter

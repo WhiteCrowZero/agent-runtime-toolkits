@@ -60,7 +60,7 @@ def car(n, stack):
     from car_bench.envs.car_voice_assistant.context.dynamic_context_state import ContextState, context_state
     from car_bench.envs.car_voice_assistant.tools import ALL_TOOLS
     context_state.set(ContextState())
-    name = ("get_climate_settings", "get_window_positions", "get_exterior_lights_status")[n - 1]
+    name = ("get_climate_settings", "get_vehicle_window_positions", "get_exterior_lights_status")[n - 1]
     tool = next(t for t in ALL_TOOLS if t.get_info()["function"]["name"] == name)
 
     def read():
