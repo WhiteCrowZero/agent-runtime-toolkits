@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class HarnessBatchTests(unittest.TestCase):
     def test_lite_uses_local_dataset(self):
-        spec = load_spec(ROOT / "configs/tasks/swe-lite.toml")
+        spec = load_spec(ROOT / "tests/fixtures/lite.toml")
         self.assertIn("dataset_root", spec)
         self.assertNotIn("test_sha256", spec)
 

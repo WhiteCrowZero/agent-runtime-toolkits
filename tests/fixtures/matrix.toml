@@ -1,0 +1,15 @@
+schema_version = 2
+experiment_id = "collection-3x2"
+harness_configs = [
+  "../harnesses/mini-swe-agent.toml",
+  "../harnesses/pi.toml",
+  "../harnesses/openhands.toml",
+]
+tasks = [
+  { config = "../tasks/tb21.toml", task_id = "log-summary-date-ranges" },
+  { config = "../tasks/swe-lite.toml", task_id = "django__django-11049" },
+]
+order = "round_robin"
+warmups = 0
+repetitions = 1
+concurrency = 1

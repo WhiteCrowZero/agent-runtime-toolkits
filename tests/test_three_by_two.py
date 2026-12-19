@@ -89,13 +89,12 @@ def local_matrix(root, port):
         (root / path).write_text((ROOT / path).read_text().replace("../../../harnesses", str(ROOT.parent / "harnesses")))
     for name in ("tb21", "swe-lite"):
         path = Path(f"configs/tasks/{name}.toml")
-        (root / path).write_text((ROOT / path).read_text().replace("../../../workloads", str(ROOT.parent / "workloads")))
+        source = ROOT / path if name == "tb21" else ROOT / "tests/fixtures/lite.toml"
+        (root / path).write_text(source.read_text().replace("../../../workloads", str(ROOT.parent / "workloads")))
     (root / ".env").write_text(f"MODEL_API_KEY_ENV=TEST_KEY\nTEST_KEY={DUMMY}\nMODEL_PROTOCOL=openai\n"
                                f"MODEL_NAME=local/p2-fixture\nMODEL_BASE_URL=http://127.0.0.1:{port}/v1\n")
     path = Path("configs/matrices/three-by-two.toml")
-    (root / path).write_text((ROOT / path).read_text().replace("warmups = 1", "warmups = 0")
-                             .replace("repetitions = 2", "repetitions = 1")
-                             .replace("three-harness-two-tasks", "collection-3x2"))
+    (root / path).write_text((ROOT / "tests/fixtures/matrix.toml").read_text())
     return root / path
 
 

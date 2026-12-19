@@ -1,0 +1,7 @@
+schema_version = 1
+experiment_id = "swe-lite"
+dataset = "swe-bench-lite"
+dataset_root = "../../../workloads/swe-bench-lite"
+task_id = "django__django-11049"
+task_timeout_s = 300
+model_step_limit = 16
