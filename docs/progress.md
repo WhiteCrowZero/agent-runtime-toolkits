@@ -6,6 +6,44 @@
 
 下方“历史运行记录”保留当时的命令和结果，旧 CLI 和当时的计划状态只适用于对应记录。当前实现见 [README](../README.md) 和 [实现说明](implementation-spec.md)。
 
+## 2026-12-19 · Linux 真实委派与常驻采集复测
+
+Ubuntu 24.04，内核 6.8，systemd 255，2 vCPU，约 3.8 GiB RAM。以普通用户启动临时委派服务，分别核对观察进程、被测组与 Docker 任务容器。未修改系统级控制器配置。代码版本 de8bec4 用于初测，c81e7ab 修复启动竞态，444cbf1 更新常驻校准。复现实验的入口见 [README](../README.md#linux-上的临时委派和常驻对照)。
+
+### Pi 与 OpenHands 的离线对照
+
+两套实际 SDK 各用本机固定响应录制一次 touch，随后关闭上游。用 `scripts/with_cgroup.sh .venv/bin/python scripts/measure_overhead.py --harness pi --variants off light1000 standard200 --pairs 1` 和对应的 openhands 命令做初测。复测沿用各自的录制，通过同一脚本的 trial 函数依次执行 standard200、light1000、off，使用 observer_report.py 复算。一次 Pi 复测与 ToolSandbox 重叠，下表仅采用另外一次单独复测。每个单元格只有一次正式观测，不能用于统计推断。
+
+| Harness | 档位 | 墙钟秒 | 周期采集 CPU 毫秒 | 周期来源输出 B | Harness 组内核峰值 MiB | 任务容器内核峰值 MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Pi | off | 18.722 | 0 | 0 | 220.16 | 21.24 |
+| Pi | light1000 | 20.841 | 14.05 | 2517 | 214.54 | 21.25 |
+| Pi | standard200 | 23.241 | 5893.58 | 549923 | 214.96 | 21.25 |
+| OpenHands | off | 19.976 | 0 | 0 | 277.13 | 21.09 |
+| OpenHands | light1000 | 19.210 | 11.32 | 2383 | 277.87 | 21.08 |
+| OpenHands | standard200 | 21.713 | 4635.31 | 475483 | 301.34 | 21.07 |
+
+六次均通过任务验收、请求匹配和归档核验。标准档各有一次工具执行和两条上下文。周期 CPU 是回执中的采集 CPU 合计，不包含全部运行器成本，不能再与运行器进程 CPU 相加。off 仍有启动、起止核验、录制回放和归档。相对 off，light 的单次墙钟变化分别约为 +11.3% 和 −3.8%。尚未达到方法文档要求的五个有效配对，不能断言轻量档无干扰。
+
+初测时，启动器入组前的第一次进程树采样可能绑定旧组。Pi 和 OpenHands 正式标准档分别有 103 和 84 次 group_changed 后的全机扫描。提前确认入组后，复测分别有 112 和 104 次进程树采样，全机回退均为 0。对应的主机进程树采集 CPU 从 8.62 和 6.31 秒变为 3.27 和 2.08 秒。标准档仍有较高成本。
+
+### 独立进程和工作负载
+
+使用 `scripts/with_cgroup.sh .venv/bin/python -m unittest discover -s tests -p 'test_collec*.py'` 验证 41 项，包括 64 MiB 限额、禁用组内交换、半核 CPU、16 个任务的 PID 上限、超限触发一次 OOM kill、成员归属、后代分配和清理。WSL 的 `.venv/bin/python -m unittest discover -s tests` 共 148 项，129 通过、19 跳过。
+
+原生 C 读取器使用 `cc -Wall -Wextra -Werror -O2 scripts/light_sampler.c -o .build/art-light` 编译。分别以 1000 ms 观察两个工作负载。SimuHome 在随机回环端口载入三个 qt1_feasible 场景的 initial_home_config，种子 1、2、3，重置、房间和状态查询均返回 200。发出 SIGTERM 后服务正常关闭，读取器保留退出码 143。ToolSandbox 的 wifi_off 采用脚本化模型回复，实际执行工具，similarity 为 1.0，未记录异常。两者分别有 17 和 30 个样本，读取错误均为 0。这是独立负载采集检查，未接入跨 Harness 和 Workload 的适配器。
+
+### 常驻 Pi RPC
+
+运行 `scripts/with_cgroup.sh .venv/bin/python scripts/measure_gateway.py --reader .build/art-light --output <新目录>`。每档有一次初始化查询、四段 30 秒空闲和三轮各 100 次 get_state。使用真实的 Pi RPC 常驻进程，未运行独立网络 Gateway，也未调用外部模型。
+
+| 档位 | 墙钟秒 | RPC 成功数 | 请求延迟中位数 ms | 读取器进程 CPU ms | 读取器峰值 RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 只读边界 | 128.424 | 300 | 0.597 | 12.49 | 1.84 |
+| 1 秒周期 | 127.746 | 300 | 0.520 | 69.49 | 1.90 |
+
+周期档 128 个样本，覆盖率 100%，最大间隔 1.0012 秒，样本文件 15978 B。读取器 CPU 约占单核 0.054%，其中采样循环读写使用 14.25 ms。运行器、驱动与离线分析不计入原生进程开销。目标组内核峰值为 137.18 MiB，采样峰值为 136.43 MiB。四段空闲各 30 点，末段基线分别为 93.95、94.71、95.41 和 95.71 MiB。三轮请求窗口内均无完整样本，不能给出单轮峰值或恢复比例。首尾变化不能作为泄漏证据。
+
 ## 2026-12-18 · 外部 Harness 的可选 eBPF 采集
 
 默认仍为 standard、200 ms。[原生读取器](../ebpf/README.md)和 [Runtime Viewer](../runtime-viewer/README.md)增加进程生命周期、OOM 受害者、直接与内存组回收和调度等待。读取器可用性独立记录，不改变既有周期采集判据。
