@@ -40,6 +40,8 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     summary = commands.add_parser("edge-report", help="Verify edge archives and summarize collection coverage")
     summary.add_argument("paths", type=Path, nargs="+")
     summary.add_argument("--require-grid", action="store_true")
+    summary.add_argument("--require-all", action="store_true", help="Require the full registered Harness x Workload grid")
+    summary.add_argument("--require-cgroup", action="store_true", help="Require isolated cgroup v2 counters on both sides")
     summary.add_argument("--details", action="store_true")
 
     tools = commands.add_parser("replay-tools", help="Execute a trusted trace in a fresh offline Docker task without a model or SDK")
@@ -147,7 +149,8 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
             return runner.main(args)
         if args.command == "edge-report":
             from agent_runtime_toolkits.edge.report import check
-            report = check(args.paths, args.require_grid)
+            report = check(args.paths, args.require_grid, require_all=args.require_all,
+                           require_cgroup=args.require_cgroup)
             if not args.details:
                 report.pop("cases")
             _print_json(report)

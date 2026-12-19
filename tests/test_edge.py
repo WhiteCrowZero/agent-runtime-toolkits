@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
+from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.edge import gateway, runner, report
 from agent_runtime_toolkits.edge.collection import Capture
 from agent_runtime_toolkits.harnesses.model import ModelConfig
@@ -79,11 +80,11 @@ class StreamingBridge(unittest.TestCase):
         self.assertEqual(self.g.worker.stdin.getvalue(), b'"get_rooms"\n')
         self.assertEqual((self.g.calls, self.g.feedback), (1, 1))
         self.assertTrue(self.g.finished)
-        rows = [json.loads(s) for s in (self.capture.path / "requests.jsonl").read_text().splitlines()]
+        rows = [json.loads(s) for s in (self.capture.path / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual([r["attempt"] for r in rows], [1, 2, 3, 4, 1])
         for row in rows:
             self.assertNotIn("private", str(row))
-        spans = [json.loads(s) for s in (self.capture.path / "observer.jsonl").read_text().splitlines()]
+        spans = [json.loads(s) for s in (self.capture.path / "observer.jsonl").read_text(encoding="utf-8").splitlines()]
         first_request = next(s for s in spans if s.get("phase") == "model_request" and s["attempt"] == 4)
         self.assertEqual(first_request["first_content_ns"], rows[3]["first_content_ns"] - rows[3]["start_ns"])
 
@@ -120,7 +121,7 @@ class StreamingBridge(unittest.TestCase):
                                lab=self.path, task=[1, 2], profile="standard")
         with patch("builtins.print"):
             self.assertEqual(runner.main(args), 1)
-        rows = [json.loads(s) for s in (args.output / "batch.jsonl").read_text().splitlines()]
+        rows = [json.loads(s) for s in (args.output / "batch.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(rows), 8)
         for row in rows:
             self.assertFalse(row["ok"])
@@ -128,8 +129,93 @@ class StreamingBridge(unittest.TestCase):
             RunArchive.open(args.output, row["reference"]).verify()
 
 
+class MatrixIntegrity(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name)
+        self.args = SimpleNamespace(timeout=None, budget=None, live=False, output=self.path / "batch",
+                                    harness=["pi"], workload=["simuhome"], lab=self.path, task=[1],
+                                    profile="standard", resume=False)
+
+    def test_refuse_duplicate_or_ambiguous_axes(self):
+        for values in (["pi", "pi"], ["pi", "all"]):
+            self.args.harness = values
+            with self.assertRaises(ConfigError):
+                runner.main(self.args)
+        self.assertFalse(self.args.output.exists())
+
+    def test_refuse_billable_resume_before_reading_keys(self):
+        self.args.live = self.args.resume = True
+        with patch.object(runner, "load_model") as load, self.assertRaises(ConfigError):
+            runner.main(self.args)
+        load.assert_not_called()
+
+    @patch("builtins.print")
+    def test_resume_failed_retains_attempt_and_checks_plan(self, _):
+        self.assertEqual(runner.main(self.args), 1)
+        self.args.resume = True
+        self.assertEqual(runner.main(self.args), 1)
+        self.assertEqual(len(list(self.args.output.glob("*/**/manifest.json"))), 2)
+        self.assertEqual(len(list(self.args.output.glob("batch-*.jsonl"))), 1)
+        self.args.task = [2]
+        with self.assertRaises(ConfigError):
+            runner.main(self.args)
+
+    def test_report_rejects_partial_or_corrupt_batch(self):
+        (self.path / "plan.json").write_bytes(gateway.encode(dict(cases={"001": ["pi", "simuhome", 1]})))
+        for raw in (b"", b'{"case":', b"[]", b"{}", b'{"case":"001","reference":null}'):
+            (self.path / "batch.jsonl").write_bytes(raw)
+            outcome = report.check([self.path])
+            self.assertFalse(outcome["ok"])
+            self.assertTrue(outcome["errors"])
+
+    def test_reject_mismatched_counters(self):
+        root = self.path / "resources"
+        root.mkdir()
+        samples = root / "light.jsonl"
+        gateway.append(samples, dict(t_mono_ns=1, read_duration_ns=1, pid=3, start_ticks=5,
+                                     scope="root_pid", rss_bytes=10, cpu_us=3))
+        receipt = report.summarize_light(samples, 0, 10, 200)
+        receipt.update(scope="root_pid", written_bytes=samples.stat().st_size, sampled_peak_bytes=11)
+        with self.assertRaisesRegex(ArchiveError, "light samples"):
+            report.verify_samples(self.path, {"light": receipt}, "root_pid", {"interval_ms": 200})
+
+    def test_reject_response_without_matching_invocation(self):
+        call = dict(event_id="e", request_id="1-1", tool="look", turn_id=1,
+                    next_context_event_id="c", observation_bytes=1)
+        tool = dict(id="a", turn=1, action="look", ok=True, start_ns=2, end_ns=3, observation_bytes=1)
+        events = {"e": dict(status="ok", phase="tool_execute", origin_t=dict(start_ns=2, end_ns=3))}
+        context = {"c": dict(request_id="2-1")}
+        requests = {"1-1": dict(ok=True), "2-1": dict(feedback=["b"])}
+        with self.assertRaisesRegex(ArchiveError, "Unlinked"):
+            report.verify_tool(call, tool, context, requests, events, {}, False)
+
+
 @unittest.skipUnless(os.environ.get("ART_EDGE_INTEGRATION") == "1", "needs native SDK and workload checkouts")
 class EdgeIntegration(unittest.TestCase):
+    def test_resume_only_invalid_with_real_sdk(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
+            path = Path(tmp) / "matrix"
+            args = SimpleNamespace(timeout=None, budget=None, live=False, output=path,
+                                   harness=["zeroclaw"], workload=["simuhome"], lab=Path(".."),
+                                   task=[1, 2], profile="standard", resume=False)
+            self.assertEqual(runner.main(args), 0)
+            before = list(report.read_rows(path / "batch.jsonl"))
+            self.assertTrue(report.check([path], require_grid=True)["ok"])
+            self.assertFalse(report.check([path], require_all=True)["ok"])
+            self.assertFalse(report.check([path, path], require_grid=True)["ok"])
+            if not os.environ.get("ART_CGROUP_PARENT"):
+                self.assertFalse(report.check([path], require_cgroup=True)["ok"])
+            (path / before[1]["reference"] / "tools.jsonl").write_bytes(b"")
+            self.assertFalse(report.check([path])["ok"])
+            args.resume = True
+            self.assertEqual(runner.main(args), 0)
+            after = list(report.read_rows(path / "batch.jsonl"))
+            self.assertEqual(before[0], after[0])
+            self.assertNotEqual(before[1]["reference"], after[1]["reference"])
+            self.assertTrue(report.check([path], require_grid=True)["ok"])
+
     def test_native_collection_and_missing_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = SimpleNamespace(timeout=None, budget=None, profile="standard")
@@ -144,6 +230,6 @@ class EdgeIntegration(unittest.TestCase):
             self.assertEqual(trace["context_memory"]["linked_executions"], 1)
             self.assertGreater(trace["host_full_memory_observations"], 0)
             samples = archive.path / "instances/zeroclaw/resources/workload.jsonl"
-            samples.write_text("")
+            samples.write_bytes(b"")
             with self.assertRaises(ArchiveError):
                 archive.verify()

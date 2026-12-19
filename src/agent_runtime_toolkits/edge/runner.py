@@ -16,8 +16,8 @@ from uuid import uuid4
 from agent_runtime_toolkits.collectors.light import sample_light
 from agent_runtime_toolkits.collectors.scope import ResourceScope
 from agent_runtime_toolkits.config import ConfigError
-from agent_runtime_toolkits.harnesses.model import load_model
-from .gateway import Gateway, append, encode
+from agent_runtime_toolkits.harnesses.model import MAX_RETRIES, load_model
+from .gateway import Gateway, encode
 from .worker import WORKLOADS
 from . import native
 from .collection import Capture
@@ -147,7 +147,7 @@ def run(root, output, case, name, workload, index, args, model, key):
     result = dict(reference=capture.archive.reference, profile=args.profile, compaction_enabled=True, harness=name, workload=workload, index=index, ok=False,
                   mode="live" if model else "fixed_sse", model=model.name if model else "gpt-4o",
                   benchmark_scored=False, timeout_s=args.timeout, budget_usd=args.budget,
-                  start_ns=time.monotonic_ns(), interval_ms=200, retries=3)
+                  start_ns=time.monotonic_ns(), interval_ms=200, retries=MAX_RETRIES)
     directory = workload.replace("alfworld-", "alfworld/")
     source = root / "workloads" / directory
     if workload == "toolsandbox" and not source.exists():
@@ -160,7 +160,7 @@ def run(root, output, case, name, workload, index, args, model, key):
         result["timeout_source"] = "cli" if timeout else None
         if workload == "prosus-vending-bench":
             spec = source / "tasks/vending-bench/task.toml"
-            native_seconds = tomllib.loads(spec.read_text())["agent"]["timeout_sec"]
+            native_seconds = tomllib.loads(spec.read_text(encoding="utf-8"))["agent"]["timeout_sec"]
             if not timeout or native_seconds < timeout:
                 timeout = result["timeout_s"] = native_seconds
                 result["timeout_source"] = "task.toml:agent.timeout_sec"
@@ -263,6 +263,66 @@ def add_cli(commands):
     parser.add_argument("--budget", type=float, help="User cost protection per case, USD")
     parser.add_argument("--profile", choices=("light", "standard"), default="standard")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--resume", action="store_true",
+                        help="Recheck an existing fixed SSE batch and rerun only missing or failed cases")
+
+
+def _resume(path, plan):
+    from .report import check, read_rows
+
+    if json.loads((path / "plan.json").read_bytes()) != plan:
+        raise ConfigError("Resume requires the same matrix, order, profile, lab, scope and limits")
+    batch = path / "batch.jsonl"
+    if not batch.exists():
+        return {}
+    # Keep every old index and archive, even if interrupted during a JSONL write.
+    history = path / ("batch-" + uuid4().hex + ".jsonl")
+    history.write_bytes(batch.read_bytes())
+    valid = {r["reference"] for r in check([path])["cases"]}
+    rows = {}
+    try:
+        for item in read_rows(history):
+            if item.get("reference") in valid:
+                rows[item["case"]] = item
+    except ValueError:
+        # Only the independently verified prefix can be reused.
+        pass
+    return rows
+
+
+def _run_batch(args, path, plan, model, key):
+    import fcntl
+
+    with (path / ".batch.lock").open("ab") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ConfigError("Another runner owns this batch") from exc
+        if getattr(args, "resume", False):
+            rows = _resume(path, plan)
+        else:
+            (path / "plan.json").write_bytes(encode(plan))
+            rows = {}
+        batch = path / "batch.jsonl"
+
+        def publish():
+            temporary = path / "batch.jsonl.tmp"
+            temporary.write_bytes(b"".join(encode(r) + b"\n" for r in rows.values()))
+            temporary.replace(batch)
+
+        publish()
+        good = True
+        for case, (h, w, n) in plan["cases"].items():
+            if case in rows:
+                print(case, "verified", flush=True)
+                continue
+            result = run(args.lab.resolve(), path, case, h, w, n, args, model, key)
+            rows[case] = dict(case=case, **{k: v for k, v in result.items()
+                              if k not in ("coverage", "harness_resources", "workload_resources")})
+            publish()
+            print(case, result.get("error", "OK"), flush=True)
+            good &= result["ok"]
+        return 0 if good else 1
 
 
 def main(args):
@@ -271,20 +331,22 @@ def main(args):
             raise ConfigError("Limits must be positive and finite")
     if args.budget and not args.live:
         raise ConfigError("--budget requires --live")
+    resume = getattr(args, "resume", False)
+    if resume and (not args.output or args.live):
+        raise ConfigError("--resume requires --output and is only available for fixed SSE runs")
+    for axis in (args.harness, args.workload, args.task):
+        if len(set(axis)) != len(axis) or ("all" in axis and len(axis) > 1):
+            raise ConfigError("Select each value once, or use all alone")
     model, key = load_model(Path(".env")) if args.live else (None, None)
     path = args.output or args.data_root / "edge" / uuid4().hex
-    path.mkdir(mode=0o700, parents=True)
+    if not resume:
+        path.mkdir(mode=0o700, parents=True)
     print(path, flush=True)
     harnesses = HARNESSES if "all" in args.harness else args.harness
     workloads = WORKLOADS if "all" in args.workload else args.workload
-    good = True
-    cases = {f"{i:03d}-{h}-{w}-{n}": (h, w, n)
+    cases = {f"{i:03d}-{h}-{w}-{n}": [h, w, n]
              for i, (h, w, n) in enumerate(product(harnesses, workloads, args.task), 1)}
-    (path / "plan.json").write_bytes(encode(dict(cases=cases, profile=args.profile)))
-    for case, (h, w, n) in cases.items():
-        result = run(args.lab.resolve(), path, case, h, w, n, args, model, key)
-        append(path / "batch.jsonl", dict(case=case, **{k: v for k, v in result.items()
-                                               if k not in ("coverage", "harness_resources", "workload_resources")}))
-        print(case, result.get("error", "OK"), flush=True)
-        good &= result["ok"]
-    return 0 if good else 1
+    plan = dict(cases=cases, profile=args.profile, lab=str(args.lab.resolve()), timeout=args.timeout,
+                mode="live" if args.live else "fixed_sse", model=model.name if model else "gpt-4o",
+                scope="cgroup_v2" if os.environ.get("ART_CGROUP_PARENT") else "root_pid")
+    return _run_batch(args, path, plan, model, key)

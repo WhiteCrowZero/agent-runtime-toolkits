@@ -7,7 +7,7 @@ import sys
 from urllib.request import Request, urlopen
 
 home = Path.home()
-config = json.loads((home / "bridge.json").read_text())
+config = json.loads((home / "bridge.json").read_text(encoding="utf-8"))
 base = config["url"]
 model = config["model"]
 prompt = config["prompt"]
@@ -57,8 +57,7 @@ def openhands():
     agent = Agent(llm=llm, tools=[Tool(name=WorkloadTool.name)], condenser=condenser)
     if not agent.condenser.llm.stream:
         raise RuntimeError("OpenHands disabled streaming")
-    conversation = Conversation(agent=agent, workspace=home, visualizer=None,
-                                max_iteration_per_run=sys.maxsize)
+    conversation = Conversation(agent=agent, workspace=home, visualizer=None)
     try:
         conversation.send_message(prompt)
         conversation.run()
@@ -98,7 +97,7 @@ async def nano():
         proc = Path("/proc/self")
         (home / "cgroup").write_bytes((proc / "cgroup").read_bytes())
         (home / "mountinfo").write_text("".join(
-            line for line in (proc / "mountinfo").read_text().splitlines(True)
+            line for line in (proc / "mountinfo").read_text(encoding="utf-8").splitlines(True)
             if " - cgroup " in line or " - cgroup2 " in line))
         read = sizing._cgroup_limits
         sizing._cgroup_limits = lambda _: read(home)

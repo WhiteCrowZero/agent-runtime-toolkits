@@ -37,7 +37,7 @@ class Capture:
         for name, (pid, group) in self.parents.items():
             data[name] = counters(group) if group else read_root(pid)
         key = uuid4().hex + ".json"
-        (self.session.snapshots / key).write_text(json.dumps(data))
+        (self.session.snapshots / key).write_text(json.dumps(data), encoding="utf-8")
         return key, time.monotonic_ns() - start
 
     def interval(self, phase, start, end, *, turn, request, source="edge_gateway", status, **fields):
@@ -88,4 +88,8 @@ class Capture:
         archive.write_json("result.json", result)
         archive.seal(tuple(p.relative_to(self.path).as_posix() for p in self.path.rglob("*")
                            if p.is_file() and p != self.path / "manifest.json"))
-        archive.verify()
+        if result["ok"]:
+            from .report import case_summary
+            case_summary(archive)
+        else:
+            archive.verify()
