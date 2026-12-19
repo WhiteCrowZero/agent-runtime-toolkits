@@ -103,7 +103,7 @@ runs/<experiment_id>/
 | `native/stdout.log`、`native/stderr.log` | 进程的标准输出和错误输出，供诊断。原生文件可能包含相交内容，分析时不将其另计为调用。 |
 | `resources/container.json` | 容器 ID、初始 PID、目标与采集器 cgroup 路径和一次实读的 `limits`。 |
 | `resources/host-samples.jsonl` | psutil 从启动进程向下遍历当时仍能观察到的后代。外部 Harness 使用 `scope=harness_host_process_tree`，按 `pid` 和 `create_time_s` 识别进程。Mini 的样本包含 uv、Python 和可见的 Docker CLI 子进程。 |
-| `resources/container-samples.jsonl` | 任务容器 cgroup 周期样本，采集器在组外。默认 200 ms。原始计数器、可用性和可见进程保留。 |
+| `resources/container-samples.jsonl` | 任务容器 cgroup 周期样本，采集器在组外。标准档默认 200 ms 核心计数，2 秒一次完整明细。 |
 | `resources/tool-snapshots.jsonl` | 同一常驻采集器按请求另取的原始快照。引用由工具记录给出，独立于周期样本计数。 |
 | `resources/cgroup-end.json` | Harness 退出后、清理任务容器前独立读取的动态终态。读不到时不生成。 |
 | `resources/cgroup-start.json` | 仅在周期启动失败、按需补采起点成功时生成。 |
@@ -206,7 +206,11 @@ Pi 和 OpenHands 的 `config.resolved.json` 记录 `network`、`max_retries` 和
 | `collector.jsonl` 中的 container 行 | `sampled_memory_max_bytes` 是周期点中的 memory.current 最大值，`kernel_memory_peak_bytes` 是测量窗口内读到的内核历史高水位。终态独立快照仍可回查。容器网络计数属于对应网络命名空间。 |
 | `manifest.artifacts` | 保存文件相对路径。新归档不保存本地文件内容摘要。`verify` 检查清单、文件存在性和适用的采集结构，忽略历史摘要。 |
 
-外部 Harness 和纯工具回放的主机样本用 `discovery.method` 记录当前点的发现方式。取值为 `cgroup_and_new_pids`（候选进程筛选）、`global`（回退到全机扫描）或 `failed`（后代发现失败）。旧归档还可能出现 `global_audit`（同步复查）。`fallback` 说明回退或失败原因。成功回退本身不计入进程跳过。主机回执中 `discovery_methods` 和 `discovery_fallbacks` 按测量窗口内的样本点汇总。
+标准档的快速计数使用 `collection_interval_ms`，默认 200 ms。主机进程树与整机按 `max(2000, collection_interval_ms)` 毫秒独立采集，回执的 `requested_interval_ms` 及覆盖率按各自周期计算。标准档在已核验委派叶组内只检查该组成员的父子关系与创建时间，避免扫描全机。该树不含移出组的后代和已脱离父子关系的进程，独立组计数仍覆盖留在组中的孤儿。根进程组改变、嵌套或不可读时保留回退证据。diagnostic 保持全频进程和系统明细。
+
+容器标准档首点及每约 2 秒为 `sample_kind=full`，详细周期取主机明细周期，在首个到期采样点读取。其余点为 `core`，保留 cpu.stat、memory.current、memory.events、memory.peak、pids.current、cgroup.procs。core 的 process_detail 为 false，空 processes 数组代表未遍历，工具窗口有额外进程的样本数从成员 PID 列表判断。按计划略过的字段在 sample_fields 中记录 not_scheduled。容器回执的 sample_kinds、detail_interval_ms、detail_expected、detail_coverage 分别记录分档点数、明细周期、期望明细点数和明细覆盖率。工具前后及终态仍独立读完整快照。首点立即刷新，其后约每 5 秒及正常结束时刷新。
+
+外部 Harness 和纯工具回放的主机样本用 `discovery.method` 记录当前点的发现方式。取值为 `delegated_leaf`（独立叶组内核验亲缘）、`cgroup_and_new_pids`（候选进程筛选）、`global`（回退到全机扫描）或 `failed`（后代发现失败）。旧归档还可能出现 `global_audit`（同步复查）。`fallback` 说明回退或失败原因。成功回退本身不计入进程跳过。主机回执中 `discovery_methods` 和 `discovery_fallbacks` 按测量窗口内的样本点汇总。
 
 后台复查的提交点标记 `discovery.audit_started=true`，实际合并候选的点标记 `discovery.audit_applied=true`。`reaudit=outside_membership` 表示发现新的组外后代，待当前复查结束后尽早再查。主机回执的 `global_audit` 记录整个采集期间的执行次数 `count`、失败次数 `failures`、线程 CPU 时间 `cpu_ns`、累计耗时 `duration_ns` 与最长耗时 `max_duration_ns`。主机 `collector_cpu_ns` 已包含后台复查 CPU 时间，不重复累加。
 
@@ -255,9 +259,9 @@ pids_max = 128
 
 ## 11. 轻量采样
 
-外部 Harness 的 light 档在 resources/light.jsonl 记录单调时间、读取耗时、累计 cpu_us。已委派 cgroup 时记录 memory_current_bytes，否则仅记录根进程 RSS、PID 与 start_ticks。两种作用域独立，样本最大值不等于内核高水位。collector.jsonl 中 light 回执记录范围、完整度、最大间隙、采样线程 CPU 和写入量。verify 对完整归档重算。light 不启动标准档的进程树、整机、容器周期、Docker 事件、eBPF 或 SDK 插件，旧执行器仍保留容器限额及起止核验。原有档位不变。
+外部 Harness 的 light 和 standard 档在 resources/light.jsonl 记录单调时间、读取耗时、累计 cpu_us。已委派 cgroup 时记录 memory_current_bytes，否则仅记录根进程 RSS、PID 与 start_ticks。两种作用域独立，样本最大值不等于内核高水位。collector.jsonl 中 light 回执记录范围、完整度、最大间隙、采样线程 CPU 和写入量。verify 对完整归档重算。light 不启动标准档的进程树、整机、容器周期、Docker 事件、eBPF 或 SDK 插件，旧执行器仍保留容器限额及起止核验。standard 同时写快速计数与明细，生命周期、工具流程和上下文内存分析使用快速计数。事件的 sampled_tree 单独保留完整 PSS/USS 点。
 
-独立采集入口以新目录保存 light.jsonl 和 report.json，不加载实验器或 Docker。interval-ms=0 仅保留运行器基线，非零默认 1000。观察进程的峰值 RSS 和 CPU 含 Python 运行器，sampler_cpu_ns 是其子集。短命根进程可能没有有效点，缺失峰值保持 null。报告不保存命令和参数。
+独立采集入口以新目录保存 light.jsonl 和 report.json，不加载实验器或 Docker。interval-ms=0 仅保留运行器基线，非零默认 200。观察进程的峰值 RSS 和 CPU 含 Python 运行器，sampler_cpu_ns 是其子集。短命根进程可能没有有效点，缺失峰值保持 null。报告不保存命令和参数。
 
 ## 12. 生命周期与连续任务
 
@@ -310,6 +314,6 @@ trace/context-memory.json（独立 analyze 的 context_memory）按 session_id�
 
 在 systemd 255、cgroup v2 下，`scripts/with_cgroup.sh` 以当前用户启动临时服务，只在新建服务内启用控制器。运行器位于 observer 子组。服务继承用户管理器环境，并显式传入当前 PATH，不转发整个调用终端的环境。包装外部 Harness 命令时，`ART_CGROUP_PARENT` 自动补齐未指定的 parent，TOML 中写明的路径优先。每次尝试单独建组，任务容器限额不变。归档校验核对配置、限额、CPU 计数、OOM 和 light 来源。组内出现 OOM kill 会将执行标为 oom_killed，取消和超时状态优先。
 
-独立原生入口 `art-light NEW_DIR 1000 --cgroup -- PROGRAM [ARG...]` 在 exec 前入组并核验，周期读取目标和后代合计的 memory.current、cpu.stat。interval=0 仍核验组并读取终态。报告中 memory_peak_bytes 是独立组的内核高水位，不可用为 null，cpu_us 和 oom_kill 是整组终态。observer_peak_rss_bytes、observer_cpu_ns 仅计原生读取器，sampler_cpu_ns 是采样循环内读取和写入的 CPU 子集，written_bytes 只计样本。周期数据约每 5 秒刷新一次，正常退出时再次刷新。报告缺失、errors 非零或子组清理失败都不能当作成功。PID 模式不统计后代。
+独立原生入口 `art-light NEW_DIR 200 --cgroup -- PROGRAM [ARG...]` 在 exec 前入组并核验，周期读取目标和后代合计的 memory.current、cpu.stat。interval=0 仍核验组并读取终态。报告中 memory_peak_bytes 是独立组的内核高水位，不可用为 null，cpu_us 和 oom_kill 是整组终态。observer_peak_rss_bytes、observer_cpu_ns 仅计原生读取器，sampler_cpu_ns 是采样循环内读取和写入的 CPU 子集，written_bytes 只计样本。周期数据约每 5 秒刷新一次，正常退出时再次刷新。报告缺失、errors 非零或子组清理失败都不能当作成功。PID 模式不统计后代。
 
 离线窗口的 cpu_delta_us 只取首尾完整观测点之差，cpu_mean_cores 为该增量除以观测跨度，点不足、计数缺失或回退时为空。常驻校准的 episode 是一批查询，对应请求延迟另存于 rpc.json，不计为模型任务。毫秒级调用可能没有采样点。

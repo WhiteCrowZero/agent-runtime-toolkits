@@ -89,7 +89,7 @@ uv run --locked agent-runtime-toolkits harness run configs/harnesses/openhands.t
 
 Pi 的原生会话和退出原因见 `instances/pi/native/session.jsonl` 和 `exit.json`。工具、运行限制及验证说明见[接入指南](docs/harness-integration.md#pi-coding-agent)。
 
-三套 Harness 的默认配置都会采集主机进程树的 PSS、USS、RSS 构成与 swap，监听任务容器 Docker exec 事件，并在每次工具调用前后另取 cgroup 快照。新运行的 `instances/<instance_id>/` 按用途分组。
+三套 Harness 默认使用 standard。每 200 ms 记录 Harness 的 CPU、内存和容器核心计数，每 2 秒读取整机、进程树 PSS、USS、RSS 构成、swap 及容器明细。Docker exec 事件独立监听，每次工具调用前后另取完整 cgroup 快照。新运行的 `instances/<instance_id>/` 按用途分组。
 
 - `trace/` 中，`events.jsonl` 统一保存时间、状态和错误。模型、上下文和工具明细各存一处。分析工具时，从 `tool-calls.jsonl` 按 `event_id` 关联执行区间。
 - `resources/` 的 `container.json` 一次记录启动时读到的容器限额。周期样本、终态和工具快照只采动态指标。用调用行的 `before_snapshot_id` 和 `after_snapshot_id` 对应快照行的 `snapshot_id`。
@@ -184,7 +184,7 @@ ART_TEST_3X2_DOCKER=1 .venv/bin/python -m unittest discover -s tests -p test_thr
 
 ### 采集档位和回放
 
-外部 Harness 默认使用 `standard`。基础档 `basic` 记录整机和容器，标准档再记录主机进程树、模型与工具，`diagnostic` 增加逐核和逐进程诊断。仅在测扰动时用 `off` 关闭常驻采样。各档均核验任务容器限额。可在 Harness TOML 根部设置 `collection_profile` 和 `collection_interval_ms`，单题用 `--profile`、`--interval-ms` 覆盖。
+外部 Harness 默认使用 `standard`。轻量档 `light` 只记录 Harness 快速计数。基础档 `basic` 记录整机和容器。标准档合并这些来源并按开销分频，另有进程树、模型与工具观测。`diagnostic` 全频采集明细并增加逐核和逐进程诊断。仅在测扰动时用 `off` 关闭常驻采样。各档均核验任务容器限额。可在 Harness TOML 根部设置 `collection_profile` 和 `collection_interval_ms`，单题用 `--profile`、`--interval-ms` 覆盖。
 
 **只复跑工具。** 对可信的新运行，先看 `result.json` 的 `coverage.trace.tool_replay.eligible` 和 `reasons`。标准或诊断档的插件会保存执行参数和可能含文件内容的 stdin，请只用于允许留存的任务。无需提前录制模型响应。把下方的引用换成原运行的 `reference`。
 
@@ -345,17 +345,17 @@ recordings = [
 ### 独立轻量采集（Linux）
 
 ```bash
-.venv/bin/python -m agent_runtime_toolkits.collectors --output /tmp/art-example --interval-ms 1000 -- sleep 3
+.venv/bin/python -m agent_runtime_toolkits.collectors --output /tmp/art-example --interval-ms 200 -- sleep 3
 ```
 
-输出目录须不存在。该命令只跟踪根 PID，可用 `--interval-ms 0` 作为运行器参照。外部 Harness 执行器也支持 `--profile light --interval-ms 1000`，按配置可采独立 cgroup。light 不请求同步快照或模型插桩。扰动脚本增加 light1000 对照。详见[数据契约](docs/data-contract.md#11-轻量采样)。
+输出目录须不存在。该命令只跟踪根 PID，可用 `--interval-ms 0` 作为运行器参照。外部 Harness 执行器也支持 `--profile light --interval-ms 200`，按配置可采独立 cgroup。light 不请求同步快照或模型插桩。扰动脚本支持 light100、light200 和 light1000。详见[数据契约](docs/data-contract.md#11-轻量采样)。
 
 小内存设备可直接使用原生 Linux 读取器（内核支持 pidfd_open），运行时无需 Python。
 
 ```bash
 mkdir -p .build
 cc -O2 scripts/light_sampler.c -o .build/art-light
-.build/art-light /tmp/art-native 1000 -- sleep 3
+.build/art-light /tmp/art-native 200 -- sleep 3
 ```
 
 两种入口均使用新目录，保持子进程退出码。原生版报告另有 errors，分析前检查为零并核对样本数。只统计根 PID，无法反映独立工作进程或多进程总量。
@@ -368,8 +368,19 @@ cc -O2 scripts/light_sampler.c -o .build/art-light
 mkdir -p .build runs
 cc -O2 -Wall -Wextra -Werror scripts/light_sampler.c -o .build/art-light
 scripts/with_cgroup.sh .venv/bin/python scripts/measure_gateway.py --reader .build/art-light --output runs/rpc
-.venv/bin/python -m agent_runtime_toolkits.collectors.analyze --samples runs/rpc/0-1000/light.jsonl --events runs/rpc/0-1000/spans.jsonl
-scripts/with_cgroup.sh .venv/bin/python scripts/measure_overhead.py --harness pi --variants off light1000 standard200 --pairs 1
+.venv/bin/python -m agent_runtime_toolkits.collectors.analyze --samples runs/rpc/0-200/light.jsonl --events runs/rpc/0-200/spans.jsonl
+scripts/with_cgroup.sh .venv/bin/python scripts/measure_overhead.py --harness pi --variants off light200 standard200 --pairs 1
 ```
 
-其他本地程序可用 `scripts/with_cgroup.sh .build/art-light runs/target 1000 --cgroup -- PROGRAM`。独立模式不启用 Docker。资源边界和回执见[数据契约](docs/data-contract.md#15-linux-常驻采集与校准)。
+其他本地程序可用 `scripts/with_cgroup.sh .build/art-light runs/target 200 --cgroup -- PROGRAM`。独立模式不启用 Docker。资源边界和回执见[数据契约](docs/data-contract.md#15-linux-常驻采集与校准)。
+
+### ZeroClaw 与 PicoClaw 的常驻对照
+
+使用上面编译的原生读取器和已经构建的两个 Gateway。默认二进制位于 `../harnesses/zeroclaw/target/release/zeroclaw` 与 `../harnesses/picoclaw/build/picoclaw-linux-amd64`。脚本使用独立临时 HOME、回环端口、无模型健康查询，不加载个人配置。
+
+```bash
+scripts/with_cgroup.sh .venv/bin/python scripts/measure_claws.py --output runs/claws --pairs 5 --idle-seconds 1.5
+.venv/bin/python scripts/claw_report.py runs/claws
+```
+
+每轮依次测两个 Gateway，轮换 off、light1000、light200、light100 和 standard200。默认每次两轮各 300 个 HTTP 请求。输出目录须不存在。看 `summary.json` 中的配对请求延迟和请求批次耗时变化，读数边界见[实验方法](docs/experiment-method.md#9-轻量-gateway-的-http-对照)。standard200 在此仅启动主机采集模块。真实 SDK、工具和容器的联合开销请用上一节的回放实验测量。

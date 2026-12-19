@@ -71,8 +71,8 @@ CPU 时间可以跨核累加。阶段在时间上重叠时，使用区间交集�
 
 1. 在 `trace/tool-calls.jsonl` 选取 `tool=edit`。用同一次运行、同一实例的 `event_id` 查 `trace/events.jsonl` 中的执行区间。用 `turn_id` 和 `request_id` 回查模型请求。重复的 `tool_call_id` 不能单独定位一次执行。
 2. 按 `before_snapshot_id` 和 `after_snapshot_id` 查 `resources/tool-snapshots.jsonl`，核验两条记录的 `tool_event_id`。以执行事件 ID 为 `parent_event_id` 查 Docker exec。这次编辑对应两次 exec，合计为一次工具执行。
-3. 读取 `resources/container-samples.jsonl`，按 `periodic_sample_lines` 从 1 开始取行，检查进程的 PID 和 `start_ticks`。容器按 UTC 映射，时钟误差未知时保留不确定性。
-4. 对主机单调时钟事件，用 `origin_t.start_ns` 和 `origin_t.end_ns` 选取 `resources/host-samples.jsonl` 和运行根目录 `system.jsonl` 中的点。复算内存窗口时要包含整个读取区间。短命工具可能没有周期点，此时保留空集并检查前后快照。
+3. 读取 `resources/container-samples.jsonl`，按 `periodic_sample_lines` 从 1 开始取行，core 行检查 cgroup.procs，full 行检查进程的 PID 和 `start_ticks`。容器按 UTC 映射，时钟误差未知时保留不确定性。
+4. 对主机单调时钟事件，用 `origin_t.start_ns` 和 `origin_t.end_ns` 选取 `resources/light.jsonl`、`resources/host-samples.jsonl` 和运行根目录 `system.jsonl` 中的点。复算内存窗口时要包含整个读取区间。短命工具可能没有周期点，此时保留空集并检查前后快照。
 5. 用 `result.json` 的 `coverage.collection`、`coverage.trace.issues` 和根目录 `collector.jsonl` 检查来源、间隙和缺失原因。整机读数包含其他进程，容器也可能存在并行工作。仅凭区间重叠无法将计数增量全部归给该工具。
 
 ## 7. 区分框架开销和工具负载
@@ -86,3 +86,12 @@ CPU 时间可以跨核累加。阶段在时间上重叠时，使用区间交集�
 使用 [README 的常驻对照](../README.md#linux-上的临时委派和常驻对照)。目标组包含 Pi 和继承该组的后代。Python 驱动与 C 读取器在目标组外，读取器的 RSS 不含驱动、systemd 或离线分析。两档均由同一原生程序启动，各自新建目标组，0 档只保留起止和内核累计量。多对实验按对交换运行顺序。一次初始化查询不计入请求延迟，之后每轮顺序发送固定数量的 get_state，延迟取写入前至收到完整响应行，包含本机管道和调度耗时。每次只保留时间，不保存响应正文。
 
 所有进程退出后，measure_gateway.py 对非零档的样本数量、最大间隔、覆盖率、字节数和来源进行复核，在各自目录写入 analysis.json。优先看四段 idle 的原始变化、末段基线与 CPU。请求突发可能短于采样间隔，不能把空窗口当成零开销。该实验验证长驻进程采集，未覆盖推理和真实工具请求。与真实 Gateway 的网络监听、并发会话、常驻插件和长时泄漏实验分开解释。
+
+## 9. 轻量 Gateway 的 HTTP 对照
+
+在空闲 Linux 虚拟机按 [README](../README.md#zeroclaw-与-picoclaw-的常驻对照) 运行。每次用同一原生读取器在新委派组启动真实二进制，初始化一次 GET /health，再交替空闲与串行请求，末尾空闲后由驱动发出 SIGTERM。ZeroClaw 可能返回 143，PicoClaw 可正常退出。配置只监听 127.0.0.1，PicoClaw 使用 --allow-empty。该实验不评估工具正确率、模型吞吐或并发服务容量。
+
+- off 只做起止记账。light1000、light200、light100 由 C 读取器分别每 1 秒、200 ms、100 ms 读取目标组 CPU 和内存。standard200 使用相同的启动器并关闭 C 周期采样，待服务就绪后在单独 Python 进程运行 HarnessSession 的主机部分。采样线程与请求驱动不共用解释器。此处没有任务容器、Docker 事件、SDK 插件或 eBPF。
+- journal.jsonl 每次一行。report.json 记录 C 读取器和被测组，host.json 记录 Python 进程和各采样源。standard200 的顶层 interval_ms=0 指 C 读取器，实际间隔在 host.json。periodic_cpu_ns 为采样循环或采集线程 CPU，已含后台复查。observer_cpu_ns 和 observer_peak_rss_bytes 只覆盖原生程序。python_cpu_ns 和 python_peak_rss_bytes 包含标准档解释器、导入和汇总，线程 CPU 已在进程内。请求驱动、systemd、文件缓存等另计。不同进程的峰值不能直接相加。
+- spans.jsonl 保存空闲和请求批次，latency.json 保存逐请求时间，从发送前到完整读取响应体为止。burst_ns 统计请求批次总耗时，含响应校验，不含启动和固定空闲。各档按相同 Harness、pair 和请求数与 off 配对，逐对计算相对变化，再取中位数。median_ns、p95_ns 分别是每次运行的中位数和最近秩 P95，medians 为跨运行的中位数。没有预热轮剔除。每轮轮换档位顺序，减少顺序效应。
+- claw_report.py 复读采样、字节数、时钟间隙、请求和回执。min_coverage 取所有采集源中最低覆盖率，max_gap_ns 取快速计数最大间隙，bursts_with_samples 是有完整快速样本的批次数。短请求仍可能落在两个采样点之间。重复使用已有目录或出现失败时脚本会退出，分析前核对预期轮数。

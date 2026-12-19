@@ -6,6 +6,54 @@
 
 下方“历史运行记录”保留当时的命令和结果，旧 CLI 和当时的计划状态只适用于对应记录。当前实现见 [README](../README.md) 和 [实现说明](implementation-spec.md)。
 
+## 2026-12-19 · ZeroClaw 和 PicoClaw 的真实 Gateway 对照
+
+Ubuntu 24.04、2 vCPU、约 3.8 GiB RAM。ZeroClaw 0.9.1（656326907），PicoClaw nightly-50（bbf6893c）。使用 cgroup v2 临时委派和本地回环接口。旧标准档以 c2bdb6b 测量，新主机采样以 24593ef 测量，fd156d4 复核原始文件并测试容器。两次实验串行，未使用外部模型。虚拟机上的原始记录在 `/home/user/art-claws.dgjjpI/before` 和 `after`。运行方式见[实验方法](experiment-method.md#9-轻量-gateway-的-http-对照)。
+
+```bash
+scripts/with_cgroup.sh .venv/bin/python scripts/measure_claws.py --output "$E/before" --pairs 5 --variants off standard200 --idle-seconds 1.5
+scripts/with_cgroup.sh .venv/bin/python scripts/measure_claws.py --output "$E/after" --pairs 5 --idle-seconds 1.5
+.venv/bin/python scripts/claw_report.py "$E/after"
+```
+
+每次初始化后，三段 1.5 秒空闲间穿插两批各 300 个 GET /health。优化前 20 次、优化后 50 次，合计 42,000 个计时请求。每行五次试跑，CPU 和样本字节取中位数，耗时变化分别相对该版同轮 off 计算后取中位数。以两批请求总耗时为主，排除固定空闲。标准档仅加载主机侧采集模块，原生档直接由 C 读取器采样。
+
+| Gateway | 档位 | 周期采集 CPU ms | 样本字节 | 请求批次耗时变化 | 请求 P95 变化 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ZeroClaw | 旧 standard200 | 1389.75 | 99959 | +2.67% | +27.84% |
+| ZeroClaw | 新 standard200 | 153.37 | 13653 | +1.43% | +2.97% |
+| ZeroClaw | light1000 | 1.55 | 860 | +2.60% | +8.60% |
+| ZeroClaw | light200 | 6.06 | 3695 | −0.81% | −0.32% |
+| ZeroClaw | light100 | 12.39 | 7514 | +5.37% | +13.58% |
+| PicoClaw | 旧 standard200 | 1543.53 | 110347 | +13.14% | +41.93% |
+| PicoClaw | 新 standard200 | 206.53 | 17290 | +4.16% | +12.50% |
+| PicoClaw | light1000 | 1.65 | 862 | +2.18% | +9.75% |
+| PicoClaw | light200 | 6.98 | 4076 | +2.44% | +4.84% |
+| PicoClaw | light100 | 13.57 | 8156 | +1.65% | +3.00% |
+
+所有周期源按自身周期计算的覆盖率均为 100%。light200 的最大间隔分别为 203.0 和 202.8 ms，两者各 10 批均有完整点。light1000 在 PicoClaw 有 2 批空窗。light100 的采样 CPU 和写入量约为 light200 的两倍。建议常驻测量优先选 200 ms，短窗口再加密。仅五组配对，分开两轮实验的主机状态可能变化，负值不能解释为加速。单批有采样点也无法观察每个毫秒级请求的峰值。
+
+标准档主机采集线程 CPU 中位数分别降低约 89% 和 87%。包含解释器启动和汇总的独立 Python 观察进程 CPU 中位数从 2005.16、2145.69 ms 降到 740.66、769.05 ms。峰值 RSS 仍约 24.95 MiB。light200 原生读取器的全进程 CPU 中位数为 42.68、46.29 ms，约占单核 0.72%、0.71%，峰值 RSS 均约 1.90 MiB。它的采样循环 CPU 已包含在内。两种档位的观察成本都不含 HTTP 驱动。light200 下目标组的 memory.peak 中位数为 7.54、7.95 MiB，组记账与进程 RSS 口径不同。
+
+### 容器工具链路复核
+
+fd156d4 下用 `scripts/with_cgroup.sh .venv/bin/python "$E/sdk.py" "$D"` 调用 measure_overhead.trial 和 observer_report.report。D 为上一轮 SDK 录制根目录，E 为本次 Gateway 根目录。按 standard200、light200、off 顺序复用同一 Harness 先前的 touch 录制，Pi 另用 reverse.py 反序复核 off、standard200。临时脚本保留在虚拟机。新建录制的标准入口为 `scripts/with_cgroup.sh .venv/bin/python scripts/measure_overhead.py --harness pi --variants off light200 standard200 --pairs 1`。表中每格一次，不能直接用不同批次的时间差估计稳定扰动。
+
+| Harness | 档位 | 墙钟秒 | 周期采集 CPU ms | 周期来源字节 |
+| --- | --- | ---: | ---: | ---: |
+| Pi | standard200 | 41.690 | 2407.91 | 140530 |
+| Pi | light200 | 33.312 | 134.79 | 20107 |
+| Pi | off | 33.535 | 0 | 0 |
+| OpenHands | standard200 | 32.447 | 2023.95 | 123191 |
+| OpenHands | light200 | 28.866 | 121.44 | 17310 |
+| OpenHands | off | 28.120 | 0 | 0 |
+
+首轮标准档各有一次工具执行、一对独立快照和两条上下文。Pi、OpenHands 的容器采样分别为 20 个核心点加 3 个完整点、35 个核心点加 4 个完整点。各来源和容器明细覆盖率均为 100%。容器读取器进程 CPU 分别为 1110.83、1136.04 ms，快照等待合计约 63、62 ms。run_wall_ns 从 Docker 信息查询前开始，到监督结束为止，不含末尾容器核验、清理与封存。放行到监督结束按 standard200、light200、off 顺序分别为 Pi 3.815、3.070、3.072 秒，OpenHands 7.030、6.198、6.423 秒。首轮标准档相对 off 墙钟分别增加 24.3% 和 15.4%，不能据此认定已达到 10% 的扰动目标。
+
+Pi 反序的 off 为 34.166 秒，standard200 为 33.804 秒，墙钟相对差 −1.1%。放行后分别为 3.126 和 3.301 秒。标准档周期 CPU 2094.84 ms，周期输出 122239 B。两轮墙钟差变化较大，无法隔离顺序和启动波动的影响。8 次 SDK 回放的任务验收、请求匹配和归档复核均通过。未做五对完整 SDK 扰动验收或留出任务评估。
+
+WSL 执行 `.venv/bin/python -m unittest discover -s tests` 共 152 项，133 项通过，19 项按条件跳过。虚拟机执行 `scripts/with_cgroup.sh .venv/bin/python -m unittest discover -s tests -p 'test_collec*.py'`，45 项全过。最终入口另用 `--variants off light200 standard200 --pairs 1 --rounds 1 --burst 20 --idle-seconds 0.6` 检查两个 Gateway 的自动汇总，六次均通过，未混入上表。
+
 ## 2026-12-19 · Linux 真实委派与常驻采集复测
 
 Ubuntu 24.04，内核 6.8，systemd 255，2 vCPU，约 3.8 GiB RAM。以普通用户启动临时委派服务，分别核对观察进程、被测组与 Docker 任务容器。未修改系统级控制器配置。代码版本 de8bec4 用于初测，c81e7ab 修复启动竞态，444cbf1 更新常驻校准。复现实验的入口见 [README](../README.md#linux-上的临时委派和常驻对照)。
