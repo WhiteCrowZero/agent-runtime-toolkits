@@ -113,3 +113,21 @@ class LightTests(unittest.TestCase):
             sample_light(None, data, Stop(), 1000, root)
             self.assertEqual([(r["cpu_us"], r["memory_current_bytes"])
                               for r in map(json.loads, data.read_text().splitlines())], [(135, 7123), (140, 7456)])
+
+    def test_gateway_recomputes_quality(self):
+        from scripts.measure_gateway import analyze_run
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            samples = root / "light.jsonl"
+            samples.write_text("".join(json.dumps(dict(t_mono_ns=i*10**9, memory_current_bytes=500,
+                               cpu_us=i*200, read_duration_ns=100, scope="cgroup_v2"))+"\n" for i in range(3)))
+            (root/"spans.jsonl").write_text(json.dumps(dict(phase="idle", start_mono_ns=0, end_mono_ns=3*10**9)))
+            (root/"report.json").write_text(json.dumps(dict(window_start_ns=0, window_end_ns=3*10**9,
+                                             interval_ms=1000, samples=3, written_bytes=samples.stat().st_size,
+                                             max_gap_ns=10**9)))
+            analyze_run(root)
+            report = json.loads((root/"analysis.json").read_text())
+            self.assertEqual(report["lifecycle"]["phases"][0]["baseline"]["bytes"], 500)
+            samples.write_text("")
+            with self.assertRaises(ValueError):
+                analyze_run(root)

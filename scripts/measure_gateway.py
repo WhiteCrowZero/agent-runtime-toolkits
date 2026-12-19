@@ -26,15 +26,24 @@ def run(binary, pi, path, interval, seconds, rounds, burst):
         begin = clock()
         proc.stdin.write(b'{"type":"get_state"}\n')
         proc.stdin.flush()
-        if not select.select([proc.stdout], [], [], 45)[0]:
-            raise TimeoutError("Pi RPC timed out")
-        line = proc.stdout.readline()
-        if not line:
-            raise RuntimeError("Pi RPC closed before response")
+        # Exactly one outstanding query. Read chunks, not individual bytes
+        # from an unbuffered pipe, and apply the timeout to the entire frame.
+        line = bytearray()
+        while not line.endswith(b"\n"):
+            remaining = 45 - (clock() - begin) / 1e9
+            if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+                raise TimeoutError("Pi RPC timed out")
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                raise RuntimeError("Pi RPC closed before response")
+            line.extend(chunk)
+            if len(line) > 1024 * 1024:
+                raise RuntimeError("Unexpected Pi RPC frame size")
+        elapsed = clock() - begin
         packet = json.loads(line)
         if not packet.get("success") or packet.get("command") != "get_state":
             raise RuntimeError("Unexpected Pi RPC response")
-        return clock() - begin
+        return elapsed
 
     def idle():
         begin = clock()
@@ -65,10 +74,31 @@ def run(binary, pi, path, interval, seconds, rounds, burst):
         raise RuntimeError(f"Reader or RPC process failed ({status})")
     (path / "spans.jsonl").write_text("".join(json.dumps(s) + "\n" for s in spans))
     report = json.loads((path / "report.json").read_text())
+    if report["errors"] or report["scope"] != "cgroup_v2" or report["oom_kill"]:
+        raise RuntimeError("Invalid gateway accounting")
     result = dict(report, rpc_count=len(latency), rpc_median_ns=statistics.median(latency),
                   rpc_p95_ns=sorted(latency)[(len(latency)*95 - 1)//100])
     (path / "rpc.json").write_text(json.dumps(dict(result, latency_ns=latency)) + "\n")
     print(path.name, json.dumps(result), flush=True)
+
+
+def analyze_run(path):
+    # Import the analysis dependencies only once all measured processes have exited.
+    from agent_runtime_toolkits.collectors.lifecycle import MemorySeries, lifecycle
+    from agent_runtime_toolkits.collectors.light import summarize_light
+
+    metadata = json.loads((path / "report.json").read_bytes())
+    samples = path / "light.jsonl"
+    quality = summarize_light(samples, metadata["window_start_ns"], metadata["window_end_ns"],
+                              metadata["interval_ms"])
+    if (quality["samples"] != metadata["samples"] or quality["max_gap_ns"] != metadata["max_gap_ns"]
+            or samples.stat().st_size != metadata["written_bytes"] or quality["coverage"] < .95
+            or quality["max_gap_ns"] > metadata["interval_ms"] * 3_000_000
+            or quality["scope_identity"][0] != "cgroup_v2"):
+        raise ValueError("Gateway sample coverage or counters invalid")
+    spans = [json.loads(line) for line in (path / "spans.jsonl").read_bytes().splitlines()]
+    report = dict(quality=quality, lifecycle=lifecycle(spans, MemorySeries.load(samples)))
+    (path / "analysis.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
 
 
 def main():
@@ -89,6 +119,8 @@ def main():
         for interval in ((0, 1000) if n % 2 == 0 else (1000, 0)):
             run(args.reader.resolve(), args.pi.resolve(), root / f"{n}-{interval}", interval,
                 args.idle_seconds, args.rounds, args.burst)
+    for n in range(args.pairs):
+        analyze_run(root / f"{n}-1000")
 
 
 if __name__ == "__main__":
