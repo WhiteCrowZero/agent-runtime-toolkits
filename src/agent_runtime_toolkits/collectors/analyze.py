@@ -3,11 +3,12 @@ import argparse
 import json
 from pathlib import Path
 
+from .tools import tool_pipeline
 from .lifecycle import MemorySeries, lifecycle
 
 
 def analyze(events, memory):
-    return {"lifecycle": lifecycle(events, memory)}
+    return {"lifecycle": lifecycle(events, memory), "tools": tool_pipeline(events, memory)}
 
 
 def main():

@@ -276,3 +276,19 @@ coverage.trace.lifecycle 自动分析已有启动和放行窗口。没有显式 
 ```
 
 每条序列只用一种口径（根 RSS、组 memory.current 或完整进程树 PSS）。只计完全落入区间的读数。峰值是样本最大值。均值与 byte_seconds 在首尾样本间梯形积分，另报观测跨度与最大间隙，不能据稀疏点确认瞬时峰值。相邻同会话显式空闲区间至少两点，取中位数，结合 range_bytes 复核稳定性。任务额外内存=峰值−前空闲，残留=后空闲−前空闲，恢复比例=(峰值−后空闲)/额外内存，仅分母为正时计算。并发不拆分，残留可为负，不能直接判定泄漏。
+
+## 13. 工具全流程
+
+封存时生成 trace/tool-pipeline.json，独立 analyze 输出 tools。按原生区间建立索引，不额外执行工具或在工具线程等待。沿用上节时间字段。每次尝试使用独立 invocation_id，可用 parent_invocation_id 表示嵌套。原布局的执行 event_id 及显式 dispatch/observation 引用也可关联。模型给的 tool_call_id 可能重复，不作为唯一执行键。
+
+- inventory 接受 tool_discover、tool_register、tool_load、tool_expose 的区间，可记录 tool、tool_count、tool_definition_bytes 和内存窗口。数量是该事件报告值，不把重复加载当作新增工具。
+- invocations 支持 tool_parse、tool_validate、tool_queue、tool_dispatch、tool_execute、tool_transport、tool_backend、tool_format、tool_store、tool_skipped。可选 backend、worker_reused、cache_hit、argument_bytes、combined_output_bytes、observation_bytes、elided_bytes。first_observed 只表示本轨迹首次观察到该工具。
+- stage_ns 为同阶段区间并集，缺失或不完整为 null。不同阶段可能嵌套，不能相加。dispatch_before_ns 和 dispatch_after_ns 为包含执行区间的分派首尾差，含可能的快照等待，非纯 CPU 时间。mapped_exec_ns 单列 UTC 映射的 Docker 执行并集。批量格式化无唯一归属时计入 unlinked_spans，不按工具重复计时。stage_coverage 报告有完整计时的调用数。
+- 现有适配器只消费其已有证据。注册、传输、后端内部等阶段需要事件生产者提供，缺项不能当作零。独立分析可直接消费下列形式的原生转换结果。
+
+```jsonl
+{"phase":"tool_register","tool_count":8,"start_mono_ns":1,"end_mono_ns":5}
+{"phase":"tool_dispatch","invocation_id":"a1","start_mono_ns":10,"end_mono_ns":50}
+{"phase":"tool_execute","invocation_id":"a1","tool":"lookup","backend":"http","start_mono_ns":12,"end_mono_ns":45}
+{"phase":"tool_format","invocation_id":"a1","observation_bytes":24,"start_mono_ns":50,"end_mono_ns":60}
+```

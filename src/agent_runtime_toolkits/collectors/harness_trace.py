@@ -10,6 +10,7 @@ import re
 
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.collectors.attribution import annotate_memory, link_contexts, memory_windows
+from agent_runtime_toolkits.collectors.tools import tool_pipeline
 from agent_runtime_toolkits.collectors.lifecycle import MemorySeries, lifecycle
 from agent_runtime_toolkits.collectors.quality import trace_quality
 from agent_runtime_toolkits.replay.steps import eligibility
@@ -279,13 +280,6 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     windows = memory_windows(events)
     annotate_memory(events + windows, control / "host-samples.jsonl", anchor["t_mono_ns"])
     _link_samples(calls, groups["tool_execute"], control / "samples.raw.jsonl", utc_ns, issues, task_pid)
-    for name, records in (("events", events), ("tool-calls", calls),
-                          ("model-requests", requests), ("context-snapshots", contexts)):
-        with archive.jsonl(f"{prefix}/trace/{name}.jsonl") as append:
-            for row in records:
-                append({"schema_version": 1, "run_id": archive.run_id, "instance_id": instance, **row})
-    proposed = Counter((r["turn_id"], key) for r in groups["parse_actions"] for key in r.get("tool_call_ids", []))
-    observed = Counter((r["turn_id"], r["tool_call_id"]) for r in calls)
     series = MemorySeries()
     for path in (control.parent / "resources/light.jsonl", control / "host-samples.jsonl"):
         if path.is_file():
@@ -294,6 +288,15 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
             except (OSError, ValueError, TypeError, KeyError):
                 issues.append("invalid_lifecycle_samples")
             break
+    pipeline = tool_pipeline(events, series, calls)
+    archive.write_json(f"{prefix}/trace/tool-pipeline.json", pipeline)
+    for name, records in (("events", events), ("tool-calls", calls),
+                          ("model-requests", requests), ("context-snapshots", contexts)):
+        with archive.jsonl(f"{prefix}/trace/{name}.jsonl") as append:
+            for row in records:
+                append({"schema_version": 1, "run_id": archive.run_id, "instance_id": instance, **row})
+    proposed = Counter((r["turn_id"], key) for r in groups["parse_actions"] for key in r.get("tool_call_ids", []))
+    observed = Counter((r["turn_id"], r["tool_call_id"]) for r in calls)
     memory = _host_coverage(control / "host-samples.jsonl", issues)
     if memory["host_process_observations"] and not memory["host_full_memory_observations"]:
         issues.append("host_memory_unavailable")
@@ -314,6 +317,7 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
         issues.append("missing_context")
     return {
         **({"_tool_replay_reasons": eligibility(calls,groups["tool_execute"])} if instance != "tool-worker" else {}),
+        "tool_pipeline": {k: v for k, v in pipeline.items() if k not in ("inventory", "invocations")},
         "memory_windows": windows,
         "lifecycle": lifecycle(events + windows, series),
         "field_quality": trace_quality(requests, contexts, calls),
