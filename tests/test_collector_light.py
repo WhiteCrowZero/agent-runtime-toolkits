@@ -1,0 +1,69 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from agent_runtime_toolkits.archive.store import RunArchive
+from agent_runtime_toolkits.collectors.harness_session import HarnessSession
+from agent_runtime_toolkits.collectors.light import summarize_light
+
+
+class LightTests(unittest.TestCase):
+    def test_no_docker_no_plugin_no_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = RunArchive.create(Path(tmp), "meter", [])
+            session = HarnessSession(archive, "pi", Path(tmp), None, 10, [], "light", True)
+            session.start_host(os.getpid())
+            time.sleep(.08)
+            session.finish()
+            sources = session.sources
+            self.assertFalse(sources.detailed or sources.plugin or sources.periodic)
+            self.assertEqual(list(sources.workers), ["light"])
+            report = sources.report(None, None, None, time.monotonic_ns(), None, None)
+            self.assertEqual(report["required"], ["light"])
+            receipt = json.loads((archive.path / "collector.jsonl").read_text())
+            self.assertEqual(receipt["scope_identity"][:2], ["root_pid", os.getpid()])
+            self.assertGreater(receipt["measured"], 1)
+            self.assertGreater(receipt["collector_cpu_ns"], 0)
+
+    def test_reuse_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"stream"
+            path.write_text("".join(json.dumps(dict(scope="root_pid", pid=4, start_ticks=n, t_mono_ns=n,
+                                                      read_duration_ns=0, cpu_us=0, rss_bytes=0))+"\n" for n in (1,2)))
+            with self.assertRaises(ValueError):
+                summarize_light(path, 0, 10, 1)
+
+    def test_standalone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for interval in (0, 20):
+                path = Path(tmp)/str(interval)
+                proc = subprocess.run([sys.executable, "-m", "agent_runtime_toolkits.collectors", "--output",
+                                       str(path), "--interval-ms", str(interval), "--", sys.executable, "-c",
+                                       "import time; time.sleep(.1); raise SystemExit(7)"])
+                self.assertEqual(proc.returncode, 7)
+                report = json.loads((path/"report.json").read_text())
+                self.assertEqual((path/"light.jsonl").exists(), interval != 0)
+                self.assertGreater(report["observer_peak_rss_bytes"], 0)
+                if interval:
+                    self.assertGreater(report["samples"], 0)
+
+    def test_native_reader(self):
+        import shutil
+        if not shutil.which("cc") or not sys.platform.startswith("linux"):
+            self.skipTest("Linux C compiler required")
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "light"
+            subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "scripts/light_sampler.c",
+                            "-o", str(binary)], check=True)
+            path = Path(tmp) / "native"
+            subprocess.run([binary, path, "20", "--", "sleep", ".12"], check=True)
+            report = json.loads((path/"report.json").read_text())
+            self.assertEqual(report["errors"], 0)
+            summary = summarize_light(path/"light.jsonl", report["window_start_ns"], report["window_end_ns"], 20)
+            self.assertEqual(summary["samples"], report["samples"])
+            self.assertGreater(summary["samples"], 1)

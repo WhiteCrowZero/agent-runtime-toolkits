@@ -184,7 +184,7 @@ class Attempt:
             self.process = subprocess.Popen(command, cwd=self.source.path, env=env, stdout=stdout, stderr=stderr,
                                             start_new_session=True)
             self.launch_ns = time.monotonic_ns()
-        self.session.start_host(self.process.pid)
+        self.session.start_host(self.process.pid, self.scope.folder)
 
     def try_release(self, since, deadline):
         self.handle = self.environment.acquire()
@@ -252,12 +252,15 @@ class Attempt:
         if self.process is not None and self.exit_code is None:
             _terminate(self.process)
             self.exit_code = self.process.returncode
+        self.session.sources.stop.set()
         self.finished_ns = time.monotonic_ns()
         self.end_utc_ns = time.time_ns()
         self.runner_cpu_ns = time.process_time_ns() - self.runner_cpu_start
         try:
-            self.scope.close()
-            self.session.finish()
+            try:
+                self.session.finish()
+            finally:
+                self.scope.close()
             if self.session.oom_killed and self.execution not in ("timeout", "cancelled"):
                 self.execution = "oom_killed"
             try:
@@ -319,7 +322,7 @@ class Attempt:
             trace["tool_replay"] = {"eligible": not reasons, "reasons": sorted(set(reasons))}
 
         warmup = bool(self.batch and self.batch["warmup"])
-        eligible = (not self.tools and self.session.sources.periodic and not warmup and not self.task.smoke and self.execution == "completed"
+        eligible = (not self.tools and (self.session.sources.periodic or self.session.sources.light) and not warmup and not self.task.smoke and self.execution == "completed"
                     and self.validation == "passed" and complete)
         result = {
             "schema_version": 1, "execution_status": self.execution, "validation_status": self.validation,

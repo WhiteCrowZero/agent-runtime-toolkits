@@ -341,3 +341,21 @@ recordings = [
 ```
 
 采集档 `minimal` 只读一次资源限额并记录轨迹，`basic` 以 200 ms 周期采样，`diagnostic` 以 50 ms 周期采样。归档将容器采集器的 CPU 时间、峰值 RSS 和原始周期样本分别记录。可直接依据封存的运行配置和样本开展后续分析。
+
+### 独立轻量采集（Linux）
+
+```bash
+.venv/bin/python -m agent_runtime_toolkits.collectors --output /tmp/art-example --interval-ms 1000 -- sleep 3
+```
+
+输出目录须不存在。该命令只跟踪根 PID，可用 `--interval-ms 0` 作为运行器参照。外部 Harness 执行器也支持 `--profile light --interval-ms 1000`，按配置可采独立 cgroup。light 不请求同步快照或模型插桩。扰动脚本增加 light1000 对照。详见[数据契约](docs/data-contract.md#11-轻量采样)。
+
+小内存设备可直接使用原生 Linux 读取器（内核支持 pidfd_open），运行时无需 Python。
+
+```bash
+mkdir -p .build
+cc -O2 scripts/light_sampler.c -o .build/art-light
+.build/art-light /tmp/art-native 1000 -- sleep 3
+```
+
+两种入口均使用新目录，保持子进程退出码。原生版报告另有 errors，分析前检查为零并核对样本数。只统计根 PID，无法反映独立工作进程或多进程总量。

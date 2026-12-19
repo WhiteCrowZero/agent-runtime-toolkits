@@ -13,6 +13,7 @@ from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.docker_exec import DockerExecMonitor
 from agent_runtime_toolkits.collectors.ebpf import KernelMonitor
 from agent_runtime_toolkits.collectors.harness_trace import collect_trace
+from agent_runtime_toolkits.collectors.light import sample_light
 from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
 from agent_runtime_toolkits.collectors.session import CollectionSession
 from agent_runtime_toolkits.runtimes.docker import (
@@ -127,8 +128,12 @@ class HarnessSession:
         self.limits_verified = self.terminal = False
         self.oom_killed = False
 
-    def start_host(self, pid: int):
+    def start_host(self, pid: int, group=None):
         self.host_pid = pid
+        if self.sources.light:
+            path = self.folder / "resources/light.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.sources.register("light", path, sample_light, pid, path, self.sources.stop, self.interval_ms, group)
         if self.sources.detailed:
             path = self.control / "host-samples.jsonl"
             self.sources.register("host", path, sample_process_tree, pid, path, self.sources.stop,
@@ -294,7 +299,7 @@ class HarnessSession:
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 coverage["trace"]["issues"].append("layout_organization_failed")
                 self.errors.append(f"Harness archive layout failed: {type(exc).__name__}")
-        actual = {"system": report["observed"].get("system", False),
+        actual = {"light": report["observed"].get("light", False), "system": report["observed"].get("system", False),
                   "container": measured > 0, "host": coverage["host_process_sampling"],
                   "docker_events": self.monitor is not None and not self.monitor.issues,
                   "plugin": bool(coverage["trace"].get("model_request_count") if expect_model else

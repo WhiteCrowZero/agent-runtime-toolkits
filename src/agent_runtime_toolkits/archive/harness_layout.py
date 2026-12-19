@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.collectors.ebpf import validate_event
+from agent_runtime_toolkits.collectors.light import summarize_light
 from agent_runtime_toolkits.collectors.quality import SampleQuality, trace_quality
 from agent_runtime_toolkits.config import validate_id
 
@@ -132,6 +133,12 @@ def verify_collection(folder, run_id, coverage):
     for name, seq in report["receipts"].items():
         if receipts[name]["seq"] != seq:
             raise ArchiveError("Invalid collector sequence")
+        if name == "light":
+            row = receipts[name]
+            actual = summarize_light(folder / "resources/light.jsonl", row["window_start_ns"],
+                                     row["window_end_ns"], row["interval_ms"])
+            if actual["coverage"] < .95 or any(row[k] != v for k, v in actual.items()):
+                raise ArchiveError("Invalid light observations")
         if name not in files:
             continue
         receipt = receipts[name]

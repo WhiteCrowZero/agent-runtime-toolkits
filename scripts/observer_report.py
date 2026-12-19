@@ -100,6 +100,7 @@ def measurements(data, row):
         released_ns=timing["end_mono_ns"] - timing["release_mono_ns"],
         host_observed_cpu_us=sum(host.values()) if host else None,
         host_sampled_pss_peak_bytes=peak,
+        light_sampled_peak_bytes=next((r["sampled_peak_bytes"] for r in collectors if r["source"] == "light"), None),
         container_cpu_us=cpu(last) - cpu(first),
         container_peak_bytes=int(last["files"]["memory.peak"]["text"])
         if "text" in last["files"]["memory.peak"]

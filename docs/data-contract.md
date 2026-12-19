@@ -252,3 +252,9 @@ pids_max = 128
 ```
 
 每次在父组下新建独立子组，启动器先入组再 exec，放行前核验 PID。原 resources 只约束任务容器。result.json 的 coverage.harness_resources 记录请求、子组读回值、起止计数、缺失原因、OOM kill 计数及清理失败 errno。更严格的祖先限额仍生效。组内包含继承该组的后代，不能据此区分进程内工具与本体。未配置时 scope=process_tree，verified=false。若仍有成员导致删除失败，保留路径且不判完整。
+
+## 11. 轻量采样
+
+外部 Harness 的 light 档在 resources/light.jsonl 记录单调时间、读取耗时、累计 cpu_us。已委派 cgroup 时记录 memory_current_bytes，否则仅记录根进程 RSS、PID 与 start_ticks。两种作用域独立，样本最大值不等于内核高水位。collector.jsonl 中 light 回执记录范围、完整度、最大间隙、采样线程 CPU 和写入量。verify 对完整归档重算。light 不启动标准档的进程树、整机、容器周期、Docker 事件、eBPF 或 SDK 插件，旧执行器仍保留容器限额及起止核验。原有档位不变。
+
+独立采集入口以新目录保存 light.jsonl 和 report.json，不加载实验器或 Docker。interval-ms=0 仅保留运行器基线，非零默认 1000。观察进程的峰值 RSS 和 CPU 含 Python 运行器，sampler_cpu_ns 是其子集。短命根进程可能没有有效点，缺失峰值保持 null。报告不保存命令和参数。

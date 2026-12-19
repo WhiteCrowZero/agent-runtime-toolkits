@@ -8,10 +8,11 @@ from threading import Event, Thread
 import psutil
 
 from agent_runtime_toolkits.archive.store import ArchiveError
+from agent_runtime_toolkits.collectors.light import summarize_light
 from agent_runtime_toolkits.collectors.quality import SampleQuality
 from agent_runtime_toolkits.collectors.system import sample_system
 
-PROFILES = ("off", "basic", "standard", "diagnostic")
+PROFILES = ("off", "light", "basic", "standard", "diagnostic")
 
 
 def summarize(path, issues, source, interval_ms, start, end, *, utc=False, diagnostic=False):
@@ -91,7 +92,8 @@ class CollectionSession:
         self.start_ns = None
         self.detailed = profile in ("standard", "diagnostic")
         self.plugin = self.detailed and plugin
-        self.periodic = profile != "off"
+        self.light = profile == "light"
+        self.periodic = profile not in ("off", "light")
 
     def register(self, name, path, target, *args, **kwargs):
         def run():
@@ -144,6 +146,8 @@ class CollectionSession:
         required = (["system", "container"] if self.periodic else []) + (
             ["host", "docker_events"] if self.detailed else []
         )
+        if self.light:
+            required.append("light")
         if self.plugin:
             required.append("plugin")
         with self.archive.jsonl("collector.jsonl") as append:
@@ -164,6 +168,15 @@ class CollectionSession:
                 )
 
             for name, (path, _) in self.workers.items():
+                if name == "light":
+                    if path.is_file():
+                        q = summarize_light(path, self.start_ns, end_ns, self.interval_ms)
+                        sources[name] = q
+                        if q["coverage"] < .95 or q["max_gap_ns"] > self.interval_ms * 3_000_000:
+                            self.issues.append("light_sampling_gap")
+                        emit(name, q["scope_identity"][0] if q["scope_identity"] else "unknown",
+                             "host_monotonic", self.cpu_ns.get(name), None, path.stat().st_size, q)
+                    continue
                 q = summarize(path, self.issues, name, self.interval_ms, self.start_ns, end_ns, diagnostic=self.profile == "diagnostic")
                 cpu = self.cpu_ns.get(name)
                 if name == "host" and self.audit_stats:

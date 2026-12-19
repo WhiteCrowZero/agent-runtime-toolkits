@@ -95,7 +95,7 @@ def load_harness_config(path: Path) -> HarnessConfig:
     if type(plugin) is not bool:
         raise ConfigError("observe_plugin must be boolean")
     profile = document.pop("collection_profile", "standard")
-    if profile not in ("off", "basic", "standard", "diagnostic"):
+    if profile not in ("off", "light", "basic", "standard", "diagnostic"):
         raise ConfigError("Invalid collection_profile")
     # Only accept limits the selected adapter can enforce.
     limits = {}

@@ -73,7 +73,7 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     mode.add_argument("--record", action="store_true", help="Record Chat Completions responses for public inputs")
     mode.add_argument("--replay", metavar="REFERENCE", help="Only replay this sealed Harness recording")
     harness_run.add_argument("--timing", choices=("immediate", "recorded"), default="immediate")
-    harness_run.add_argument("--profile", choices=("off", "basic", "standard", "diagnostic"))
+    harness_run.add_argument("--profile", choices=("off", "light", "basic", "standard", "diagnostic"))
     harness_run.add_argument("--interval-ms", type=int)
     harness_run.add_argument("--task", help="Override the configured smoke task")
     harness_run.add_argument("--workspace", type=Path, help="Use this task workspace directory")
