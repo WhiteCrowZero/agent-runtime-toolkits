@@ -10,6 +10,7 @@ import re
 
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.collectors.attribution import annotate_memory, link_contexts, memory_windows
+from agent_runtime_toolkits.collectors.lifecycle import MemorySeries, lifecycle
 from agent_runtime_toolkits.collectors.quality import trace_quality
 from agent_runtime_toolkits.replay.steps import eligibility
 
@@ -285,6 +286,14 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
                 append({"schema_version": 1, "run_id": archive.run_id, "instance_id": instance, **row})
     proposed = Counter((r["turn_id"], key) for r in groups["parse_actions"] for key in r.get("tool_call_ids", []))
     observed = Counter((r["turn_id"], r["tool_call_id"]) for r in calls)
+    series = MemorySeries()
+    for path in (control.parent / "resources/light.jsonl", control / "host-samples.jsonl"):
+        if path.is_file():
+            try:
+                series = MemorySeries.load(path, anchor["t_mono_ns"])
+            except (OSError, ValueError, TypeError, KeyError):
+                issues.append("invalid_lifecycle_samples")
+            break
     memory = _host_coverage(control / "host-samples.jsonl", issues)
     if memory["host_process_observations"] and not memory["host_full_memory_observations"]:
         issues.append("host_memory_unavailable")
@@ -306,6 +315,7 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     return {
         **({"_tool_replay_reasons": eligibility(calls,groups["tool_execute"])} if instance != "tool-worker" else {}),
         "memory_windows": windows,
+        "lifecycle": lifecycle(events + windows, series),
         "field_quality": trace_quality(requests, contexts, calls),
         "phase_union_ns": {phase: interval_union(rows) for phase, rows in groups.items() if rows},
         "plugin_snapshot_wait_ns": (sum(c["before_wait_ns"] + c["after_wait_ns"] for c in calls)

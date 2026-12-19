@@ -258,3 +258,21 @@ pids_max = 128
 外部 Harness 的 light 档在 resources/light.jsonl 记录单调时间、读取耗时、累计 cpu_us。已委派 cgroup 时记录 memory_current_bytes，否则仅记录根进程 RSS、PID 与 start_ticks。两种作用域独立，样本最大值不等于内核高水位。collector.jsonl 中 light 回执记录范围、完整度、最大间隙、采样线程 CPU 和写入量。verify 对完整归档重算。light 不启动标准档的进程树、整机、容器周期、Docker 事件、eBPF 或 SDK 插件，旧执行器仍保留容器限额及起止核验。原有档位不变。
 
 独立采集入口以新目录保存 light.jsonl 和 report.json，不加载实验器或 Docker。interval-ms=0 仅保留运行器基线，非零默认 1000。观察进程的峰值 RSS 和 CPU 含 Python 运行器，sampler_cpu_ns 是其子集。短命根进程可能没有有效点，缺失峰值保持 null。报告不保存命令和参数。
+
+## 12. 生命周期与连续任务
+
+coverage.trace.lifecycle 自动分析已有启动和放行窗口。没有显式 idle 和 episode 时不把模型等待、进程退出或任务容器放行当作空闲或会话结束。独立读取器可使用同机原生轨迹转换出的区间，离线运行
+
+```bash
+.venv/bin/python -m agent_runtime_toolkits.collectors.analyze --samples /tmp/art-native/light.jsonl --events /tmp/spans.jsonl
+```
+
+每行一个对象，phase 取 initialize、ready、session、idle、episode、session_destroy、shutdown 等，start_mono_ns 与 end_mono_ns 是同机单调时钟纳秒。每个运行实例单独分析，session_id 和 episode_id 用于区分会话和任务。示例中的时间仅示意。若事件已相对归档时间原点换算，传入 --anchor-ns 对样本减去同一原点。
+
+```jsonl
+{"phase":"idle","session_id":"s1","start_mono_ns":100,"end_mono_ns":200}
+{"phase":"episode","session_id":"s1","episode_id":"e1","start_mono_ns":200,"end_mono_ns":500}
+{"phase":"idle","session_id":"s1","start_mono_ns":500,"end_mono_ns":600}
+```
+
+每条序列只用一种口径（根 RSS、组 memory.current 或完整进程树 PSS）。只计完全落入区间的读数。峰值是样本最大值。均值与 byte_seconds 在首尾样本间梯形积分，另报观测跨度与最大间隙，不能据稀疏点确认瞬时峰值。相邻同会话显式空闲区间至少两点，取中位数，结合 range_bytes 复核稳定性。任务额外内存=峰值−前空闲，残留=后空闲−前空闲，恢复比例=(峰值−后空闲)/额外内存，仅分母为正时计算。并发不拆分，残留可为负，不能直接判定泄漏。
