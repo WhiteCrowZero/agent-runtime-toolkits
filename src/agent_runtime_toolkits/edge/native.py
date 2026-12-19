@@ -1,0 +1,80 @@
+"""Configuration for native agents using the task-scoped MCP endpoint."""
+import json
+
+
+def dsh(source, home, cfg, env):
+    env.update(DSH_HOME=str(home / ".dsh"), ART_LOCAL_KEY="local")
+    patch = home / "profile.yml"
+    profile = [
+        dict(id="agent-default-model", config=dict(provider="edge", model=cfg["model"])),
+        dict(id="session-title-llm", disabled=True),
+        dict(id="llm-pi-ai", config=dict(providers=dict(edge=dict(
+            apiKeyEnv="ART_LOCAL_KEY", api="openai-completions", baseURL=cfg["url"] + "/v1",
+            retryPolicy=dict(mode="normal", maxRetries=0), models=[dict(id=cfg["model"])])))),
+        dict(insert=[dict(id="edge-tools", name="@deepseek-ai/dsh-mcp-client",
+                          config=dict(serverName="edge", transport="streamable-http", url=cfg["url"] + "/mcp"))]),
+    ]
+    patch.write_text(json.dumps(profile))
+    return ["node", source / "apps/cli/lib/bin.js", "headless", "--patch", patch,
+            "--json", "--approval-policy", "never", cfg["prompt"]]
+
+
+def zero(source, home, cfg, env):
+    config = home / ".zeroclaw"
+    config.mkdir()
+    env["ZEROCLAW_CONFIG_DIR"] = str(config)
+    (config / "config.toml").write_text(f"""schema_version = 4
+[providers.models.custom.edge]
+api_key = "local"
+uri = "{cfg['url']}/v1"
+model = {json.dumps(cfg['model'])}
+native_tools = true
+
+[agents.edge]
+enabled = true
+model_provider = "custom.edge"
+risk_profile = "edge"
+runtime_profile = "edge"
+mcp_bundles = ["edge"]
+
+[runtime_profiles.edge.context_compression]
+enabled = true
+
+[risk_profiles.edge]
+allowed_tools = ["edge__workload"]
+auto_approve = ["edge__workload"]
+
+[[mcp.servers]]
+name = "edge"
+transport = "http"
+url = "{cfg['url']}/mcp"
+
+[mcp_bundles.edge]
+servers = ["edge"]
+""")
+    # The single-message CLI has no delta channel. The REPL does.
+    return [source / "target/release/zeroclaw", "agent", "-a", "edge", "-v"]
+
+
+def pico(source, home, cfg, env):
+    import secrets
+    import socket
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    token = secrets.token_hex(24)
+    config = home / ".picoclaw"
+    config.mkdir()
+    env["PICOCLAW_HOME"] = str(config)
+    stream = dict(enabled=True)
+    channel = dict(enabled=True, type="pico", settings=dict(token=token, streaming=stream))
+    model = dict(model_name="edge", model="openai/" + cfg["model"], api_keys=["local"],
+                 api_base=cfg["url"] + "/v1", streaming=stream)
+    server = dict(enabled=True, type="http", url=cfg["url"] + "/mcp", deferred=False)
+    settings = dict(version=3, model_list=[model], channel_list=dict(pico=channel),
+                    agents=dict(defaults=dict(model_name="edge", workspace=str(home / "workspace"))),
+                    gateway=dict(host="127.0.0.1", port=port), heartbeat=dict(enabled=False),
+                    tools=dict(exec=dict(enabled=False), mcp=dict(enabled=True, servers=dict(edge=server))))
+    (config / "config.json").write_text(json.dumps(settings))
+    (home / "client.json").write_text(json.dumps(dict(token=token, port=port, prompt=cfg["prompt"])))
+    return [source / "build/picoclaw-linux-amd64", "gateway", "--host", "127.0.0.1"]

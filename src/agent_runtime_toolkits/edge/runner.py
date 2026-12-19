@@ -1,0 +1,250 @@
+"""Serial Cartesian product of isolated native SDKs and workload processes."""
+from contextlib import contextmanager
+from itertools import product
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from uuid import uuid4
+
+from agent_runtime_toolkits.collectors.light import sample_light, summarize_light
+from agent_runtime_toolkits.collectors.scope import ResourceScope
+from agent_runtime_toolkits.harnesses.model import load_model
+from .gateway import Gateway, append, encode
+from .worker import WORKLOADS
+from . import native
+
+HERE = Path(__file__).resolve().parent
+HARNESSES = ("pi", "openhands", "nanobot", "oh-my-pi", "dsh", "zeroclaw", "picoclaw")
+SCHEMA = {"type": "object", "properties": {"action": {"type": "string"}},
+          "required": ["action"], "additionalProperties": False}
+
+
+def harness(name, source, home, cfg, env):
+    (home / "bridge.json").write_bytes(encode(cfg))
+    if name == "picoclaw":
+        return native.pico(source, home, cfg, env)
+    if name == "dsh":
+        return native.dsh(source, home, cfg, env)
+    if name == "zeroclaw":
+        return native.zero(source, home, cfg, env)
+    if name == "pi":
+        env.update(ART_PI_KEY="local", PI_OFFLINE="1", PI_CODING_AGENT_DIR=str(home / "pi"))
+        return ["node", "--import", "tsx", HERE / "bridge.mjs", name]
+    if name == "oh-my-pi":
+        env.update(OPENAI_API_KEY="local", OMP_DISABLE_UPDATE_CHECK="1")
+        bun = source / "bin/bun"
+        return [bun if bun.exists() else "bun", HERE / "bridge.mjs", name]
+    return [source / ".venv/bin/python", HERE / "bridge.py", name]
+
+
+def environment(home):
+    return dict(HOME=str(home), TMPDIR=str(home), PATH=os.environ["PATH"], LANG="C.UTF-8",
+                HF_HUB_OFFLINE="1", LITELLM_LOCAL_MODEL_COST_MAP="True", DO_NOT_TRACK="1",
+                PYTHONUNBUFFERED="1", PYTHONNOUSERSITE="1", NO_PROXY="127.0.0.1,localhost")
+
+
+def terminate(process):
+    if process.stdin and not process.stdin.closed:
+        process.stdin.close()
+    if process.poll() is None:
+        try:
+            process.wait(timeout=12 if process.stdout else 2)
+        except subprocess.TimeoutExpired:
+            pass
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+    if process.stdout:
+        process.stdout.close()
+
+
+@contextmanager
+def measured(role, cmd, cwd, env, folder, result):
+    parent = os.environ.get("ART_CGROUP_PARENT")
+    scope = ResourceScope({"parent": parent} if parent else None, role)
+    receipt = result[role + "_resources"] = scope.report
+    samples = folder / (role + ".jsonl")
+    stop = threading.Event()
+    process = sampler = None
+    with (folder / (role + ".log")).open("wb") as log:
+        try:
+            worker = role == "workload"
+            process = subprocess.Popen(scope.wrap(cmd), cwd=cwd, env=env, start_new_session=True,
+                                       stdin=subprocess.PIPE if worker or result["harness"] == "zeroclaw" else subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE if worker else log, stderr=log)
+            scope.await_join(process)
+            scope.verify(process.pid)
+            if not scope.folder:
+                receipt["scope"] = "root_pid"
+            start = time.monotonic_ns()
+
+            def observe():
+                cpu = time.thread_time_ns()
+                try:
+                    sample_light(process.pid, samples, stop, 200, scope.folder)
+                except Exception as exc:
+                    receipt["error"] = str(exc)
+                receipt["sampler_cpu_ns"] = time.thread_time_ns() - cpu
+
+            sampler = threading.Thread(target=observe)
+            sampler.start()
+            yield process
+        finally:
+            if process:
+                terminate(process)
+                receipt["exit_code"] = process.returncode
+            stop.set()
+            if sampler:
+                sampler.join()
+            scope.close()
+            if samples.exists():
+                receipt.update(summarize_light(samples, start, time.monotonic_ns(), 200))
+
+
+def timeout_handler(*args):
+    raise TimeoutError("Task time exhausted")
+
+
+def run(root, folder, name, workload, index, args, model, key):
+    folder.mkdir(mode=0o700)
+    result = dict(compaction_enabled=True, harness=name, workload=workload, index=index, ok=False,
+                  mode="live" if model else "fixed_sse", model=model.name if model else "gpt-4o",
+                  benchmark_scored=False, timeout_s=args.timeout, budget_usd=args.budget,
+                  start_ns=time.monotonic_ns(), interval_ms=200, retries=3)
+    directory = workload.replace("alfworld-", "alfworld/")
+    source = root / "workloads" / directory
+    if workload == "toolsandbox" and not source.exists():
+        source = root / "workloads/ToolSandbox"
+    sdk = root / "harnesses" / name
+    gateway = None
+    deadline = time.monotonic() + args.timeout if args.timeout else None
+    previous = signal.signal(signal.SIGALRM, timeout_handler)
+    try:
+        if args.timeout:
+            signal.setitimer(signal.ITIMER_REAL, args.timeout)
+        with tempfile.TemporaryDirectory() as tmp:
+            worker_home = Path(tmp) / "worker"
+            worker_home.mkdir()
+            cmd = [source / ".venv/bin/python", HERE / "worker.py", workload, str(index)]
+            worker_env = environment(worker_home)
+            if workload == "alfworld-visual":
+                worker_env.update(DISPLAY=os.getenv("DISPLAY", ""), LIBGL_ALWAYS_SOFTWARE="1")
+                if os.getenv("XAUTHORITY"):
+                    worker_env["XAUTHORITY"] = os.environ["XAUTHORITY"]
+                if (source.parent / "display").exists():
+                    worker_env["LD_LIBRARY_PATH"] = str(source.parent / "display")
+            with measured("workload", cmd, source, worker_env, folder, result) as worker:
+                line = worker.stdout.readline()
+                if not line:
+                    raise RuntimeError("Workload failed during initialization, see workload.log")
+                spec = json.loads(line)
+                action, = spec["actions"]
+                result["task"] = spec["task"]
+                gateway = Gateway(folder, worker, action, model, key, args.budget, deadline)
+                thread = threading.Thread(target=gateway.serve_forever, args=(.05,))
+                thread.start()
+                try:
+                    home = Path(tmp) / "sdk"
+                    home.mkdir()
+                    cfg = dict(url=gateway.url, model=result["model"], schema=SCHEMA,
+                               description="Perform the workload action. Allowed action: " + action,
+                               prompt=f"Use the workload tool with action '{action}'. Report its result and finish.")
+                    env = environment(home)
+                    gateway.tool_spec = dict(name="workload", description=cfg["description"], inputSchema=SCHEMA)
+                    command = harness(name, sdk, home, cfg, env)
+                    with measured("harness", command, home if name in ("dsh", "zeroclaw") else sdk, env, folder, result) as agent:
+                        if name == "picoclaw":
+                            with (folder / "client.log").open("wb") as out:
+                                client = subprocess.Popen(["node", HERE / "pico.mjs"], cwd=home, env=env,
+                                                          stdout=out, stderr=out, start_new_session=True)
+                                try:
+                                    while client.poll() is None:
+                                        if gateway.failure or agent.poll() is not None:
+                                            raise RuntimeError(gateway.failure or "Gateway stopped")
+                                        time.sleep(.05)
+                                    if client.returncode or not gateway.finished:
+                                        raise RuntimeError("Pico channel failed")
+                                finally:
+                                    terminate(client)
+                            agent.terminate()
+                        if name == "zeroclaw":
+                            agent.stdin.write((cfg["prompt"] + "\n/exit\n").encode())
+                            agent.stdin.close()
+                        while agent.poll() is None:
+                            if gateway.failure:
+                                raise RuntimeError(gateway.failure)
+                            try:
+                                agent.wait(timeout=.1)
+                            except subprocess.TimeoutExpired:
+                                pass
+                        if agent.returncode:
+                            raise RuntimeError(f"Harness exit {agent.returncode}")
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+                    gateway.server_close()
+                if not gateway.finished or gateway.failure or gateway.markers:
+                    raise RuntimeError(gateway.failure or "Missing tool execution or feedback")
+        for role in ("workload", "harness"):
+            report = result[role + "_resources"]
+            if report.get("error") or report.get("cleanup_errno") or not report.get("samples") or report["exit_code"]:
+                raise RuntimeError(f"Check {role} collection/exit")
+        result["ok"] = True
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        if gateway:
+            result.update(turns=gateway.turns, calls=gateway.calls, feedback=gateway.feedback,
+                          estimated_usd=gateway.cost, gateway_error=gateway.failure)
+        result["end_ns"] = time.monotonic_ns()
+        (folder / "result.json").write_bytes(encode(result))
+    return result
+
+
+def add_cli(commands):
+    parser = commands.add_parser("edge", help="Run an edge smoke matrix (local streaming model by default)")
+    parser.add_argument("--harness", nargs="+", required=True, choices=(*HARNESSES, "all"))
+    parser.add_argument("--workload", nargs="+", required=True, choices=(*WORKLOADS, "all"))
+    parser.add_argument("--task", nargs="+", type=int, choices=(1, 2, 3), default=[1])
+    parser.add_argument("--lab", type=Path, default=Path(".."))
+    parser.add_argument("--live", action="store_true", help="Use project .env and bill actual requests")
+    parser.add_argument("--timeout", type=float, help="User wall clock protection per case, seconds")
+    parser.add_argument("--budget", type=float, help="User cost protection per case, USD")
+    parser.add_argument("--output", type=Path)
+
+
+def main(args):
+    for limit in (args.timeout, args.budget):
+        if limit is not None and (not math.isfinite(limit) or limit <= 0):
+            raise ValueError("Limits must be positive and finite")
+    if args.budget and not args.live:
+        raise ValueError("--budget requires --live")
+    model, key = load_model(Path(".env")) if args.live else (None, None)
+    path = args.output or args.data_root / "edge" / uuid4().hex
+    path.mkdir(mode=0o700, parents=True)
+    print(path, flush=True)
+    harnesses = HARNESSES if "all" in args.harness else args.harness
+    workloads = WORKLOADS if "all" in args.workload else args.workload
+    good = True
+    for i, (h, w, n) in enumerate(product(harnesses, workloads, args.task), 1):
+        case = f"{i:03d}-{h}-{w}-{n}"
+        result = run(args.lab.resolve(), path / case, h, w, n, args, model, key)
+        append(path / "batch.jsonl", dict(case=case, **result))
+        print(case, result.get("error", "OK"), flush=True)
+        good &= result["ok"]
+    return 0 if good else 1

@@ -35,6 +35,8 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=version("agent-runtime-toolkits"))
     parser.add_argument("--data-root", type=Path, default=Path("runs"))
     commands = parser.add_subparsers(dest="command", required=True)
+    from agent_runtime_toolkits.edge.runner import add_cli
+    add_cli(commands)
 
     tools = commands.add_parser("replay-tools", help="Execute a trusted trace in a fresh offline Docker task without a model or SDK")
     tools.add_argument("reference", help="Verified run reference containing recorded commands")
@@ -135,6 +137,9 @@ def _print_json(document: dict[str, object]) -> None:
 
 def main(argv: list[str] | None = None, *, short: bool = False) -> int:
     args = _parser(short=short).parse_args(argv)
+    if args.command == "edge":
+        from agent_runtime_toolkits.edge import runner
+        return runner.main(args)
     try:
         if args.command == "harness" and args.harness_command == "check-config":
             from agent_runtime_toolkits.harnesses.config import load_harness_config
