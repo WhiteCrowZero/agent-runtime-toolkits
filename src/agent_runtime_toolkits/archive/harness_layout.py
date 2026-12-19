@@ -117,7 +117,8 @@ def verify_collection(folder, run_id, coverage):
     root = folder.parents[1]
     report = coverage["collection"]
     group = coverage["harness_resources"]
-    requested = json.loads((root / "config.resolved.json").read_bytes())["harness_cgroup"]
+    config = json.loads((root / "config.resolved.json").read_bytes())
+    requested = config["harness_cgroup"]
     if group["requested"] != requested or group["role"] != "harness":
         raise ArchiveError("Harness accounting configuration mismatch")
     if requested is not None:
@@ -150,6 +151,8 @@ def verify_collection(folder, run_id, coverage):
             raise ArchiveError("Invalid collector sequence")
         if name == "light":
             row = receipts[name]
+            if row["interval_ms"] != config["collection_interval_ms"]:
+                raise ArchiveError("Fast sample interval differs from configuration")
             actual = summarize_light(folder / "resources/light.jsonl", row["window_start_ns"],
                                      row["window_end_ns"], row["interval_ms"])
             scope = "root_pid" if requested is None else "cgroup_v2"
@@ -160,6 +163,17 @@ def verify_collection(folder, run_id, coverage):
         if name not in files:
             continue
         receipt = receipts[name]
+        if report["profile"] == "standard" and "light" in receipts:
+            interval = config["collection_interval_ms"]
+            detail = max(interval, 2000)
+            if receipt["requested_interval_ms"] != (interval if name == "container" else detail):
+                raise ArchiveError("Invalid standard sample interval")
+            if name == "container":
+                expected = max(1, (receipt["window_end_ns"] - receipt["window_start_ns"]) // (detail * 1_000_000))
+                ratio = min(1.0, receipt["sample_kinds"]["full"] / expected)
+                if (receipt["detail_interval_ms"] != detail or receipt["detail_expected"] != expected
+                        or receipt["detail_coverage"] != ratio or ratio < .95):
+                    raise ArchiveError("Invalid container detail coverage")
         _verify_fields(receipt["sample_fields"], receipt["measured"])
         if name != "system":
             _verify_fields(receipt["process_fields"], receipt["process_fields"]["expected"])

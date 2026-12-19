@@ -34,6 +34,7 @@ class SampleQuality:
         self.samples = Fields("sample")
         self.processes = Fields("visible_process")
         self.skipped = Counter()
+        self.kinds = Counter()
         self.discovery = Counter()
         self.fallbacks = Counter()
 
@@ -91,10 +92,19 @@ class SampleQuality:
             if "fallback" in info:
                 self.fallbacks[info["fallback"]] += 1
         if not host:
+            kind = row.get("sample_kind")
+            if kind is not None:
+                if kind not in ("full", "core"):
+                    raise ValueError("Invalid container sample kind")
+                self.kinds[kind] += 1
+            if kind == "core":
+                for key in ("memory.swap.current", "memory.stat", "pids.peak", "io.stat", "cpu.pressure",
+                            "memory.pressure", "io.pressure", "cgroup.threads", "proc_net_dev", "thread_count"):
+                    stats.add(key, None, "not_scheduled")
             for name, item in row["files"].items():
                 ok = item.get("availability") == "ok"
                 stats.add(name, item.get("text") if ok else None, item.get("reason") or item.get("availability"))
-            for key in ("process_count", "thread_count"):
+            for key in (("process_count",) if kind == "core" else ("process_count", "thread_count")):
                 stats.add(key, row.get(key))
             if not row.get("process_detail", True):
                 return
@@ -150,6 +160,8 @@ class SampleQuality:
         report = {"sample_fields": self.samples.report()}
         if self.source != "system":
             report.update(process_fields=self.processes.report(), skipped_processes=dict(self.skipped))
+        if self.kinds:
+            report["sample_kinds"] = dict(self.kinds)
         if self.discovery:
             report.update(discovery_methods=dict(self.discovery), discovery_fallbacks=dict(self.fallbacks))
         return report

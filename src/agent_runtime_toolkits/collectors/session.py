@@ -201,6 +201,14 @@ class CollectionSession:
                 )
             if self.periodic:
                 q = summarize(samples, self.issues, "container", self.interval_ms, start_utc, end_utc, utc=True, diagnostic=self.profile == "diagnostic")
+                if self.profile == "standard" and start_utc is not None:
+                    detail_ms = self.interval_for("host")
+                    expected = max(1, (end_utc - start_utc) // (detail_ms * 1_000_000))
+                    full = q.get("sample_kinds", {}).get("full", 0)
+                    q.update(detail_interval_ms=detail_ms, detail_expected=expected,
+                             detail_coverage=min(1.0, full / expected))
+                    if receipt.get("detail_interval_ms") != detail_ms or q["detail_coverage"] < .95:
+                        self.issues.append("container_detail_sampling_gap")
                 sources["container"] = q
                 written = sum(
                     f.stat().st_size

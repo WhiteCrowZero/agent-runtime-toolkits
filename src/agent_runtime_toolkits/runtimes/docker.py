@@ -183,15 +183,35 @@ def container_metadata():
         pass
     return {"container_id": instance, **identity, "limits": read_files(limits), "runner_daemon_kernel": relation}
 
-def snapshot():
+# Keep fast records small. Use a fresh open for variable-length PID lists.
+hot = ("cpu.stat", "memory.current", "memory.events", "pids.current", "memory.peak")
+fds = {}
+
+def core_files():
+    files = read_files({"cgroup.procs": sources["cgroup.procs"]})
+    for key in hot:
+        try:
+            if key not in fds:
+                fds[key] = os.open(sources[key], os.O_RDONLY | os.O_CLOEXEC)
+            raw = os.pread(fds[key], 4096, 0)
+            if not raw or len(raw) == 4096:
+                raise OSError("unexpected counter size")
+            files[key] = {"availability": "ok", "text": raw.decode("ascii").strip()}
+        except OSError:
+            files.update(read_files({key: sources[key]}))
+    return files
+
+def snapshot(core=False):
     started = time.monotonic_ns()
-    files = read_files(sources)
-    stats, skipped = processes(files) if detail != "basic" else ([], [])
+    files = core_files() if core else read_files(sources)
+    include_processes = not core and detail != "basic"
+    stats, skipped = processes(files) if include_processes else ([], [])
     def count(name):
-        return len(files[name]["text"].split()) if files[name]["availability"] == "ok" else None
+        return len(files[name]["text"].split()) if name in files and files[name]["availability"] == "ok" else None
     return {
+        "sample_kind": "core" if core else "full",
         "process_count": count("cgroup.procs"), "thread_count": count("cgroup.threads"),
-        "process_detail": detail != "basic", "skipped_processes": skipped,
+        "process_detail": include_processes, "skipped_processes": skipped,
         "read_duration_ns": time.monotonic_ns()-started,
         **(identity if not mode else {}),
         "read_start_mono_ns": started, "t_mono_ns": time.monotonic_ns(), "t_utc_ns": time.time_ns(),
@@ -261,6 +281,8 @@ else:
     count = 0
     stop = control / "stop-sampling"
     stop_reason = "duration_elapsed"
+    detail_period = max(interval_ns, 2_000_000_000) if mode == "fixed" and detail == "standard" else interval_ns
+    next_detail = flush_at = deadline
     with (control / "samples.raw.jsonl").open("x", encoding="utf-8") as stream:
         while time.monotonic_ns() < end:
             if stop.exists():
@@ -273,18 +295,21 @@ else:
             if not live:
                 stop_reason = "target_exited"
                 break
-            data = snapshot()
+            core = deadline < next_detail
+            data = snapshot(core)
+            if not core:
+                next_detail += ((deadline - next_detail) // detail_period + 1) * detail_period
             if data["files"]["cpu.stat"]["availability"] != "ok":
                 stop_reason = "cpu_stat_unavailable"
                 break
-            stream.write(json.dumps(data) + "\n")
-            stream.flush()
+            stream.write(json.dumps(data, separators=(",", ":")) + "\n")
+            if deadline >= flush_at:
+                stream.flush()
+                flush_at = deadline + 5_000_000_000
             count += 1
             if count == 1:
                 (control / "sampler-ready").touch()
-            deadline += interval_ns
-            if deadline < time.monotonic_ns() - interval_ns:
-                deadline = time.monotonic_ns()
+            deadline += max(1, (time.monotonic_ns() - deadline) // interval_ns + 1) * interval_ns
             while not stop.exists():
                 if triggered:
                     service_requests(requests)
@@ -294,8 +319,10 @@ else:
                 seconds = remaining / 1_000_000_000
                 if watcher is None:
                     time.sleep(min(seconds, 0.005 if triggered else 0.25))
-                elif select.select([watcher], [], [], min(seconds, 0.025))[0]:
+                elif select.select([watcher], [], [], min(seconds, 0.1))[0]:
                     os.read(watcher, 65536)
+    for fd in fds.values():
+        os.close(fd)
     if watcher is not None:
         os.close(watcher)
     if mode == "fixed" and stop_reason == "stop_requested":
@@ -315,6 +342,7 @@ else:
         except (OSError, StopIteration, ValueError):
             pass  # Runner can still launch an independent reader.
     receipt = {
+        "detail_interval_ms": detail_period // 1_000_000,
         "samples": count, "collector_cpu_ns": time.process_time_ns(),
         "collector_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
         "stop_reason": stop_reason,

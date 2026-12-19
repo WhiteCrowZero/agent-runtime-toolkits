@@ -204,7 +204,13 @@ def _link_samples(calls, events, path: Path, utc_ns: int, issues: list[str], tas
                 if times and stamp < times[-1]:
                     issues.append("container_clock_regression")
                     return
-                extra_process.append(any(p["pid"] != task_pid for p in sample["processes"]))
+                if sample.get("sample_kind") == "core":
+                    members = sample["files"]["cgroup.procs"]
+                    extra = (any(int(pid) != task_pid for pid in members["text"].split())
+                             if members["availability"] == "ok" else None)
+                else:
+                    extra = any(p["pid"] != task_pid for p in sample["processes"])
+                extra_process.append(extra)
                 times.append(stamp)
                 lines.append(index)
             except (TypeError, KeyError, ValueError):
@@ -215,7 +221,8 @@ def _link_samples(calls, events, path: Path, utc_ns: int, issues: list[str], tas
         lo = bisect_left(times, event["start_mono_ns"])
         hi = bisect_right(times, event["end_mono_ns"])
         call.update(periodic_sample_lines=lines[lo:hi], sample_alignment="utc_mapped",
-                    samples_with_extra_process=sum(extra_process[lo:hi]) if task_pid is not None else None)
+                    samples_with_extra_process=(sum(extra_process[lo:hi])
+                                                if task_pid is not None and None not in extra_process[lo:hi] else None))
 
 
 def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str | tuple,
