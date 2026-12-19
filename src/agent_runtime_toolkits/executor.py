@@ -14,6 +14,7 @@ from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.environment import discover
 from agent_runtime_toolkits.collectors.harness_session import HarnessSession
+from agent_runtime_toolkits.collectors.scope import ResourceScope
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.harnesses import get_adapter
 from agent_runtime_toolkits.harnesses.base import COLLECTION_READY_FILE
@@ -88,6 +89,7 @@ class Attempt:
         self.session = HarnessSession(self.archive, self.instance, self.runtime, self.recorder,
                                       config.collection_interval_ms, self.errors, config.collection_profile,
                                       config.observe_plugin and (self.adapter.observes_model or self.adapter.observes_tools))
+        self.scope = ResourceScope(config.harness_cgroup)
         self.engine = {}
         self.image = self.reader = self.process = None
         self.released_ns = self.launch_ns = None
@@ -177,6 +179,7 @@ class Attempt:
                 env["ART_SNAPSHOT_WAIT_MS"] = str(max(100, self.config.collection_interval_ms))
         command = self.adapter.build_command(self.source, task=self.task.instruction, model=self.model.name if self.model else None,
                                              config_path=self.agent_config, cost_limit=self.config.model_cost_limit)
+        command = self.scope.wrap(command)
         with self.recorder.span("launch"):
             self.process = subprocess.Popen(command, cwd=self.source.path, env=env, stdout=stdout, stderr=stderr,
                                             start_new_session=True)
@@ -189,6 +192,7 @@ class Attempt:
             return
         if self.instance in ("pi", "openhands"):
             self.verified_network = self.handle.verify_network()
+        self.scope.verify(self.process.pid)
         self.session.attach(self.reader, self.handle.container, self.handle.pid, since,
                             self.config.task_timeout_s, self.environment.resources)
         self.handle.verify()
@@ -252,6 +256,7 @@ class Attempt:
         self.end_utc_ns = time.time_ns()
         self.runner_cpu_ns = time.process_time_ns() - self.runner_cpu_start
         try:
+            self.scope.close()
             self.session.finish()
             if self.session.oom_killed and self.execution not in ("timeout", "cancelled"):
                 self.execution = "oom_killed"
@@ -288,6 +293,11 @@ class Attempt:
         coverage, complete = self.session.finalize((self.secret, self.chat.token), finished_ns=self.finished_ns,
                                                    end_utc_ns=self.end_utc_ns, execution=self.execution,
                                                    expect_model=released and self.session.sources.plugin and self.adapter.observes_model)
+        coverage["harness_resources"] = self.scope.report
+        if self.scope.options is not None:
+            report = self.scope.report
+            complete = (complete and report["verified"] and "cleanup_errno" not in report
+                        and "cpu.stat" in report.get("end", {}) and "memory.current" in report["end"])
         complete = complete and released
         if self.tools:
             self.replay_status = self.tools.check_result(archive.path / self.native, self.validation, self.submission)
@@ -317,7 +327,8 @@ class Attempt:
             "replay_status": self.replay_status, "launched": self.process is not None, "released": released,
             "exit_code": self.exit_code, "signal": -self.exit_code if self.exit_code and self.exit_code < 0 else None,
             "flags": {"measurement_eligible": eligible, "smoke": self.task.smoke,
-                      **({"warmup": warmup} if self.batch else {}), "task_oom_killed": self.session.oom_killed},
+                      **({"warmup": warmup} if self.batch else {}), "task_oom_killed": self.session.oom_killed,
+                      "harness_oom_kills": self.scope.report.get("oom_kill")},
             "runner": {"cpu_through_supervision_ns": self.runner_cpu_ns,
                        "scope": "runner_process_including_threads"},
             "timing": {"run_wall_ns": self.finished_ns - self.started_ns,

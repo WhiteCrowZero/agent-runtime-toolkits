@@ -6,6 +6,7 @@ import tomllib
 import math
 from typing import Any
 
+from agent_runtime_toolkits.collectors.scope import validate_scope
 from agent_runtime_toolkits.config import ConfigError, Resources, validate_id
 from agent_runtime_toolkits.harnesses.model import MAX_RETRIES
 
@@ -32,6 +33,7 @@ class HarnessConfig:
     resources: Resources
     smoke: dict[str, str]
 
+    harness_cgroup: dict | None = None
     collection_profile: str = "standard"
     observe_plugin: bool = True
     allow_internet: bool = False
@@ -41,6 +43,7 @@ class HarnessConfig:
     @property
     def runtime_policy(self) -> dict:
         return {
+            "harness_cgroup": self.harness_cgroup,
             "task_timeout_s": self.task_timeout_s,
             "model_step_limit": self.model_step_limit,
             "model_cost_limit": self.model_cost_limit,
@@ -87,6 +90,7 @@ def load_harness_config(path: Path) -> HarnessConfig:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Cannot read Harness config {path}: {exc}") from exc
+    scope = validate_scope(document.pop("harness_cgroup")) if "harness_cgroup" in document else None
     plugin = document.pop("observe_plugin", True)
     if type(plugin) is not bool:
         raise ConfigError("observe_plugin must be boolean")
@@ -133,7 +137,7 @@ def load_harness_config(path: Path) -> HarnessConfig:
     if not isinstance(image, str) or not image:
         raise ConfigError("environment_image must be a non-empty image reference")
     return HarnessConfig(
-        collection_profile=profile, observe_plugin=plugin, path=path, experiment_id=experiment_id, harness_id=harness_id,
+        harness_cgroup=scope, collection_profile=profile, observe_plugin=plugin, path=path, experiment_id=experiment_id, harness_id=harness_id,
         source_path=resolve(document["source_path"], "source_path"),
         workspace_root=resolve(document["workspace_root"], "workspace_root"),
         environment_image=image,

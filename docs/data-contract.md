@@ -237,3 +237,18 @@ Pi 和 OpenHands 的 `config.resolved.json` 记录 `network`、`max_retries` 和
 `trace/tool-calls.jsonl` 的 `exec_steps` 按实际执行顺序保存 argv、cwd、环境差异、可用的超时、stdin、退出码和输出证据。Pi 用 `split` 分别记录 stdout 与 stderr 的字节数与 SHA-256，`stdin_b64` 为 null 表示没有输入，写文件时保存具体内容。Mini 的 `merged_text` 在 SDK 解码及换行归一化后比较。OpenHands 的 `merged` 在截断前按合流原始字节比较。Pi 的 edit 通常有两步。未执行的提议和 SDK 的结束动作不补造步骤。
 
 `art replay-tools <experiment_id>/<run_id>` 创建新断网容器，在原镜像 ID 和任务预算下按序执行，不加载模型配置、代理或 SDK。新归档的 `config.resolved.json.tool_source` 指向来源。查 `instances/tool-worker/native/tool-receipt.json` 的匹配调用数、执行数和首个分歧事件、步骤、字段。首个工具输出或返回码失配时停止。数据集要求提交保存成功，回放不比较两份提交文件的内容。自定义任务仍按预期文件验收。用 `result.replay_status` 判定最终匹配。数据集正确性仍需独立评分。回放不恢复服务状态、时间、随机源或宿主文件，摘要仅校验一致性，不能证明来源可信。
+
+## 10. Harness 独立记账（可选）
+
+外部 Harness TOML 可增加下表。仅 parent 必填，省略限额时仍单独记账。父目录须已向运行用户委派 cgroup v2 权限并启用相应控制器。框架不修改父组，无法建立或核验时停止启动。
+
+```toml
+[harness_cgroup]
+parent = "/sys/fs/cgroup/delegated"
+memory_mib = 256
+swap_mib = 0
+cpu_millis = 500
+pids_max = 128
+```
+
+每次在父组下新建独立子组，启动器先入组再 exec，放行前核验 PID。原 resources 只约束任务容器。result.json 的 coverage.harness_resources 记录请求、子组读回值、起止计数、缺失原因、OOM kill 计数及清理失败 errno。更严格的祖先限额仍生效。组内包含继承该组的后代，不能据此区分进程内工具与本体。未配置时 scope=process_tree，verified=false。若仍有成员导致删除失败，保留路径且不判完整。
