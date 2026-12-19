@@ -25,7 +25,7 @@ def configure(name, home, binary, port):
         cfg = home / ".zeroclaw"
         cfg.mkdir()
         (cfg / "config.toml").write_text(
-            'default_provider = "custom:http://127.0.0.1:1/v1"\ndefault_model = "local"\n'
+            'schema_version = 1\ndefault_provider = "custom:http://127.0.0.1:1/v1"\ndefault_model = "local"\n'
             f'[gateway]\nhost = "{HOST}"\nport = {port}\n'
         )
         env["ZEROCLAW_CONFIG_DIR"] = str(cfg)
@@ -184,6 +184,8 @@ def main():
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--burst", type=int, default=300)
     args = parser.parse_args()
+    if "off" not in args.variants or len(set(args.variants)) != len(args.variants):
+        parser.error("Use unique variants including off for paired comparisons")
     if min(args.pairs, args.idle_seconds, args.rounds, args.burst) <= 0 or not os.getenv("ART_CGROUP_PARENT"):
         parser.error("Use with_cgroup.sh and positive counts")
     root = args.output.resolve()
@@ -198,8 +200,10 @@ def main():
                     journal.write(json.dumps(row) + "\n")
                     journal.flush()
     from measure_gateway import analyze_run
+    from claw_report import report
     for path in root.glob("*/light.jsonl"):
         analyze_run(path.parent)
+    (root / "summary.json").write_text(json.dumps(report(root), indent=2, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":
