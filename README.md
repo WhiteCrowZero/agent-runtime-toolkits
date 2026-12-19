@@ -359,3 +359,17 @@ cc -O2 scripts/light_sampler.c -o .build/art-light
 ```
 
 两种入口均使用新目录，保持子进程退出码。原生版报告另有 errors，分析前检查为零并核对样本数。只统计根 PID，无法反映独立工作进程或多进程总量。
+
+### Linux 上的临时委派和常驻对照
+
+在有用户级 systemd 的 Linux 机器中，从仓库根目录执行。以下命令不请求外部模型。第一个实验使用本地 Pi 源码运行常驻 RPC，各档默认有四段 30 秒空闲和三轮各 100 次 get_state。第二个实验使用本地 SDK、Docker 和回环固定响应。每次使用新输出路径。
+
+```bash
+mkdir -p .build runs
+cc -O2 -Wall -Wextra -Werror scripts/light_sampler.c -o .build/art-light
+scripts/with_cgroup.sh .venv/bin/python scripts/measure_gateway.py --reader .build/art-light --output runs/rpc
+.venv/bin/python -m agent_runtime_toolkits.collectors.analyze --samples runs/rpc/0-1000/light.jsonl --events runs/rpc/0-1000/spans.jsonl
+scripts/with_cgroup.sh .venv/bin/python scripts/measure_overhead.py --harness pi --variants off light1000 standard200 --pairs 1
+```
+
+其他本地程序可用 `scripts/with_cgroup.sh .build/art-light runs/target 1000 --cgroup -- PROGRAM`。独立模式不启用 Docker。资源边界和回执见[数据契约](docs/data-contract.md#15-linux-常驻采集与校准)。

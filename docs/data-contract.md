@@ -305,3 +305,11 @@ trace/context-memory.json（独立 analyze 的 context_memory）按 session_id�
 
 - tool_links.appearances 以从零起的 context_index 引用 contexts。linked_bytes 累计明确匹配的内容，context_multiplier 除以正的原始输出字节数。重复准备（含重试）逐次计入，表示准备好的上下文，不保证已发往网络。歧义条目和缺失清单分别计数，未知不按零处理。
 - post_execution_memory 为执行结束至下一次同会话同角色上下文开始的内存窗口。contexts 另报测量区间、相邻上下文之间的内存变化与 context_delta_bytes。compression 仅接收显式压缩事件。进程 RSS 边界与周期点分别保存，时间相关不能证明分配归属。完整归档的 verify 用原始测量流重算生命周期、工具流程和上下文报告。旧归档无这些字段，无需迁移。
+
+## 15. Linux 常驻采集与校准
+
+在 systemd 255、cgroup v2 下，`scripts/with_cgroup.sh` 以当前用户启动临时服务，只在新建服务内启用控制器。运行器位于 observer 子组。服务继承用户管理器环境，并显式传入当前 PATH，不转发整个调用终端的环境。包装外部 Harness 命令时，`ART_CGROUP_PARENT` 自动补齐未指定的 parent，TOML 中写明的路径优先。每次尝试单独建组，任务容器限额不变。归档校验核对配置、限额、CPU 计数、OOM 和 light 来源。组内出现 OOM kill 会将执行标为 oom_killed，取消和超时状态优先。
+
+独立原生入口 `art-light NEW_DIR 1000 --cgroup -- PROGRAM [ARG...]` 在 exec 前入组并核验，周期读取目标和后代合计的 memory.current、cpu.stat。interval=0 仍核验组并读取终态。报告中 memory_peak_bytes 是独立组的内核高水位，不可用为 null，cpu_us 和 oom_kill 是整组终态。observer_peak_rss_bytes、observer_cpu_ns 仅计原生读取器，sampler_cpu_ns 是采样循环内读取和写入的 CPU 子集，written_bytes 只计样本。周期数据约每 5 秒刷新一次，正常退出时再次刷新。报告缺失、errors 非零或子组清理失败都不能当作成功。PID 模式不统计后代。
+
+离线窗口的 cpu_delta_us 只取首尾完整观测点之差，cpu_mean_cores 为该增量除以观测跨度，点不足、计数缺失或回退时为空。常驻校准的 episode 是一批查询，对应请求延迟另存于 rpc.json，不计为模型任务。毫秒级调用可能没有采样点。

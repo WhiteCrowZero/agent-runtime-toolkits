@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import tomllib
 import math
+import os
 from typing import Any
 
 from agent_runtime_toolkits.collectors.scope import validate_scope
@@ -90,7 +91,12 @@ def load_harness_config(path: Path) -> HarnessConfig:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Cannot read Harness config {path}: {exc}") from exc
-    scope = validate_scope(document.pop("harness_cgroup")) if "harness_cgroup" in document else None
+    scope = document.pop("harness_cgroup", None)
+    # The transient systemd parent changes each run. Never override a configured path.
+    if "ART_CGROUP_PARENT" in os.environ and (scope is None or isinstance(scope, dict)):
+        scope = {"parent": os.environ["ART_CGROUP_PARENT"], **(scope or {})}
+    if scope is not None:
+        scope = validate_scope(scope)
     plugin = document.pop("observe_plugin", True)
     if type(plugin) is not bool:
         raise ConfigError("observe_plugin must be boolean")

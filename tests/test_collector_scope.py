@@ -56,3 +56,38 @@ class ResourceTests(unittest.TestCase):
             self.assertIn("memory.peak", group.report["end"]["missing"])
             self.assertEqual(group.report["end"]["memory.current"], 0)
             self.assertIn("cleanup_errno", group.report)
+
+    def test_transient_parent(self):
+        with patch.dict("os.environ", ART_CGROUP_PARENT="/sys/fs/cgroup/test"):
+            config = load_harness_config(Path("configs/harnesses/pi.toml"))
+            self.assertEqual(config.harness_cgroup, {"parent": "/sys/fs/cgroup/test"})
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)/"pi.toml"
+                path.write_text(Path("configs/harnesses/pi.toml").read_text() +
+                                '\n[harness_cgroup]\nparent="/sys/fs/cgroup/explicit"\n')
+                self.assertEqual(load_harness_config(path).harness_cgroup["parent"], "/sys/fs/cgroup/explicit")
+
+    def test_kernel_limits_membership_and_cleanup(self):
+        import os
+        import sys
+        if "ART_CGROUP_PARENT" not in os.environ:
+            self.skipTest("requires scripts/with_cgroup.sh")
+        group = scope.ResourceScope(dict(parent=os.environ["ART_CGROUP_PARENT"], memory_mib=64,
+                                         swap_mib=0, cpu_millis=500, pids_max=16))
+        try:
+            command = group.wrap([sys.executable, "-c",
+                                  "import sys; print('ready',flush=True); sys.stdin.readline(); bytearray(96*1024**2)"])
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                try:
+                    self.assertEqual(child.stdout.readline(), b"ready\n")
+                    group.verify(child.pid)
+                    self.assertNotIn(str(os.getpid()), (group.folder/"cgroup.procs").read_text().split())
+                finally:
+                    child.communicate(b"go\n", timeout=10)
+            self.assertEqual(child.returncode, -9)
+        finally:
+            group.close()
+        self.assertEqual(group.report["oom_kill"], 1)
+        self.assertGreater(group.report["end"]["cpu.stat"]["usage_usec"], 0)
+        self.assertNotIn("cleanup_errno", group.report)
+        self.assertFalse(Path(group.report["path"]).exists())

@@ -22,6 +22,7 @@ def sample_light(pid, path, stop, interval_ms, group=None):
         raise ValueError("Invalid interval")
     period = interval_ms * 1_000_000
     deadline = time.monotonic_ns()
+    flush_at = deadline + 5_000_000_000
     identity = None
     with path.open("x", encoding="ascii") as stream:
         while not stop.is_set():
@@ -43,6 +44,9 @@ def sample_light(pid, path, stop, interval_ms, group=None):
                            cpu_us=int(stats["usage_usec"]))
             row.update(t_mono_ns=start, read_duration_ns=time.monotonic_ns() - start)
             stream.write(json.dumps(row, separators=(",", ":")) + "\n")
+            if start >= flush_at:
+                stream.flush()
+                flush_at = start + 5_000_000_000
             now = time.monotonic_ns()
             deadline += max(1, (now - deadline) // period + 1) * period
             stop.wait((deadline - now) / 1e9)

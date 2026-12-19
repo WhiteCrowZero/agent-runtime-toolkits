@@ -67,3 +67,26 @@ class LightTests(unittest.TestCase):
             summary = summarize_light(path/"light.jsonl", report["window_start_ns"], report["window_end_ns"], 20)
             self.assertEqual(summary["samples"], report["samples"])
             self.assertGreater(summary["samples"], 1)
+            self.assertEqual(report["written_bytes"], (path/"light.jsonl").stat().st_size)
+            self.assertGreater(report["sampler_cpu_ns"], 0)
+            denied = subprocess.run([binary, Path(tmp)/"bad", "20", "--cgroup", "--", "touch", Path(tmp)/"wrong"],
+                                    env=dict(os.environ, ART_CGROUP_PARENT=tmp), capture_output=True)
+            self.assertEqual(denied.returncode, 125)
+            self.assertFalse((Path(tmp)/"wrong").exists())
+            if "ART_CGROUP_PARENT" in os.environ:
+                for interval in (0, 20):
+                    path = Path(tmp)/str(interval)
+                    subprocess.run([binary, path, str(interval), "--cgroup", "--", sys.executable, "-c",
+                                    'import subprocess; subprocess.run(["python3", "-c", '
+                                    '"import time; data=bytearray(16777216); time.sleep(.25)"], check=True)'],
+                                   check=True)
+                    report = json.loads((path/"report.json").read_text())
+                    self.assertEqual(report["errors"], 0)
+                    self.assertFalse((Path(os.environ["ART_CGROUP_PARENT"])/report["group"]).exists())
+                    self.assertGreater(report["memory_peak_bytes"], 16*1024**2)
+                    self.assertEqual((path/"light.jsonl").exists(), bool(interval))
+                    if interval:
+                        summary = summarize_light(path/"light.jsonl", report["window_start_ns"],
+                                                  report["window_end_ns"], interval)
+                        self.assertGreater(summary["sampled_peak_bytes"], 16*1024**2)
+                        self.assertEqual(summary["scope_identity"][0], "cgroup_v2")

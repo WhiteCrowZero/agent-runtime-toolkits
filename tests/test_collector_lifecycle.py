@@ -37,3 +37,9 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.series.window(1,11)["points"], 0)
         self.assertIsNone(self.series.window(0,10)["byte_seconds"])
         self.assertEqual(self.series.window(0,None)["reason"], "incomplete_interval")
+
+    def test_idle_cpu_uses_observed_span(self):
+        self.series.cpu_us = [1, 2, 3, 4, 7, 6, 8, 9, 10, 11]
+        self.assertEqual(self.series.window(0, 20)["cpu_delta_us"], 1)
+        self.assertIsNone(self.series.window(0, 5)["cpu_mean_cores"])
+        self.assertIsNone(self.series.window(40, 60)["cpu_delta_us"])

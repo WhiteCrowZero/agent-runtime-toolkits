@@ -13,6 +13,7 @@ from agent_runtime_toolkits.collectors.lifecycle import MemorySeries, lifecycle
 from agent_runtime_toolkits.collectors.tools import tool_pipeline
 from agent_runtime_toolkits.collectors.ebpf import validate_event
 from agent_runtime_toolkits.collectors.light import summarize_light
+from agent_runtime_toolkits.collectors.scope import settings
 from agent_runtime_toolkits.collectors.quality import SampleQuality, trace_quality
 from agent_runtime_toolkits.config import validate_id
 
@@ -115,6 +116,16 @@ def verify_collection(folder, run_id, coverage):
     """Check shared windows and per-source counts for complete serial collections."""
     root = folder.parents[1]
     report = coverage["collection"]
+    group = coverage["harness_resources"]
+    requested = json.loads((root / "config.resolved.json").read_bytes())["harness_cgroup"]
+    if group["requested"] != requested or group["role"] != "harness":
+        raise ArchiveError("Harness accounting configuration mismatch")
+    if requested is not None:
+        if (not group["verified"] or group["scope"] != "cgroup_v2" or "cleanup_errno" in group
+                or any(group["effective"].get(k) != v for k, v in settings(requested).items())
+                or group["end"]["cpu.stat"]["usage_usec"] < group["start"]["cpu.stat"]["usage_usec"]
+                or group["oom_kill"] != group["end"].get("memory.events", {}).get("oom_kill")):
+            raise ArchiveError("Invalid Harness cgroup evidence")
     if report["missing"] or not set(report["required"]) <= set(report["available"]):
         raise ArchiveError("Complete run lacks required collectors")
     files = {"system": root / "system.jsonl", "host": folder / "resources/host-samples.jsonl",
@@ -141,7 +152,10 @@ def verify_collection(folder, run_id, coverage):
             row = receipts[name]
             actual = summarize_light(folder / "resources/light.jsonl", row["window_start_ns"],
                                      row["window_end_ns"], row["interval_ms"])
-            if actual["coverage"] < .95 or any(row[k] != v for k, v in actual.items()):
+            scope = "root_pid" if requested is None else "cgroup_v2"
+            if (actual["coverage"] < .95 or actual["max_gap_ns"] > row["interval_ms"] * 3_000_000
+                    or row["scope"] != scope or actual["scope_identity"][0] != scope
+                    or any(row[k] != v for k, v in actual.items())):
                 raise ArchiveError("Invalid light observations")
         if name not in files:
             continue

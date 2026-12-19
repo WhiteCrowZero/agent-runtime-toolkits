@@ -261,7 +261,7 @@ class Attempt:
                 self.session.finish()
             finally:
                 self.scope.close()
-            if self.session.oom_killed and self.execution not in ("timeout", "cancelled"):
+            if (self.session.oom_killed or self.scope.report.get("oom_kill")) and self.execution not in ("timeout", "cancelled"):
                 self.execution = "oom_killed"
             try:
                 self.export()

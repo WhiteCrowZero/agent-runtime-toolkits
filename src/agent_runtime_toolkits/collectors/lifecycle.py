@@ -10,6 +10,7 @@ PHASES = {"launch", "initialize", "model_init", "ready", "session", "episode", "
 class MemorySeries:
     def __init__(self):
         self.starts, self.ends, self.values = [], [], []
+        self.cpu_us = []
         self.metric = self.identity = None
         self.skipped = 0
 
@@ -44,6 +45,7 @@ class MemorySeries:
                 series.starts.append(ts)
                 series.ends.append(end)
                 series.values.append(value)
+                series.cpu_us.append(point.get("cpu_us") if "processes" not in point else None)
         return series
 
     def window(self, start, end):
@@ -58,7 +60,14 @@ class MemorySeries:
         # Trapezoids cover only the observed part, never extrapolate to boundaries.
         area = sum((b-a) * (x+y) / 2 for a, b, x, y in
                    zip(times, times[1:], values, values[1:])) if span else None
-        return dict(points=len(values), first_bytes=values[0], last_bytes=values[-1],
+        cpu_delta = None
+        counters = self.cpu_us[lo:hi]
+        if span and len(counters) == len(values) and all(type(v) is int and v >= 0 for v in counters):
+            if all(x <= y for x, y in zip(counters, counters[1:])):
+                cpu_delta = counters[-1] - counters[0]
+        return dict(cpu_delta_us=cpu_delta,
+                    cpu_mean_cores=cpu_delta*1000/span if cpu_delta is not None else None,
+                    points=len(values), first_bytes=values[0], last_bytes=values[-1],
                     peak_bytes=max(values), peak_mono_ns=times[values.index(max(values))],
                     median_bytes=median(values), range_bytes=max(values)-min(values),
                     first_mono_ns=times[0], last_mono_ns=times[-1], observed_ns=span,

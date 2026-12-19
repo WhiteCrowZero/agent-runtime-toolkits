@@ -54,7 +54,10 @@ def measurements(data, row):
     mode = config["collection_profile"], config["collection_interval_ms"], config["observe_plugin"]
     if mode != MODES.get(row["variant"]) or receipt["timing"] != "immediate":
         raise ValueError("Incorrect trial label or replay timing")
-    row["resources"] = config["resources"]
+    row["resources"] = dict(task=config["resources"], harness=config["harness_cgroup"])
+    group = result["coverage"]["harness_resources"]
+    if config["harness_cgroup"] != group["requested"]:
+        raise ValueError("Harness cgroup configuration mismatch")
     trace = result["coverage"]["trace"]
     row.update(
         execution=result["execution_status"],
@@ -70,6 +73,12 @@ def measurements(data, row):
     row["good"] = row["success"] and row["collection"] == "complete" and not row["errors"]
     if not row["good"]:
         return
+    group_cpu = group_peak = None
+    if config["harness_cgroup"] is not None:
+        if not group["verified"] or "cleanup_errno" in group:
+            raise ValueError("Unverified Harness cgroup")
+        group_cpu = group["end"]["cpu.stat"]["usage_usec"] - group["start"]["cpu.stat"]["usage_usec"]
+        group_peak = group["end"].get("memory.peak")
     timing = result["timing"]
     folder = root / "instances" / row["harness"] / "resources"
     host = {}
@@ -97,6 +106,9 @@ def measurements(data, row):
     output_sizes = [r["written_bytes"] for r in collectors if r["source"] != "docker_events"]
     row["measurements"] = dict(
         wall_ns=timing["run_wall_ns"],
+        harness_group_cpu_us=group_cpu,
+        harness_group_peak_bytes=group_peak,
+        runner_cpu_ns=result["runner"]["cpu_through_supervision_ns"],
         released_ns=timing["end_mono_ns"] - timing["release_mono_ns"],
         host_observed_cpu_us=sum(host.values()) if host else None,
         host_sampled_pss_peak_bytes=peak,
