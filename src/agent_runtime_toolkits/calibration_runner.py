@@ -59,6 +59,9 @@ def _stat_value(snapshot: dict[str, Any], file: str, field: str) -> int | None:
     return None
 
 
+DEFAULT_BENCHMARK_ROOT = Path(__file__).resolve().parent
+
+
 def run_calibration(
     config: ExperimentConfig, data_root: Path, benchmark_root: Path, image_reference: str,
 ) -> dict[str, Any]:

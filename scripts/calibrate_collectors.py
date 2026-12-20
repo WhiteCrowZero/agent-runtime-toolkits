@@ -7,7 +7,7 @@ from statistics import median
 from uuid import uuid4
 
 from agent_runtime_toolkits.archive.store import RunArchive
-from agent_runtime_toolkits.calibration_runner import _stat_value, run_calibration
+from agent_runtime_toolkits.calibration_runner import DEFAULT_BENCHMARK_ROOT, _stat_value, run_calibration
 from agent_runtime_toolkits.config import (
     Collection,
     ExperimentConfig,
@@ -141,7 +141,7 @@ def main():
                 Collection("diagnostic", args.interval_ms, "metadata"),
                 (Instance("workload", "calibration"),),
             )
-            run = run_calibration(config, args.data_root, ROOT / "benchmarks", "python:3.12-slim")
+            run = run_calibration(config, args.data_root, DEFAULT_BENCHMARK_ROOT, "python:3.12-slim")
             archive = RunArchive.open(args.data_root, run["reference"])
             archive.verify()
             result = run["result"]

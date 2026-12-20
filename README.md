@@ -34,7 +34,7 @@ xvfb-run -a .venv/bin/art serve --config configs/remote.toml
 - 报告分别给出功能通过数、采集完整数和开销验收数。单次 smoke 不能证明观察开销不超过 5%。虚拟机与宿主机共享物理资源。
 - v5 历史批次使用原报告规则单独读取。新实验必须提供 v6 清单。独立 `runtime-viewer/` 继续单独维护。
 
-[实现说明](docs/implementation-spec.md) · [数据契约](docs/data-contract.md) · [实验方法](docs/experiment-method.md) · [Harness 接入](docs/harness-integration.md) · [研究范围](docs/requirements.md) · [进度与历史记录](docs/progress.md)
+[架构与验收方案](docs/Harness远程实验重构方案.md) · [实现说明](docs/implementation-spec.md) · [数据契约](docs/data-contract.md) · [实验方法](docs/experiment-method.md) · [Harness 接入](docs/harness-integration.md) · [研究范围](docs/requirements.md) · [进度与历史记录](docs/progress.md)
 
 ```bash
 .venv/bin/art --help

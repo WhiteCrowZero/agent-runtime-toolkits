@@ -8,7 +8,7 @@ import sys
 
 from agent_runtime_toolkits.archive.recovery import recover
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
-from agent_runtime_toolkits.calibration_runner import run_calibration
+from agent_runtime_toolkits.calibration_runner import DEFAULT_BENCHMARK_ROOT, run_calibration
 from agent_runtime_toolkits.collectors.environment import discover
 from agent_runtime_toolkits.collectors.probe import run_probe
 from agent_runtime_toolkits.config import ConfigError, load_config
@@ -45,7 +45,8 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     doctor.add_argument("--format", choices=("text", "json"), default="text")
     run = commands.add_parser("calibrate", help="Execute a configured local calibration workload")
     run.add_argument("path", type=Path)
-    run.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
+    run.add_argument("--benchmark-root", type=Path, default=DEFAULT_BENCHMARK_ROOT,
+                     help="Parent of calibration/ (default: bundled workload and verifier)")
     run.add_argument("--image", default="python:3.12-slim", help="Execution image already present locally")
     config = commands.add_parser("check-config", help="Validate a calibration configuration")
     config.add_argument("path", type=Path)
