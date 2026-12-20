@@ -287,7 +287,25 @@ class EdgeIntegration(unittest.TestCase):
             self.assertEqual(trace["tool_snapshot_pairs"], 1)
             self.assertEqual(trace["context_memory"]["linked_executions"], 1)
             self.assertGreater(trace["host_full_memory_observations"], 0)
-            samples = archive.path / "instances/zeroclaw/resources/workload.jsonl"
+            self.assertGreater(trace["workload_full_memory_observations"], 0)
+            samples = archive.path / "instances/zeroclaw/resources/workload-host-samples.jsonl"
             samples.write_bytes(b"")
             with self.assertRaises(ArchiveError):
                 archive.verify()
+
+    @unittest.skipUnless(os.environ.get("ART_CGROUP_PARENT"), "needs a delegated cgroup v2 subtree")
+    def test_dual_kernel_scopes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(diagnostic_root_pid=False, timeout=None, budget=None, profile="standard")
+            result = runner.run(Path("..").resolve(), Path(tmp), "groups", "dsh", "simuhome", 1, args, None, None)
+            self.assertTrue(result["ok"], result.get("error"))
+            groups = [result["coverage"][role + "_resources"] for role in ("harness", "workload")]
+            self.assertNotEqual(groups[0]["path"], groups[1]["path"])
+            for group in groups:
+                self.assertTrue(group["verified"])
+                self.assertFalse(Path(group["path"]).exists())
+            archive = RunArchive.open(Path(tmp), result["reference"])
+            info = report.case_summary(archive)
+            self.assertEqual(info["sampled_memory_metric"], "memory.current")
+            self.assertGreater(info["workload_full_memory_observations"], 0)
+            self.assertGreater(info["harness_full_memory_observations"], 0)

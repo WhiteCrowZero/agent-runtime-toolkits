@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
+from threading import Event
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -78,3 +80,64 @@ class EdgeScope(unittest.TestCase):
                            dict(end={**receipt["end"], "cpu.stat": {"usage_usec": 99}})]:
                 with self.assertRaises(ArchiveError):
                     verify_group(receipt | change, role, options, "cgroup_v2")
+
+
+class ComponentSampling(unittest.TestCase):
+    def test_simultaneous_windows_and_process_details(self):
+        # Fixture controller files supply distinct counters. PID observations use real /proc.
+        from agent_runtime_toolkits.edge.collection import Capture
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for profile in ("standard", "light"):
+                with self.subTest(profile=profile):
+                    capture = Capture(root, profile, "pi", profile, tmp)
+                    work, host = capture.workload, capture.session.sources
+                    reads = {b"123": Event(), b"456": Event()}
+                    read = os.pread
+
+                    def observe(*args):
+                        data = read(*args)
+                        if data in reads:
+                            reads[data].set()
+                        return data
+
+                    with patch("os.pread", observe):
+                        for session, role, value in ((work, "workload", 123), (host, "harness", 456)):
+                            folder = capture.path / role
+                            folder.mkdir()
+                            (folder / "memory.current").write_text(str(value))
+                            (folder / "cpu.stat").write_text(f"usage_usec {value}\n")
+                            if session is work:
+                                work.start_processes(os.getpid(), folder, "pi", capture.resources / "workload.jsonl",
+                                                     capture.resources / "workload-host-samples.jsonl", workload=True)
+                            else:
+                                capture.session.start_host(os.getpid(), folder)
+                        try:
+                            for event in reads.values():
+                                self.assertTrue(event.wait(3))
+                            deadline = time.monotonic() + 3
+                            for session in (work, host):
+                                for source, (path, _) in session.workers.items():
+                                    if source != "light":
+                                        while not path.exists() or not path.stat().st_size:
+                                            self.assertLess(time.monotonic(), deadline)
+                                            time.sleep(.01)
+                        finally:
+                            capture.session.finish()
+                            work.finish()
+                    summary = host.report(None, {}, None, host.end_ns, None, None, workload=work)
+                    receipts = {r["source"]: r for r in map(json.loads, (capture.path / "collector.jsonl").read_text().splitlines())}
+                    self.assertEqual(set(receipts), set(summary["required"]) - {"plugin"})
+                    self.assertEqual(receipts["light"]["sampled_peak_bytes"], 456)
+                    self.assertEqual(receipts["workload"]["sampled_peak_bytes"], 123)
+                    for fast, detail in (("light", "host"), ("workload", "workload_host")):
+                        self.assertEqual(receipts[fast]["scope"], "cgroup_v2")
+                        if profile == "light":
+                            self.assertNotIn(detail, receipts)
+                            continue
+                        self.assertEqual(receipts[detail]["requested_interval_ms"], 2000)
+                        for key in ("window_start_ns", "window_end_ns"):
+                            self.assertEqual(receipts[fast][key], receipts[detail][key])
+                        for key in ("rss_bytes", "pss_bytes", "uss_bytes"):
+                            self.assertGreater(receipts[detail]["process_fields"]["fields"][key]["valid"], 0)
+                    self.assertFalse(capture.session.issues)

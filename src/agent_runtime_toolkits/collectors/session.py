@@ -8,7 +8,8 @@ from threading import Event, Thread
 import psutil
 
 from agent_runtime_toolkits.archive.store import ArchiveError
-from agent_runtime_toolkits.collectors.light import summarize_light
+from agent_runtime_toolkits.collectors.light import sample_light, summarize_light
+from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
 from agent_runtime_toolkits.collectors.quality import SampleQuality
 from agent_runtime_toolkits.collectors.system import sample_system
 
@@ -117,8 +118,20 @@ class CollectionSession:
             raise ValueError("Duplicate collector")
         self.workers[name] = (path, Thread(target=run, name="art-" + name, daemon=True))
 
-    def start(self):
-        if self.periodic:
+    def start_processes(self, pid, group, instance, fast_path, detail_path, *, workload=False):
+        """Each component owns its threads, audit statistics and observation window."""
+        if self.light:
+            fast_path.parent.mkdir(parents=True, exist_ok=True)
+            self.register("light", fast_path, sample_light, pid, fast_path, self.stop, self.interval_ms, group)
+        if self.detailed:
+            self.register("host", detail_path, sample_process_tree, pid, detail_path, self.stop,
+                          self.interval_for("host"), instance_id=instance, workload=workload,
+                          group=group if self.profile == "standard" else None,
+                          diagnostic=self.profile == "diagnostic", audit_stats=self.audit_stats)
+        self.start(include_system=not workload)
+
+    def start(self, *, include_system=True):
+        if self.periodic and include_system:
             self.observers["runner_process"] = psutil.Process()
             if self.detailed:
                 self.observers["docker_events_process"] = None
@@ -145,6 +158,7 @@ class CollectionSession:
                 thread.join(timeout=3)
         if any(t.is_alive() for _, t in self.workers.values()):
             raise ArchiveError("Cannot seal while collector is writing")
+        self.end_ns = time.monotonic_ns()
 
     def report(self, samples, receipt, start_utc, end_ns, end_utc, monitor, *, workload=None):
         sources = {}
@@ -155,6 +169,8 @@ class CollectionSession:
         if workload is not None:
             required = [key for key in required if key not in ("container", "docker_events")]
             required.append("workload")
+            if self.detailed:
+                required.append("workload_host")
         if self.light:
             required.append("light")
         if self.plugin:
@@ -176,40 +192,34 @@ class CollectionSession:
                     )
                 )
 
-            for name, (path, _) in self.workers.items():
-                if name == "light":
-                    if path.is_file():
-                        q = summarize_light(path, self.start_ns, end_ns, self.interval_ms)
-                        sources[name] = q
-                        if q["coverage"] < .95 or q["max_gap_ns"] > self.interval_ms * 3_000_000:
-                            self.issues.append("light_sampling_gap")
-                        emit(name, q["scope_identity"][0] if q["scope_identity"] else "unknown",
-                             "host_monotonic", self.cpu_ns.get(name), None, path.stat().st_size, q)
-                    continue
-                q = summarize(path, self.issues, name, self.interval_for(name), self.start_ns, end_ns, diagnostic=self.profile == "diagnostic")
-                cpu = self.cpu_ns.get(name)
-                if name == "host" and self.audit_stats:
-                    q["global_audit"] = dict(self.audit_stats)
-                    if cpu is not None:
-                        cpu += self.audit_stats["cpu_ns"]
-                sources[name] = q
-                emit(
-                    name,
-                    "runner_host" if name == "system" else "harness_host_process_tree",
-                    "host_monotonic",
-                    cpu,
-                    None,
-                    path.stat().st_size if path.exists() else 0,
-                    q,
-                )
+            def component(session, end, role):
+                for source, (path, _) in session.workers.items():
+                    name = source if role == "harness" else {"light": "workload", "host": "workload_host"}[source]
+                    if not path.is_file():
+                        self.issues.append(name + "_missing")
+                        continue
+                    cpu = session.cpu_ns.get(source)
+                    if source == "light":
+                        q = summarize_light(path, session.start_ns, end, session.interval_ms)
+                        if q["coverage"] < .95 or q["max_gap_ns"] > session.interval_ms * 3_000_000:
+                            self.issues.append(name + "_sampling_gap")
+                        scope = q["scope_identity"][0] if q["scope_identity"] else "unknown"
+                    else:
+                        issues = []
+                        q = summarize(path, issues, source, session.interval_for(source), session.start_ns, end,
+                                      diagnostic=session.profile == "diagnostic")
+                        self.issues.extend(("workload_" if role == "workload" else "") + i for i in issues)
+                        scope = "runner_host" if source == "system" else role + "_host_process_tree"
+                        if source == "host" and session.audit_stats:
+                            q["global_audit"] = dict(session.audit_stats)
+                            if cpu is not None:
+                                cpu += session.audit_stats["cpu_ns"]
+                    sources[name] = q
+                    emit(name, scope, "host_monotonic", cpu, None, path.stat().st_size, q)
+
+            component(self, end_ns, "harness")
             if workload is not None:
-                path, start, end, cpu = workload
-                q = summarize_light(path, start, end, self.interval_ms)
-                sources["workload"] = q
-                if q["coverage"] < .95 or q["max_gap_ns"] > self.interval_ms * 3_000_000:
-                    self.issues.append("workload_sampling_gap")
-                emit("workload", q["scope_identity"][0] if q["scope_identity"] else "unknown",
-                     "host_monotonic", cpu, None, path.stat().st_size, q)
+                component(workload, workload.end_ns, "workload")
             elif self.periodic:
                 q = summarize(samples, self.issues, "container", self.interval_ms, start_utc, end_utc, utc=True, diagnostic=self.profile == "diagnostic")
                 if self.profile == "standard" and start_utc is not None:

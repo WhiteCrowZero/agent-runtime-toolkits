@@ -13,7 +13,6 @@ import time
 from uuid import uuid4
 
 from agent_runtime_toolkits.archive.harness_layout import VERSION
-from agent_runtime_toolkits.collectors.light import sample_light
 from agent_runtime_toolkits.collectors.scope import ResourceScope
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.edge.model import MAX_RETRIES, load_model
@@ -83,9 +82,7 @@ def measured(role, cmd, cwd, env, capture, result):
     scope = ResourceScope({"parent": parent} if parent else None, role)
     receipt = result[role + "_resources"] = scope.report
     folder = capture.path
-    samples = capture.workload
-    stop = threading.Event()
-    process = sampler = None
+    process = None
     with (folder / (role + ".log")).open("wb") as log:
         try:
             worker = role == "workload"
@@ -96,20 +93,11 @@ def measured(role, cmd, cwd, env, capture, result):
             scope.verify(process.pid)
             if not scope.folder:
                 receipt["scope"] = "root_pid"
-            start = time.monotonic_ns()
-
-            def observe():
-                cpu = time.thread_time_ns()
-                try:
-                    sample_light(process.pid, samples, stop, capture.session.interval_ms, scope.folder)
-                except Exception as exc:
-                    receipt["error"] = str(exc)
-                receipt["sampler_cpu_ns"] = time.thread_time_ns() - cpu
-
             capture.parents[role] = (process.pid, scope.folder)
             if worker:
-                sampler = threading.Thread(target=observe)
-                sampler.start()
+                capture.workload.start_processes(process.pid, scope.folder, capture.session.instance,
+                                                 capture.resources / "workload.jsonl",
+                                                 capture.resources / "workload-host-samples.jsonl", workload=True)
                 yield process
             else:
                 capture.session.start_host(process.pid, scope.folder)
@@ -130,12 +118,11 @@ def measured(role, cmd, cwd, env, capture, result):
                         terminate(process)
                         receipt["exit_code"] = process.returncode
                 finally:
-                    stop.set()
-                    if sampler:
-                        sampler.join()
-                    scope.close()
-            if sampler and samples.exists():
-                capture.work_window = (samples, start, time.monotonic_ns(), receipt.get("sampler_cpu_ns"))
+                    try:
+                        if worker and capture.workload.start_ns is not None:
+                            capture.workload.finish()
+                    finally:
+                        scope.close()
             if receipt.get("error") or receipt.get("cleanup_errno"):
                 capture.errors.append(role + "_resource_error")
 

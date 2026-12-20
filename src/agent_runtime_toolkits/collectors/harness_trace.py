@@ -13,7 +13,7 @@ from agent_runtime_toolkits.collectors.attribution import annotate_memory, link_
 from agent_runtime_toolkits.collectors.context_links import context_report
 from agent_runtime_toolkits.collectors.tools import tool_pipeline
 from agent_runtime_toolkits.collectors.lifecycle import MemorySeries, lifecycle
-from agent_runtime_toolkits.collectors.quality import trace_quality
+from agent_runtime_toolkits.collectors.quality import complete_memory, trace_quality
 
 
 def _read_spans(path: Path, secret: str | tuple, issues: list) -> list[dict]:
@@ -52,7 +52,7 @@ def _read_spans(path: Path, secret: str | tuple, issues: list) -> list[dict]:
     return [clean(row) for row in rows.values()]
 
 
-def _host_coverage(path: Path, issues: list[str]) -> dict:
+def _process_coverage(path: Path, issues: list[str], side: str) -> dict:
     samples = processes = full = skipped = 0
     if path.is_file():
         with path.open("rb") as stream:
@@ -60,17 +60,15 @@ def _host_coverage(path: Path, issues: list[str]) -> dict:
                 try:
                     row = json.loads(line)
                     records = row["processes"]
-                    complete = sum(all(p.get(k) is not None for k in (
-                        "pss_bytes", "uss_bytes", "rss_anon_bytes", "rss_file_bytes", "swap_bytes",
-                    )) for p in records)
+                    complete = sum(map(complete_memory, records))
                     skipped += row["skipped_processes"]
                     samples += 1
                     processes += len(records)
                     full += complete
                 except (ValueError, KeyError, TypeError, AttributeError):
-                    issues.append("invalid_host_record")
-    return {"host_sample_count": samples, "host_process_observations": processes,
-            "host_full_memory_observations": full, "host_skipped_processes": skipped}
+                    issues.append(f"invalid_{side}_record")
+    return {f"{side}_sample_count": samples, f"{side}_process_observations": processes,
+            f"{side}_full_memory_observations": full, f"{side}_skipped_processes": skipped}
 
 
 def interval_union(events):
@@ -309,7 +307,8 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
                 append({"schema_version": 1, "run_id": archive.run_id, "instance_id": instance, **row})
     proposed = Counter((r["turn_id"], key) for r in groups["parse_actions"] for key in r.get("tool_call_ids", []))
     observed = Counter((r["turn_id"], r["tool_call_id"]) for r in calls)
-    memory = _host_coverage(control / "host-samples.jsonl", issues)
+    memory = _process_coverage(control / "host-samples.jsonl", issues, "host")
+    memory.update(_process_coverage(control.parent / "resources/workload-host-samples.jsonl", issues, "workload"))
     if memory["host_process_observations"] and not memory["host_full_memory_observations"]:
         issues.append("host_memory_unavailable")
     if interrupted:

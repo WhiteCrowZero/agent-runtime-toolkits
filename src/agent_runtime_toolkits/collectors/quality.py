@@ -3,6 +3,12 @@
 from collections import Counter
 
 
+def complete_memory(process):
+    return all(type(process.get(name)) is int and process[name] >= 0 for name in (
+        "rss_bytes", "pss_bytes", "uss_bytes", "rss_anon_bytes", "rss_file_bytes", "swap_bytes",
+    ))
+
+
 class Fields:
     def __init__(self, unit):
         self.unit = unit

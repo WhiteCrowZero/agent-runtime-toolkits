@@ -10,6 +10,7 @@ from agent_runtime_toolkits.collectors.harness_session import HarnessSession
 from agent_runtime_toolkits.collectors.harness_trace import collect_trace
 from agent_runtime_toolkits.collectors.light import read_root
 from agent_runtime_toolkits.collectors.scope import counters
+from agent_runtime_toolkits.collectors.session import CollectionSession
 
 
 class Capture:
@@ -25,9 +26,8 @@ class Capture:
         self.session.snapshots.mkdir(parents=True)
         self.resources = self.session.folder / "resources"
         self.resources.mkdir()
-        self.workload = self.resources / "workload.jsonl"
+        self.workload = CollectionSession(a, self.session.interval_ms, profile, self.session.issues, False)
         self.observer = Recorder(a.path / "observer.jsonl", "edge_gateway")
-        self.work_window = None
         self.end = None
         a.write_json("environment.json", dict(backend="host", delegated=bool(parent)))
         a.transition("running")
@@ -62,8 +62,8 @@ class Capture:
         archive.write_json("inputs.json", dict(task=result.get("task"), benchmark_scored=False))
         coverage = {"harness_resources": result.get("harness_resources"),
                     "workload_resources": result.get("workload_resources")}
-        if self.work_window and self.end:
-            report = session.sources.report(None, {}, None, self.end, None, None, workload=self.work_window)
+        if self.workload.start_ns and self.end:
+            report = session.sources.report(None, {}, None, self.end, None, None, workload=self.workload)
             trace = collect_trace(archive, session.instance, self.path, (), [], session.issues,
                                   finished_ns=self.end, execution="completed" if result["ok"] else "exited_error")
             seen = report.pop("observed")
@@ -71,8 +71,10 @@ class Capture:
             report["available"] = [k for k, v in seen.items() if v]
             report["missing"] = sorted(set(report["required"]) - set(report["available"]))
             self.errors.extend(trace["issues"] + report["missing"])
-            if session.sources.detailed and not trace["host_full_memory_observations"]:
-                self.errors.append("host_memory_unavailable")
+            if session.sources.detailed:
+                for side in ("host", "workload"):
+                    if not trace[side + "_full_memory_observations"]:
+                        self.errors.append(side + "_memory_unavailable")
             calls = result.get("calls", 0)
             if not calls or calls != result.get("feedback") or calls != trace["tool_snapshot_pairs"]:
                 self.errors.append("tool_evidence_incomplete")

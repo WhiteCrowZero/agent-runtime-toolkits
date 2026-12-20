@@ -13,8 +13,6 @@ from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.docker_exec import DockerExecMonitor
 from agent_runtime_toolkits.collectors.ebpf import KernelMonitor
 from agent_runtime_toolkits.collectors.harness_trace import collect_trace
-from agent_runtime_toolkits.collectors.light import sample_light
-from agent_runtime_toolkits.collectors.process_tree import sample_process_tree
 from agent_runtime_toolkits.collectors.session import CollectionSession
 from agent_runtime_toolkits.runtimes.docker import (
     DockerError,
@@ -130,17 +128,8 @@ class HarnessSession:
 
     def start_host(self, pid: int, group=None):
         self.host_pid = pid
-        if self.sources.light:
-            path = self.folder / "resources/light.jsonl"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            self.sources.register("light", path, sample_light, pid, path, self.sources.stop, self.interval_ms, group)
-        if self.sources.detailed:
-            path = self.control / "host-samples.jsonl"
-            self.sources.register("host", path, sample_process_tree, pid, path, self.sources.stop,
-                                  self.sources.interval_for("host"), instance_id=self.instance,
-                                  group=group if self.sources.profile == "standard" else None,
-                                  diagnostic=self.sources.profile == "diagnostic", audit_stats=self.sources.audit_stats)
-        self.sources.start()
+        self.sources.start_processes(pid, group, self.instance, self.folder / "resources/light.jsonl",
+                                     self.control / "host-samples.jsonl")
 
     def attach(self, reader: Image, container: str, pid: int, since: int, timeout: int, resources):
         self.reader, self.container, self.pid = reader, container, pid

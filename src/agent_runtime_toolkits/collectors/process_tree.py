@@ -113,11 +113,12 @@ def _complete_counters(process, record):
 
 
 def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
-                        instance_id: str | None = None, diagnostic=False, audit_stats=None, group=None) -> None:
+                        instance_id: str | None = None, diagnostic=False, audit_stats=None, group=None, workload=False) -> None:
     try:
         root = psutil.Process(pid)
     except psutil.NoSuchProcess:
         return
+    scope = "workload_host_process_tree" if workload else "harness_host_process_tree"
     context = TreeDiscovery(root, audit_stats, group) if instance_id is not None else nullcontext()
     period_ns = interval_ms * 1_000_000
     deadline = time.monotonic_ns()
@@ -162,7 +163,7 @@ def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
                 except (psutil.NoSuchProcess, psutil.AccessDenied) as exc:
                     reasons[type(exc).__name__] += 1
             stream.write(json.dumps({
-                **metadata, "source": "psutil", "scope": "harness_host_process_tree" if instance_id else "host_process_tree",
+                **metadata, "source": "psutil", "scope": scope if instance_id else "host_process_tree",
                 "instance_id": instance_id, "t_mono_ns": start, "t_utc_ns": utc,
                 "read_duration_ns": time.monotonic_ns() - start,
                 "root_pid": pid, "skipped_processes": sum(reasons.values()), "skipped_reasons": dict(reasons), "processes": records,

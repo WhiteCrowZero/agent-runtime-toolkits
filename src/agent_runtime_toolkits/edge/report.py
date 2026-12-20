@@ -42,7 +42,7 @@ def verify_samples(instance, receipts, scope, result):
                 or any(receipt[k] != v for k, v in actual.items())):
             raise ArchiveError(f"{name} samples disagree with collector receipt")
     if result["profile"] == "standard":
-        for name in ("host", "system"):
+        for name in ("host", "workload_host", "system"):
             if not receipts[name]["measured"]:
                 raise ArchiveError(f"Missing {name} observations")
 
@@ -164,7 +164,8 @@ def case_summary(archive):
         raise ArchiveError("Missing tool evidence")
     for identifier, call in calls.items():
         verify_tool(call, tools[identifier], contexts, by_request, events, snapshots, delegated)
-    if result["profile"] == "standard" and not counts["host_full_memory_observations"]:
+    if result["profile"] == "standard" and not (counts["host_full_memory_observations"] and
+                                                counts["workload_full_memory_observations"]):
         raise ArchiveError("No PSS/USS observations")
     return dict(reference=archive.reference, harness=result["harness"], workload=result["workload"],
                 task=result["index"], profile=result["profile"], mode=result["mode"], model=result["model"],
@@ -172,12 +173,13 @@ def case_summary(archive):
                 requests=len(model), retries=sum(r["attempt"] > 1 for r in requests),
                 calls=len(calls), snapshot_pairs=counts["tool_snapshot_pairs"],
                 context_links=counts["context_memory"]["linked_executions"],
-                full_memory_observations=counts["host_full_memory_observations"], scope=scope,
+                harness_full_memory_observations=counts["host_full_memory_observations"], scope=scope,
+                workload_full_memory_observations=counts["workload_full_memory_observations"],
                 harness_samples=receipts["light"]["samples"], workload_samples=receipts["workload"]["samples"],
                 sampled_memory_metric="memory.current" if delegated else "root_pid_rss",
                 harness_sampled_peak_bytes=receipts["light"]["sampled_peak_bytes"],
                 workload_sampled_peak_bytes=receipts["workload"]["sampled_peak_bytes"],
-                kernel_peaks_bytes=[g.get("end", {}).get("memory.peak") for g in groups],
+                kernel_peaks_bytes={g["role"]: g.get("end", {}).get("memory.peak") for g in groups},
                 min_coverage=min(r["coverage"] for r in receipts.values()),
                 sampler_cpu_ns=sum(r["collector_cpu_ns"] for r in receipts.values()),
                 sampling_bytes=sum(r["written_bytes"] for r in receipts.values()),
@@ -233,7 +235,7 @@ def check(paths, require_grid=False, *, require_all=False, require_cgroup=False)
         if missing := set(product(*axes.values())) - cells.keys():
             errors.append(dict(missing_cells=sorted(missing)))
     totals = {k: sum(r[k] for r in results) for k in ("requests", "retries", "calls", "snapshot_pairs",
-              "context_links", "full_memory_observations", "harness_samples", "workload_samples",
+              "context_links", "harness_full_memory_observations", "workload_full_memory_observations", "harness_samples", "workload_samples",
               "sampler_cpu_ns", "sampling_bytes")}
     return dict(ok=bool(results) and not errors, verified=len(results), errors=errors, axes=axes,
                 scopes=dict(Counter(r["scope"] for r in results)), totals=totals,

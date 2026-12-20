@@ -14,7 +14,7 @@ from agent_runtime_toolkits.collectors.tools import tool_pipeline
 from agent_runtime_toolkits.collectors.ebpf import validate_event
 from agent_runtime_toolkits.collectors.light import summarize_light
 from agent_runtime_toolkits.collectors.scope import settings
-from agent_runtime_toolkits.collectors.quality import SampleQuality, trace_quality
+from agent_runtime_toolkits.collectors.quality import SampleQuality, complete_memory, trace_quality
 from agent_runtime_toolkits.config import validate_id
 
 VERSION = 5
@@ -147,12 +147,18 @@ def verify_collection(folder, run_id, coverage):
     if report["missing"] or not set(report["required"]) <= set(report["available"]):
         raise ArchiveError("Complete run lacks required collectors")
     files = {"system": root / "system.jsonl", "host": folder / "resources/host-samples.jsonl",
-             "container": folder / "resources/container-samples.jsonl"}
+             "workload_host": folder / "resources/workload-host-samples.jsonl"}
     receipts = {}
     for n, row in enumerate(_rows(root / "collector.jsonl"), 1):
         if row["seq"] != n or row["run_id"] != run_id or row["source"] in receipts:
             raise ArchiveError("Collector receipt identity mismatch")
         receipts[row["source"]] = row
+    expected_sources = {"light", "workload"}
+    if report["profile"] == "standard":
+        expected_sources.update(("system", "host", "workload_host"))
+    if (report["profile"] not in ("light", "standard") or report["profile"] != config["profile"]
+            or set(receipts) != expected_sources or set(report["required"]) != expected_sources | {"plugin"}):
+        raise ArchiveError("Wrong sources for Edge profile")
     trace = coverage["trace"]
     for group, count in (("tool", "tool_execution_count"), ("request", "model_request_count"),
                          ("context", "context_snapshot_count")):
@@ -176,45 +182,45 @@ def verify_collection(folder, run_id, coverage):
                     or row["scope"] != scope or actual["scope_identity"][0] != scope
                     or any(row[k] != v for k, v in actual.items())):
                 raise ArchiveError("Invalid light observations")
-        if name not in files:
             continue
         receipt = receipts[name]
-        if report["profile"] == "standard" and "light" in receipts:
-            interval = config["collection_interval_ms"]
-            detail = max(interval, 2000)
-            if receipt["requested_interval_ms"] != (interval if name == "container" else detail):
-                raise ArchiveError("Invalid standard sample interval")
-            if name == "container":
-                expected = max(1, (receipt["window_end_ns"] - receipt["window_start_ns"]) // (detail * 1_000_000))
-                ratio = min(1.0, receipt["sample_kinds"]["full"] / expected)
-                if (receipt["detail_interval_ms"] != detail or receipt["detail_expected"] != expected
-                        or receipt["detail_coverage"] != ratio or ratio < .95):
-                    raise ArchiveError("Invalid container detail coverage")
+        if receipt["requested_interval_ms"] != max(2000, config["collection_interval_ms"]):
+            raise ArchiveError("Invalid standard sample interval")
+        if receipt["written_bytes"] != files[name].stat().st_size:
+            raise ArchiveError("Detail file size mismatch")
         _verify_fields(receipt["sample_fields"], receipt["measured"])
         if name != "system":
             _verify_fields(receipt["process_fields"], receipt["process_fields"]["expected"])
         if receipt["coverage"] < .95 or not receipt["measured"]:
             raise ArchiveError("Incomplete sampling window")
-        count = 0
-        actual = SampleQuality(name, report["profile"] == "diagnostic")
-        time_key = "t_utc_ns" if name == "container" else "t_mono_ns"
+        count = full = 0
+        tree = name in ("host", "workload_host")
+        actual = SampleQuality("host" if tree else name, False)
+        if tree:
+            side = "workload" if name == "workload_host" else "harness"
+            if receipt["scope"] != side + "_host_process_tree":
+                raise ArchiveError("Invalid process scope")
+            fast = receipts["workload" if side == "workload" else "light"]
+            if any(receipt[k] != fast[k] for k in ("window_start_ns", "window_end_ns")):
+                raise ArchiveError("Mismatched process and accounting windows")
         for count, row in enumerate(_rows(files[name]), 1):
-            if receipt["window_start_ns"] <= row[time_key] <= receipt["window_end_ns"]:
+            if receipt["window_start_ns"] <= row["t_mono_ns"] <= receipt["window_end_ns"]:
                 actual.observe(row)
+                if tree:
+                    full += sum(map(complete_memory, row["processes"]))
             if (name == "system" and (row["run_id"] != run_id or row["seq"] != count)
-                    or name == "host" and row["instance_id"] != folder.name):
+                    or tree and (row["instance_id"] != folder.name or row["scope"] != receipt["scope"])):
                 raise ArchiveError("Invalid sample identity")
+        if tree:
+            key = "host" if name == "host" else "workload"
+            if not full or full != trace[key + "_full_memory_observations"]:
+                raise ArchiveError("Invalid process memory coverage")
         if any(receipt[k] != v for k, v in actual.report().items()):
             raise ArchiveError("Field coverage differs from measured samples")
         if count != receipt["samples"]:
             raise ArchiveError("Unexpected sample count")
     if "lifecycle" in trace:
         verify_analysis(folder, trace)
-    maximum = receipts.get("container", {}).get("samples", 0)
-    for call in _rows(folder / _CALLS):
-        lines = call.get("periodic_sample_lines", [])
-        if lines != sorted(set(lines)) or any(type(n) is not int or not 1 <= n <= maximum for n in lines):
-            raise ArchiveError("Invalid periodic sample reference")
 
 
 def verify_analysis(folder, trace):
