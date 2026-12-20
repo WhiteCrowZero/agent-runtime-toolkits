@@ -1,95 +1,77 @@
-# Edge 单任务和矩阵采集
+# Edge v6 两端部署与运行
 
-从工具集根目录在 WSL 或 Linux 执行。默认运行真实 Harness、真实 Workload 和标准采集器，模型由回环服务以固定 SSE 响应驱动。每题只要求执行指定操作并把结果带回下一轮模型上下文。用于检查链路和采集完整性，不给原始 benchmark 打分，固定响应的 token 数、模型耗时和任务成功率不能用来评价线上模型。
+[A 端](../src/agent_runtime_toolkits/remote/client.py)运行原生 Harness、必要驱动和独立采集器。[B 端](../src/agent_runtime_toolkits/remote/server.py)管理计划、模型 Gateway、固定 SSE 服务和四个 Workload 服务。当前版本的 B 端由同一进程启动不同的 HTTP 监听器，环境在各自的解释器中运行。控制、工具、模型走不同路由。尚未验证将各服务拆到多台物理服务器。
 
-## 默认分组
+## 清单与安装
 
-`art edge` 默认对两侧使用独立 cgroup v2，固定响应和 `--live` 均采用此设置。主机需要 Linux cgroup v2 和以下任意一种委派条件。
-
-- systemd 用户管理器可用，允许 `systemd-run --user` 创建临时委派服务。工具集自动转交命令、当前工作目录、PATH 以及存在的 DISPLAY 和 XAUTHORITY。
-- 从已有实验服务启动，在环境变量 `ART_CGROUP_PARENT` 中指定可写的委派父目录。该目录必须在 `/sys/fs/cgroup` 下，子树已开启 cpu 与 memory 控制器，允许创建叶组和迁入目标进程。工具集不会修改已有父组的限额和控制器。
-
-无法委派会报错。无用户总线的 WSL 上可显式运行以下本地诊断。该模式不能加 `--live`，也无法通过 `--require-cgroup` 复核。
+两端在各自项目根目录运行 `uv sync --locked`。路径相对于命令的工作目录。配置参考 [remote.toml](../configs/remote.toml)。在 B 单独生成控制密钥，用已认证的通道将这一个文件放到 A 的同一相对位置，限制文件权限。勿复制模型密钥。已有控制密钥时沿用原文件。
 
 ```bash
-.venv/bin/art edge --diagnostic-root-pid --harness pi --workload simuhome --output runs/diagnostic
-.venv/bin/art edge-report runs/diagnostic --details
+mkdir -p .runtime
+(umask 077; set -C; .venv/bin/python -c 'import secrets; print(secrets.token_hex(32))' > .runtime/remote-v6.key)
 ```
 
-## 运行
+- A 的 `deployment.edge.harness_root` 下准备六个外部项目。检查 `node -v`，本次使用 Node 24。另需 C 编译器、Linux procfs、cgroup v2。具体入口见[接入指南](harness-integration.md)。
+- B 的 `deployment.server.workload_root` 下准备四个外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。可复用 Mesa 着色器缓存，每题仍创建独立 HOME 和仿真环境。
+- 实验清单中的 Harness、Workload 可设为 `"all"` 或唯一标识列表。每个 Workload 的 tasks 为 `"all"` 或非空子集，如 `[1, 3]`。CLI 只能选清单允许的项。服务启动时会检查清单中所有选定的 Workload。只部署部分环境时，修改两端的清单。
+- `vm_host` 表示 VM 与宿主机。A 拒绝本机、回环和通配地址。`local_http` 供同机独立端口调试。仅受控网络显式开启 `allow_http`。HTTPS 需在 B 前配置 TLS 终止和客户端信任，禁用流缓冲及路径日志。授权路由仅在对应任务有效。
+- 默认 A 请求 systemd 用户委派。也可指定 `ART_CGROUP_PARENT` 为可写的现有委派父组，预先开启 cpu、memory、pids，完整 I/O 需要 io。缺 io 时记录降级。若用户树没有 io，可在管理员授权下使用下文的临时系统服务。WSL 无委派时仅允许 `local_http` 固定模式显式传 `--diagnostic-root-pid` 做功能诊断，v6 此时没有组采样，复核不能通过 `--require-cgroup`。
 
-同级目录应有 `harnesses/` 和 `workloads/`。可用 `--lab` 指向包含这两个目录的父目录。使用已安装依赖的各自 checkout，本文命令不安装或更新外部项目。检查 `node -v`，两台测试机使用 Node 24.24.0。使用 nvm 的非交互 SSH 会话先加载 `nvm.sh` 并执行 `nvm use 24`，尤其要避免系统 Node 18。Oh My Pi 优先用其 checkout 中的 `bin/bun`。
+### Windows + WSL
 
-只有 ALFWorld 视觉环境需要有效的 X11 显示，其他单任务可无显示运行。每批选一个新目录，省略 `--output` 会自动生成并打印路径。
+示例在 WSL 监听 127.0.0.1 的 17400、17500、17501、17101～17104，Windows 在 VMnet8 接口以端口加 1000 的方式转发，仅接受指定的 VM。将两端清单里的地址换成实际值。在 Windows 使用 Python 3.11 以上运行以下命令，完成后 Ctrl+C 停止转发。无需更改系统防火墙或 SSH 配置。
+
+```powershell
+python.exe scripts/vm_host_relay.py configs/remote.toml --bind 192.168.136.1 --peer 192.168.136.141
+```
+
+独立 Linux 服务器直接绑定实验网络接口，将清单中的外部地址和监听端口配成一致即可。使用代理时保持原路径和 SSE 字节流。B 请求外部 HTTPS 模型时支持无认证 HTTP CONNECT 代理，遵守 HTTPS_PROXY 和 NO_PROXY。
+
+### VM 用户委派缺少 io 时
+
+在 VM 的工具集目录启动临时服务。命令以当前用户身份运行。以下 shell 在服务退出时一并回收。进入后设好 Node 24 的 PATH，再运行 A 的命令。
 
 ```bash
-.venv/bin/art edge --harness zeroclaw --workload simuhome --task 1 --output runs/one
-.venv/bin/art edge-report runs/one --require-cgroup --details
+sudo systemd-run --wait --pty --same-dir --uid="$(id -un)" -p Delegate=yes -p IOAccounting=yes /bin/bash
+export ART_CGROUP_PARENT=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+mkdir "$ART_CGROUP_PARENT/observer"
+echo 0 > "$ART_CGROUP_PARENT/observer/cgroup.procs"
+echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 ```
 
-选择多项时按输入顺序做笛卡尔积，逐个运行。一次运行中的两个组件各有独立的进程和临时 HOME。失败项会保留，后续组合继续执行。每个轴单独使用 `all` 或列出具体值，任务序号只能显式选 1、2、3，默认 1。
+## 固定响应
+
+先在 B 启动服务。服务就绪后到 A 预览。预览只请求展开的计划，不创建会话。
 
 ```bash
-.venv/bin/art edge --harness pi picoclaw --workload simuhome tau2-bench --task 1 2 --output runs/part
-.venv/bin/art edge-report runs/part --require-grid --require-cgroup
+# B
+xvfb-run -a .venv/bin/art serve --config configs/remote.toml
+# A
+.venv/bin/art edge --config configs/remote.toml --plan-only
+.venv/bin/art edge --config configs/remote.toml --harness pi picoclaw --workload simuhome tau2-bench --task 1 2 --output part
+.venv/bin/art edge --config configs/remote.toml --task 1 --output grid
+.venv/bin/art edge --config configs/remote.toml --output fixed
+# B
+.venv/bin/art edge-report runs/remote-v6/fixed --require-plan --require-all --require-cgroup --details
 ```
 
-运行 6 × 4 的全部组合。省略 `--task` 只跑第一题，共 24 项。以下选三个题号，共 72 项。有现成显示服务时可以直接使用已设置的 DISPLAY，省略 `xvfb-run -a`。
+默认清单下，以上三批分别是 8、24、72 项。每个标签只用一次。固定模式允许 `--resume` 复核同标签、同配置和相同顺序的计划并补跑失败或缺证据项。之前的索引和 run 目录保留。运行中断后先确认服务没有活动租约，必要时重启同配置的固定服务。不要将 v5 数据混入 v6。
+
+## 费用和失败处理
+
+在 B 参照 [.env.example](../.env.example) 配置 `MODEL_PROTOCOL`、`MODEL_BASE_URL`、`MODEL_NAME`、`MODEL_API_KEY_ENV` 和它指向的变量。环境变量优先于显式指定的文件。仅 B 的 Gateway 读取供应商密钥。URL 使用 HTTPS API 基础地址，禁止附带凭据、查询参数或完整请求路径。不同模型段可分别指定环境变量名。
+
+固定响应复核完毕后，停止 B 上的旧服务。以下命令**会请求付费服务**。单题可多轮，72 项不等于 72 次 API 请求。没有默认任务预算和步数上限。按需传 `--timeout 秒数` 保护 A 的执行窗口。B 默认会话租约为 1800 秒，单次上游网络读取超时 120 秒，控制连接超时 180 秒。这些均非 benchmark 的任务限制。
 
 ```bash
-xvfb-run -a .venv/bin/art edge --harness all --workload all --task 1 2 3 --output runs/full
-.venv/bin/art edge-report runs/full --require-all --require-cgroup --details > runs/full-report.json
+# B
+xvfb-run -a .venv/bin/art serve --config configs/remote.toml --model real --live --env-file .env
+# A
+.venv/bin/art edge --config configs/remote.toml --model real --live --output live
+# B
+.venv/bin/art edge-report runs/remote-v6/live --require-plan --require-all --require-cgroup --details
 ```
 
-### 中断和复核
+真实模式没有固定响应兜底，也不支持整批续跑。401、403、404 或首个成功前的 400 会暂停后续派发，保留已开始的题目。SDK 的重试由客户端负责，网关不再追加重试。账单以供应商为准。缺用量时只给出已知部分。上传中断可在同一服务存活期间使用相同的配置、模型开关和 `--upload-only runs/spool/对应目录` 补传暂存包，不会重新请求模型。
 
-- 对新建的固定 SSE 批次，用原启动命令追加 `--resume`，明确给出原 `--output`。选项、顺序、时间限制、实验目录、资源范围和采集档位须匹配。先复核所有已登记归档，跳过合格项，重新执行失败、损坏或缺失项。已有原始归档不覆盖，旧索引留在 `batch-*.jsonl`。同一目录只允许一个写入者。首次运行省略了输出目录时，续跑使用首次打印的目录。
-- `edge-report` 可以同时接收多个目录。默认逐批核对计划、条目和归档。`--require-grid` 额外检查各维度的组合是否重复或缺失，适合选择子集。`--require-all` 还要求每个已选任务序号覆盖注册的所有 Harness 和 Workload。正式批次加 `--require-cgroup` 可拒绝根 PID 数据。完整性检查返回非零时先看 `errors`。运行中未完成的计划也会列为缺项。
-- `--details` 每项列出目录、归档引用、两侧样本数与采样峰值、内核峰值、采集线程 CPU、周期文件字节、首个有效增量延迟及工具关联数。内核峰值按角色分别列出。不同范围的峰值不可直接比较。
-
-## 执行边界
-
-| Harness 标识 | 工具入口 | 压缩机制 |
-| --- | --- | --- |
-| pi | SDK 自定义工具 | compaction.enabled |
-| openhands | SDK ToolExecutor | LLMSummarizingCondenser 使用流式 LLM |
-| oh-my-pi | SDK 自定义工具 | compaction.enabled |
-| dsh | sdk-minimal 与 MCP，禁用 shell 和文件工具 | compaction-basic |
-| zeroclaw | REPL 与 MCP | context_compression.enabled |
-| picoclaw | WebSocket Gateway 与 MCP | 原生历史摘要和压缩阈值 |
-
-短任务通常达不到压缩阈值。`compaction_enabled` 表示接入配置，不能据此统计实际摘要次数。
-
-| Workload 标识 | 任务序号 1 / 2 / 3 对应操作 |
-| --- | --- |
-| simuhome | 三个初始家庭场景的房间列表 |
-| tau2-bench | 按 ID 排序的前三个零售商品详情 |
-| assetopsbench | 使用原始 CSV 导入、转换逻辑读取前三张工单，不连接 CouchDB |
-| alfworld-visual | 对应场景启动本地 Unity，执行 look 并校验非空画面，只记录尺寸，模型不接收帧像素 |
-
-### 流式、重试与费用
-
-- 仅在明确加 `--live` 时从项目 `.env` 读取模型配置并向上游转发。密钥留在网关。外部提供商需支持 Chat Completions、工具调用与 SSE。固定响应和真实转发均拒绝非流式请求。
-- 每轮最多重试 3 次，等待 1、2、4 秒。可恢复的 HTTP 错误、连接异常、首个有效增量之前的流中断会重试。已向 SDK 交付内容或工具增量后断流直接判失败，避免拼接两条响应或重复执行。非流式响应、鉴权等永久错误直接失败。
-- 没有工具集自行添加的轮次或工具次数上限。保留各框架固有默认值。可显式指定每题 `--timeout` 秒。只有 `--live` 可指定每题 `--budget` 美元。使用返回的 token 用量和配置单价估价，已在发送中的请求可能超出预算，无法保证账单硬封顶。缺少有效用量时预算保护会阻断后续操作。`--live` 不支持自动续跑。
-
-## 采集证据
-
-`plan.json` 记录矩阵，`batch.jsonl` 的 `reference` 指向单题归档。先检查 `result.json` 和 `collector.jsonl`，再按以下路径复核。
-
-- `requests.jsonl` 每次尝试一行。用轮次和尝试号关联 `instances/<harness>/trace/model-requests.jsonl`。原始文件为单调时间戳，trace 中首尾内容延迟为相对请求起点的纳秒数。
-- `tools.jsonl` 记录 Workload 进程给出的执行区间与回执。用 `id` 关联 `trace/tool-calls.jsonl` 的 `invocation_id` 和下一次请求的 `feedback`。同时核对关联的上下文输入及工具前后双侧快照。
-- `instances/<harness>/resources/light.jsonl` 和 `workload.jsonl` 每 200 ms 分别读取两侧 CPU 和内存。默认 standard 还按 2 秒周期读取两侧进程树的 RSS、PSS、USS 和整机指标。明细分别保存在 `host-samples.jsonl` 和 `workload-host-samples.jsonl`。工具调用前后另取 `tool-snapshots.jsonl`。可显式选 `--profile light` 省略慢速明细。
-- 复核时从快速采样文件重算时间窗口、覆盖率、间隔与峰值，核对回执。覆盖率沿用项目定义，100% 不保证捕获短于采样周期的峰值。双侧独立 cgroup 可以覆盖各自的后代进程，不含外部 X 显示服务。
-
-在已准备好外部 checkout 的 Linux 上可运行以下本地回归。HTTP 测试对每个 Harness 注入三次 503，第四次返回 SSE，校验只执行一次工具且收到后续回执，不使用外部密钥。无委派时 HTTP 测试使用临时控制文件，不能代替内核验收。
-
-```bash
-ART_EDGE_INTEGRATION=1 ART_EDGE_HTTP_TEST=1 .venv/bin/python -m unittest discover -s tests -p 'test_edge*.py' -v
-```
-
-在能委派的 Linux 上用下面的命令验证实际双侧成员、归档和清理。该测试使用 DSH 与 SimuHome。需要已有委派时，在已设置 `ART_CGROUP_PARENT` 的环境中省去包装器。
-
-```bash
-scripts/with_cgroup.sh env ART_EDGE_INTEGRATION=1 .venv/bin/python -m unittest discover -s tests -p 'test_edge.py' -v
-```
+报告按计划计算，缺项、异常、采集缺失、功能通过和性能资格分别统计。`--require-all` 要求 72 个唯一三元组，`--require-grid` 要求清单内所有组合。即使 smoke 成功，也要单独查看 collection_complete 和 overhead_verified。

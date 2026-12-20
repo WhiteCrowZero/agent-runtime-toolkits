@@ -238,18 +238,26 @@ def run(root, output, case, name, workload, index, args, model, key):
 
 
 def add_cli(commands):
-    parser = commands.add_parser("edge", help="Run an edge smoke matrix (local streaming model by default)")
-    parser.add_argument("--harness", nargs="+", required=True, choices=(*HARNESSES, "all"))
-    parser.add_argument("--workload", nargs="+", required=True, choices=(*WORKLOADS, "all"))
-    parser.add_argument("--task", nargs="+", type=int, choices=(1, 2, 3), default=[1])
-    parser.add_argument("--lab", type=Path, default=Path(".."))
+    parser = commands.add_parser("edge", help="Execute a remote v6 plan")
+    from argparse import SUPPRESS
+    from ..remote.calibration import CONTROLS
+    parser.add_argument("--config", type=Path, help="Shared v6 experiment TOML")
+    parser.add_argument("--idle-seconds", type=int, default=0, help="Wait at a calibration input gate")
+    parser.add_argument("--control", choices=tuple(CONTROLS), help="Fixed-response calibration group")
+    parser.add_argument("--model")
+    parser.add_argument("--upload-only", type=Path)
+    parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--harness", nargs="+", choices=(*HARNESSES, "all"))
+    parser.add_argument("--workload", nargs="+", choices=(*WORKLOADS, "all"))
+    parser.add_argument("--task", nargs="+", type=int, choices=(1, 2, 3))
+    parser.add_argument("--lab", type=Path, default=Path(".."), help=SUPPRESS)
     parser.add_argument("--diagnostic-root-pid", action="store_true",
                         help="Local fixed responses only: sample the root PID instead of delegated groups")
-    parser.add_argument("--live", action="store_true", help="Use project .env and bill actual requests")
+    parser.add_argument("--live", action="store_true", help="Explicitly permit billing through the selected host gateway")
     parser.add_argument("--timeout", type=float, help="User wall clock protection per case, seconds")
-    parser.add_argument("--budget", type=float, help="User cost protection per case, USD")
-    parser.add_argument("--profile", choices=("light", "standard"), default="standard")
-    parser.add_argument("--output", type=Path)
+    parser.add_argument("--budget", type=float, help=SUPPRESS)
+    parser.add_argument("--profile", choices=("light", "standard"), default="standard", help=SUPPRESS)
+    parser.add_argument("--output", type=Path, help="New label under the host output root")
     parser.add_argument("--resume", action="store_true",
                         help="Recheck an existing fixed SSE batch and rerun only missing or failed cases")
 
@@ -313,6 +321,10 @@ def _run_batch(args, path, plan, model, key):
 
 
 def main(args, argv=None):
+    if getattr(args, "config", None):
+        from ..remote.client import run as remote_run
+        return remote_run(args, argv)
+    args.task = args.task or [1]
     for limit in (args.timeout, args.budget):
         if limit is not None and (not math.isfinite(limit) or limit <= 0):
             raise ConfigError("Limits must be positive and finite")

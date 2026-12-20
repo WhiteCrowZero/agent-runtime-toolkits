@@ -4,11 +4,14 @@
 
 ## 实验生命周期
 
-1. [runner.py](../src/agent_runtime_toolkits/edge/runner.py) 校验选择、预算和续跑条件。[delegation.py](../src/agent_runtime_toolkits/edge/delegation.py) 检查已有委派，或通过随包附带的 `delegate.sh` 请求 systemd 用户服务运行同一条命令。服务先把主控移入 observer 子组，在本服务范围内开启控制器。不会给实验设置新的 CPU 或内存上限。
-2. 选择的 Harness、Workload 和题号依次做笛卡尔积。每批持有独占写锁，计划和索引写在批次根目录。只允许固定响应批次用同一计划续跑。
-3. 每题新建归档和两个临时 HOME。先启动 Workload 并取得操作，再启动回环网关和选定 Harness。两侧在执行目标程序前进入各自的新组。[scope.py](../src/agent_runtime_toolkits/collectors/scope.py) 核对 PID 成员资格，读取起止计数并回收子组。启动错误会保留失败证据。
-4. [gateway.py](../src/agent_runtime_toolkits/edge/gateway.py) 只允许约定工具，按流式调用 ID 核对执行次数、结果和反馈。网关负责重试、费用估算和模型密钥。任务执行与模型调用分开计时。
-5. [collection.py](../src/agent_runtime_toolkits/edge/collection.py) 管理采样和工具快照，停止后汇总回执、事件与上下文，封存原始文件。[report.py](../src/agent_runtime_toolkits/edge/report.py) 从磁盘复核计划、归档、资源组、流式请求和工具证据。参见[数据契约](data-contract.md)。
+当前实验从 [CLI](../src/agent_runtime_toolkits/cli.py) 进入 v6。旧执行器保留供回归测试和历史代码检查，未提供清单的命令不会回退到旧执行器。
+
+1. [plan.py](../src/agent_runtime_toolkits/remote/plan.py) 校验部署、地址、选择、固定或真实模式和控制认证。[scenes.py](../src/agent_runtime_toolkits/remote/scenes.py) 冻结场景名、输入文件 SHA-256、商品或工单 ID。控制服务按输入顺序编号，输出标签只能在 B 配置的根目录内使用。一个服务实例同一时刻只接受一个活动批次。
+2. [server.py](../src/agent_runtime_toolkits/remote/server.py) 为每个角色开启 HTTP 监听器。A 调用 `POST /v1/batches` 和 `POST /v1/batches/{id}/next`。B 内部用独立授权调用 Workload 的 `POST /v1/sessions`、`GET /v1/sessions/{id}/result` 和 `DELETE /v1/sessions/{id}`。仅 B 与内部 [worker.py](../src/agent_runtime_toolkits/edge/worker.py) 使用管道。
+3. [client.py](../src/agent_runtime_toolkits/remote/client.py) 创建临时 HOME、启动脚本及同级的 Harness 与观察组。用 exec 将 Python 进程替换为 [meter.c](../src/agent_runtime_toolkits/remote/meter.c) 的编译产物。C 进程将子进程迁入组并验证，启动计量后放行，PicoClaw 的输入驱动留在观察组。测量结束后 exec 回到 Python 读取最终计数、提取白名单事件、回收分组并上传。
+4. Harness 使用独立的短期授权路径向模型服务发送流式请求，工具直连被分配的 Workload。MCP 和 JSON 请求按会话、操作名和可用的稳定 ID 去重。跨节点不比较单调时间。内部 WebSocket 是 PicoClaw 输入通道。
+5. [stream.py](../src/agent_runtime_toolkits/remote/stream.py) 将原请求体发往固定 SSE 上游或 HTTPS 模型，重建最少的传输头，逐块转发，复用同一 run 可用的上游连接。模型凭据只注入 B 的上游请求。128 块的非阻塞队列交给旁路解析线程，记录首段文本和工具增量、结束原因、已知用量、缺失字节及受影响的块范围。没有自动补写用量选项或工具过滤。
+6. A 在任务外发送 `PUT /v1/runs/{id}/evidence`。[evidence.py](../src/agent_runtime_toolkits/remote/evidence.py) 检查、解码和关联证据，生成每题 manifest。B 更新索引后才确认，A 收到确认后删除暂存。当前使用单包 SHA-256 和相同 run 幂等补传，最大请求体 64 MiB。活动租约和上传确认表在内存中，服务重启不能恢复在途会话。批量分片及跨主机分散部署尚未完成。
 
 ## 公共工具
 
@@ -19,9 +22,9 @@
 | `art doctor --probe` | 用本地镜像运行 Docker 限额探针 |
 | `art check-config PATH`、`art calibrate PATH` | 校验或运行独立 Docker 校准 TOML |
 | `art smoke` | 本地归档自检 |
-| `art --data-root DIR inspect REF`、`verify REF` | 读取、验证单条归档。Edge 使用批次目录和索引中的 reference |
+| `art --data-root DIR inspect REF`、`verify REF` | 读取、验证单条归档。v6 使用独立的 edge-report |
 | `art --data-root DIR recover --dry-run` | 检查中断记录。显式 `--apply` 才会尝试封存失去所有者的记录 |
 
-直接使用 `.venv/bin/python -m agent_runtime_toolkits.collectors --output /tmp/art-meter --interval-ms 200 -- sleep 1` 可诊断一个本地根进程。独立采集与 Edge 正式双组测量有不同边界。
+直接使用 `.venv/bin/python -m agent_runtime_toolkits.collectors --output /tmp/art-meter --interval-ms 200 -- sleep 1` 可诊断一个本地根进程。独立采集与 Edge v6 的 Harness 组测量有不同边界。
 
 `scripts/calibrate_collectors.py` 保留 Docker 校准，`scripts/measure_gateway.py`、`scripts/measure_claws.py` 和 `scripts/claw_report.py` 保留常驻开销对照。各自的参数请用 `--help` 查看。项目也保留 [eBPF 读取器](../ebpf/README.md) 及公共容器采集实现。当前 Edge 主机路径不创建 Docker 任务容器，也不启动该容器探针。

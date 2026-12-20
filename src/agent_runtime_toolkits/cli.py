@@ -23,11 +23,20 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--data-root", type=Path, default=Path("runs"))
     commands = parser.add_subparsers(dest="command", required=True)
     add_cli(commands)
+    serve = commands.add_parser("serve", help="Host remote v6 HTTP services")
+    serve.add_argument("--config", type=Path, required=True)
+    serve.add_argument("--model")
+    serve.add_argument("--live", action="store_true")
+    serve.add_argument("--env-file", type=Path)
+
+    overhead = commands.add_parser("edge-overhead", help="Screen archived S0/S2 pairs against the 5% limit")
+    overhead.add_argument("paths", type=Path, nargs="+", help="S0 S2 [S0 S2 ...]")
     summary = commands.add_parser("edge-report", help="Verify edge archives and summarize collection coverage")
     summary.add_argument("paths", type=Path, nargs="+")
+    summary.add_argument("--require-plan", action="store_true")
     summary.add_argument("--require-grid", action="store_true")
     summary.add_argument("--require-all", action="store_true", help="Require the full registered Harness x Workload grid")
-    summary.add_argument("--require-cgroup", action="store_true", help="Require isolated cgroup v2 counters on both sides")
+    summary.add_argument("--require-cgroup", action="store_true", help="Require verified cgroup v2 counters")
     summary.add_argument("--details", action="store_true")
 
     doctor = commands.add_parser("doctor", help="Report capabilities and optionally verify Docker limits")
@@ -60,13 +69,34 @@ def _print_json(document: dict[str, object]) -> None:
 def main(argv: list[str] | None = None, *, short: bool = False) -> int:
     args = _parser(short=short).parse_args(argv)
     try:
+        if args.command == "edge-overhead":
+            from .remote.calibration import pairs
+            if len(args.paths) % 2:
+                raise ConfigError("Expected pairs of S0 and S2 paths")
+            _print_json(pairs(args.paths))
+            return 0
+        if args.command == "serve":
+            from .remote.server import serve
+            return serve(args)
         if args.command == "edge":
+            if not args.config:
+                raise ConfigError("v6 requires --config. Historical v5 archives remain readable.")
+
             from agent_runtime_toolkits.edge import runner
             return runner.main(args, sys.argv[1:] if argv is None else argv)
         if args.command == "edge-report":
             from agent_runtime_toolkits.edge.report import check
-            report = check(args.paths, args.require_grid, require_all=args.require_all,
-                           require_cgroup=args.require_cgroup)
+            versions = {json.loads((p/"plan.json").read_bytes())["layout_version"] for p in args.paths}
+            if 6 in versions:
+                if len(args.paths) != 1:
+                    raise ConfigError("Verify one v6 batch at a time")
+                from .remote.evidence import report as verify_remote
+                report = verify_remote(args.paths[0], args)
+            elif args.require_plan:
+                raise ConfigError("--require-plan requires v6")
+            else:
+                report = check(args.paths, args.require_grid, require_all=args.require_all,
+                               require_cgroup=args.require_cgroup)
             if not args.details:
                 report.pop("cases")
             _print_json(report)
@@ -127,6 +157,9 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
         return 0
     except ConfigError as exc:
         print(f"Configuration: {exc}", file=sys.stderr)
+        return 2
+    except (KeyError, ValueError, TypeError) as exc:
+        print(f"Invalid configuration or archive ({type(exc).__name__})", file=sys.stderr)
         return 2
     except (ArchiveError, OSError, UnicodeError) as exc:
         print(f"Archive: {exc}", file=sys.stderr)

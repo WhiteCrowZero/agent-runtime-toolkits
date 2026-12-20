@@ -1,44 +1,42 @@
 # Agent Runtime Toolkits
 
-在 Linux 上串行运行 6 个 Harness 和 4 个 Workload，分别测量两侧的 CPU、内存与进程树，关联模型请求、工具执行和上下文反馈。当前每种组合有 3 个操作样例，共 72 项。默认使用固定 SSE 响应。加 `--live` 才会调用配置的模型并产生费用。
+在 Linux 边缘端运行 Harness，通过 HTTP 访问另一台机器上的任务环境和模型服务。Edge v6 按计划串行执行 6 个 Harness × 4 个 Workload × 3 个操作样例，共 72 项。可按组合和题号选择子集。操作样例验证执行、工具反馈和采集链路，不提供完整 benchmark 成绩。
 
-## 运行一次
+## 两端运行
 
-需要 Python 3.12、uv、可委派的 cgroup v2，以及与本仓库同级的 `harnesses/` 和 `workloads/`。外部项目已安装各自依赖时，在本仓库根目录运行以下命令。每次新建一个输出目录。
+两端都使用 Python 3.12 和 `uv sync --locked`。按[部署与运行指南](docs/edge-matrix.md)修改 [configs/remote.toml](configs/remote.toml)，在两端准备相同的独立控制密钥。示例采用 Windows VMnet8 转发到 WSL。直接使用 Linux 服务端时请将 URL、监听地址和端口改为实际可达值。
 
-```bash
-uv sync --locked
-.venv/bin/art edge --harness zeroclaw --workload simuhome --output runs/one
-.venv/bin/art edge-report runs/one --require-cgroup --details
-```
-
-默认自动请求临时 systemd 用户委派。也可以指定已有的 `ART_CGROUP_PARENT`。**无法建立双侧资源组时运行失败**。无委派环境仅可显式添加 `--diagnostic-root-pid` 检查固定响应链路，此时快速采样只覆盖各自的根进程。
-
-## 完整矩阵
-
-| 维度 | 可用标识 |
-| --- | --- |
-| Harness | `pi`、`openhands`、`dsh`、`oh-my-pi`、`zeroclaw`、`picoclaw` |
-| Workload | `simuhome`、`tau2-bench`、`alfworld-visual`、`assetopsbench` |
+在服务端 B 准备 Workload 及其数据。视觉环境需要 X11。先启动固定响应服务，这一模式不读取模型密钥。
 
 ```bash
-xvfb-run -a .venv/bin/art edge --harness all --workload all --task 1 2 3 --output runs/full
-.venv/bin/art edge-report runs/full --require-all --require-cgroup --details > runs/full-report.json
+xvfb-run -a .venv/bin/art serve --config configs/remote.toml
 ```
 
-DSH 使用 `sdk-minimal`。ALFWorld 仅使用视觉环境，需要有效的 X11 显示。操作样例用于验证和测量运行链路，未执行完整基准评分。在线调用前请核对[模型配置](.env.example)与[任务和费用范围](docs/edge-matrix.md)。
+在边缘端 A 准备 Harness、C 编译器和可委派的 cgroup v2。A 不需要 Workload 目录、Unity、X11 或模型供应商密钥。
 
-默认 standard 档每 200 ms 记录两组 CPU 和内存，每 2 秒记录两侧逐进程 RSS、PSS、USS 等明细和整机指标。组内存、进程 RSS 与 PSS 分开解释。新批次采用布局 v5，旧归档原样保留，不能混入新报告或续跑。
+```bash
+.venv/bin/art edge --config configs/remote.toml --plan-only
+.venv/bin/art edge --config configs/remote.toml --harness zeroclaw --workload simuhome --task 1 --output one
+.venv/bin/art edge --config configs/remote.toml --output fixed
+```
 
-## 文档与验证
+回到 B 复核批次。输出标签属于 B 的归档根目录。默认清单会运行全部 72 项。
 
-- [运行指南](docs/edge-matrix.md) · [实验方法](docs/experiment-method.md) · [数据契约](docs/data-contract.md)
-- [实现说明](docs/implementation-spec.md) · [Harness 接入](docs/harness-integration.md) · [研究范围](docs/requirements.md)
-- [工作约定](AGENTS.md) · [进度与历史实验记录](docs/progress.md)
+```bash
+.venv/bin/art edge-report runs/remote-v6/fixed --require-plan --require-all --require-cgroup --details
+```
+
+真实调用会产生费用。固定批次完成后，在 B 停止固定服务并重启为 `--model real --live --env-file .env`，A 的 `edge` 同时指定 `--model real --live`，单独使用新的输出标签。详见[费用和失败处理](docs/edge-matrix.md)。
+
+## 结果边界
+
+- A 的独立 C 进程默认每 200 ms 读 Harness 组 CPU 与内存，每 2 s 采进程、网络、I/O 和系统明细。B 的低频系统监控可以关闭。
+- 报告分别给出功能通过数、采集完整数和开销验收数。单次 smoke 不能证明观察开销不超过 5%。虚拟机与宿主机共享物理资源。
+- v5 历史批次使用原报告规则单独读取。新实验必须提供 v6 清单。独立 `runtime-viewer/` 继续单独维护。
+
+[实现说明](docs/implementation-spec.md) · [数据契约](docs/data-contract.md) · [实验方法](docs/experiment-method.md) · [Harness 接入](docs/harness-integration.md) · [研究范围](docs/requirements.md) · [进度与历史记录](docs/progress.md)
 
 ```bash
 .venv/bin/art --help
 .venv/bin/python -m unittest discover -s tests -v
 ```
-
-独立采集、Docker 校准和归档自检见[实现说明](docs/implementation-spec.md)。离线查看器位于 `runtime-viewer/`，独立维护。v5 以 `edge-report` 和原始证据为准。

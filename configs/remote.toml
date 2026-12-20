@@ -1,0 +1,69 @@
+[experiment]
+deployment = "vm_host"
+control_url = "http://192.168.136.1:18400"
+allow_http = true
+control_key_file = ".runtime/remote-v6.key"
+harnesses = ["zeroclaw", "picoclaw", "pi", "openhands", "dsh", "oh-my-pi"]
+workloads = "all"
+model = "fixture"
+order = "serial"
+
+[models.fixture]
+mode = "fixed_sse"
+gateway_url = "http://192.168.136.1:18500/v1"
+fixture_url = "http://192.168.136.1:18501/v1"
+
+[models.real]
+mode = "live"
+gateway_url = "http://192.168.136.1:18500/v1"
+protocol_env = "MODEL_PROTOCOL"
+name_env = "MODEL_NAME"
+base_url_env = "MODEL_BASE_URL"
+key_selector_env = "MODEL_API_KEY_ENV"
+
+[workloads.simuhome]
+base_url = "http://192.168.136.1:18101"
+tasks = "all"
+[workloads.tau2-bench]
+base_url = "http://192.168.136.1:18102"
+tasks = "all"
+[workloads.alfworld-visual]
+base_url = "http://192.168.136.1:18103"
+tasks = "all"
+[workloads.assetopsbench]
+base_url = "http://192.168.136.1:18104"
+tasks = "all"
+
+[collection]
+harness_interval_ms = 200
+detail_interval_ms = 2000
+server_metrics = true
+server_interval_ms = 2000
+edge_profile = "full"
+native_events = "milestones"
+overhead_limit_pct = 5
+
+[model_trace]
+route = "gateway"
+gateway_capture = true
+retry_owner = "sdk"
+max_extra_attempts = 3
+
+[deployment.edge]
+harness_root = "../harnesses"
+spool = "runs/spool"
+
+[deployment.server]
+workload_root = "../workloads"
+shader_cache = ".runtime/mesa"
+output_root = "runs/remote-v6"
+bind_address = "127.0.0.1"
+control_port = 17400
+model_port = 17500
+fixture_port = 17501
+
+[deployment.server.ports]
+simuhome = 17101
+tau2-bench = 17102
+alfworld-visual = 17103
+assetopsbench = 17104

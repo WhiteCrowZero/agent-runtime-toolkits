@@ -1,0 +1,204 @@
+"""Byte-preserving Chat Completions proxy with asynchronous SSE observation."""
+
+import http.client
+import json
+import queue
+import re
+import threading
+from time import monotonic_ns as now
+from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
+from uuid import uuid4
+
+from ..edge.gateway import encode, fixed
+from .plan import digest
+
+
+class Events:
+    def __init__(self, row):
+        self.row = row
+        self.buffer = b""
+        self.data = []
+        self.calls = {}
+        self.text = []
+
+    def feed(self, block, received, written):
+        lines = (self.buffer + block).split(b"\n")
+        self.buffer = lines.pop()
+        for line in lines:
+            line = line.rstrip(b"\r")
+            if line.startswith(b"data:"):
+                self.data.append(line[5:].lstrip())
+            elif not line and self.data:
+                payload = b"\n".join(self.data)
+                self.data.clear()
+                if payload == b"[DONE]":
+                    self.row["done"] = True
+                else:
+                    self.event(json.loads(payload), received, written)
+
+    def event(self, event, received, written):
+        row = self.row
+        row["events"] += 1
+        if event.get("usage"):
+            row["usage"] = event["usage"]
+        if event.get("error"):
+            row["error"] = "provider_event"
+        for choice in event.get("choices", []):
+            delta = choice.get("delta", {})
+            if choice.get("finish_reason"):
+                row["finish_reason"] = choice["finish_reason"]
+            if delta.get("reasoning_content"):
+                row.setdefault("first_reasoning_ns", received)
+            if delta.get("content"):
+                self.text.append(delta["content"])
+                self.mark("text", received, written)
+            for item in delta.get("tool_calls", []):
+                call = self.calls.setdefault(
+                    (choice.get("index", 0), item.get("index", 0)), {"id": "", "name": "", "arguments": ""}
+                )
+                fn = item.get("function", {})
+                call["id"] += item.get("id") or ""
+                call["name"] += fn.get("name") or ""
+                call["arguments"] += fn.get("arguments") or ""
+                if fn.get("name") or fn.get("arguments"):
+                    self.mark("tool", received, written)
+
+    def mark(self, kind, received, written):
+        self.row.setdefault("first_" + kind + "_ns", received)
+        self.row.setdefault("first_content_ns", received)
+        self.row.setdefault("first_content_written_ns", written)
+        self.row["last_content_ns"] = received
+
+    def consume(self, blocks):
+        while (entry := blocks.get()) is not None:
+            try:
+                self.feed(*entry)
+            except (ValueError, KeyError, AttributeError, TypeError):
+                self.row["error"] = "sse_parse"
+        self.row.update(text="".join(self.text), calls=list(self.calls.values()))
+
+
+def fixture(handler, run, body):
+    final = any("receipt" in str(m) and re.search(r"[a-f0-9]{32}", str(m)) for m in body["messages"])
+    chunks = fixed(body, run.action, final)
+    raw = b"".join(b"data: " + encode(c) + b"\n\n" for c in chunks) + b"data: [DONE]\n\n"
+    handler.reply(raw, kind="text/event-stream")
+
+
+def relay(handler, run, raw, body):
+    model, secret = run.host.provider
+    if body.get("stream") is not True or body.get("model") != run.plan["model"]:
+        raise ValueError("Unexpected model or stream mode")
+    fingerprint = digest(raw)
+    previous = run.requests[-1] if run.requests else {}
+    retry = previous.get("fingerprint") == fingerprint and not previous.get("ok")
+    attempt = previous["attempt"] + 1 if retry else 1
+    if any(token.encode() in raw for token in (run.model, run.tool, run.fixture, run.host.key)):
+        raise ValueError("Capability leaked into model context")
+    if attempt > 4 or run.host.paused:
+        return handler.reply({"error": "upstream paused"}, 409)
+    row = {
+        "request_id": uuid4().hex,
+        "session_id": run.id,
+        "fingerprint": fingerprint,
+        "turn_id": previous["turn_id"] if retry else len(run.requests) + 1,
+        "attempt": attempt,
+        "start_ns": handler.started,
+        "request_bytes": len(raw),
+        "response_bytes": 0,
+        "events": 0,
+        "blocks": 0,
+        "dropped_bytes": 0,
+        "feedback": [t["receipt"] for t in run.tools if t["receipt"] in str(body["messages"])],
+        "schema_bytes": len(encode(body.get("tools", []))),
+        "messages": len(body["messages"]),
+    }
+    run.requests.append(row)
+    capture = run.plan["model_trace"]["gateway_capture"]
+    if capture:
+        row["input"] = body
+    url = urlsplit(model.base_url if model else run.host.local("fixture") + "/" + run.fixture + "/v1")
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if model:
+        headers["Authorization"] = "Bearer " + secret
+    blocks = queue.Queue(128)
+    observer = threading.Thread(target=Events(row).consume, args=(blocks,)) if capture else None
+    if observer:
+        observer.start()
+    if not run.connection:
+        cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        proxy = getproxies().get("https") if model and not proxy_bypass(url.hostname) else None
+        if proxy:
+            addr = urlsplit(proxy)
+            if addr.scheme != "http" or addr.username or not addr.hostname:
+                raise ValueError("Unsupported proxy")
+            run.connection = cls(addr.hostname, addr.port, timeout=120)
+            run.connection.set_tunnel(url.hostname, url.port or 443)
+        else:
+            run.connection = cls(url.hostname, url.port, timeout=120)
+    conn = run.connection
+    try:
+        row.update(upstream_ns=now(), reused=conn.sock is not None, proxy=bool(conn._tunnel_host))
+        conn.request("POST", url.path.rstrip("/") + "/chat/completions", raw, headers)
+        response = conn.getresponse()
+        row.update(headers_ns=now(), status=response.status, content_type=response.headers.get_content_type())
+        if model and (
+            response.status in (401, 403, 404) or (response.status == 400 and not run.host.any_success)
+        ):
+            run.host.paused = True
+        handler.send_response(response.status)
+        for key in ("Content-Type", "Retry-After", "Cache-Control", "X-Request-Id"):
+            if key in response.headers:
+                handler.send_header(key, response.headers[key])
+        handler.send_header("Transfer-Encoding", "chunked")
+        handler.end_headers()
+        while block := response.read1(16384):
+            received = now()
+            handler.wfile.write(b"%x\r\n" % len(block) + block + b"\r\n")
+            written = now()
+            row.setdefault("first_block_ns", received)
+            row.update(
+                last_written_ns=written,
+                blocks=row["blocks"] + 1,
+                response_bytes=row["response_bytes"] + len(block),
+            )
+            if capture and response.status == 200:
+                try:
+                    blocks.put_nowait((block, received, written))
+                except queue.Full:
+                    row["dropped_bytes"] += len(block)
+                    row.setdefault("first_lost_block", row["blocks"])
+                    row["last_lost_block"] = row["blocks"]
+            elif response.status >= 400:
+                row["diagnostic"] = (row.get("diagnostic", "") + block.decode(errors="replace"))[:512]
+        handler.wfile.write(b"0\r\n\r\n")
+    except (OSError, http.client.HTTPException) as exc:
+        conn.close()
+        row["error"] = type(exc).__name__
+        if "headers_ns" not in row:
+            handler.reply({"error": "upstream unavailable"}, 502)
+        handler.close_connection = True
+    finally:
+        row["end_ns"] = now()
+        if observer:
+            blocks.put(None)
+            observer.join()
+        row["ok"] = bool(
+            row.get("status") == 200
+            and not row.get("error")
+            and not row["dropped_bytes"]
+            and row.get("content_type") == "text/event-stream"
+            and (
+                not capture or (row.get("done") and row.get("first_content_ns") and row.get("finish_reason"))
+            )
+        )
+        run.host.any_success |= row["ok"]
+        usage = row.get("usage") or {}
+        row["usage_source"] = ("provider" if model else "fixture") if usage else "missing"
+        row["estimated_usd"] = None
+        if model and all(type(usage.get(k)) is int for k in ("prompt_tokens", "completion_tokens")):
+            row["estimated_usd"] = (
+                usage["prompt_tokens"] * model.input_per_million
+                + usage["completion_tokens"] * model.output_per_million
+            ) / 1e6

@@ -17,7 +17,7 @@ def dsh(source, home, cfg, env):
     profile.append(dict(insert=[
         dict(id="llm-pi-ai", name="@deepseek-ai/dsh-llm-pi-ai", config=dict(providers=dict(edge=provider))),
         dict(id="edge-tools", name="@deepseek-ai/dsh-mcp-client",
-             config=dict(serverName="edge", transport="streamable-http", url=cfg["url"] + "/mcp")),
+             config=dict(serverName="edge", transport="streamable-http", url=cfg.get("tool_url", cfg["url"]) + "/mcp")),
     ]))
     patch.write_text(json.dumps(profile))
     return ["node", Path(__file__).with_name("dsh.mjs"), source, DSH_PROFILE]
@@ -27,6 +27,8 @@ def zero(source, home, cfg, env):
     config = home / ".zeroclaw"
     config.mkdir()
     env["ZEROCLAW_CONFIG_DIR"] = str(config)
+    if cfg.get("native_events", "default") != "default":
+        env["RUST_LOG"] = "info"
     (config / "config.toml").write_text(f"""schema_version = 4
 [providers.models.custom.edge]
 api_key = "local"
@@ -51,11 +53,14 @@ auto_approve = ["edge__workload"]
 [[mcp.servers]]
 name = "edge"
 transport = "http"
-url = "{cfg['url']}/mcp"
+url = "{cfg.get('tool_url', cfg['url'])}/mcp"
 
 [mcp_bundles.edge]
 servers = ["edge"]
 """)
+    if cfg.get("native_events") == "detailed":
+        with (config / "config.toml").open("a") as out:
+            out.write('\n[observability]\nlog_llm_request_payload = "full"\n')
     # The single-message CLI has no delta channel. The REPL does.
     return [source / "target/release/zeroclaw", "agent", "-a", "edge", "-v"]
 
@@ -74,11 +79,16 @@ def pico(source, home, cfg, env):
     channel = dict(enabled=True, type="pico", settings=dict(token=token, streaming=stream))
     model = dict(model_name="edge", model="openai/" + cfg["model"], api_keys=["local"],
                  api_base=cfg["url"] + "/v1", streaming=stream)
-    server = dict(enabled=True, type="http", url=cfg["url"] + "/mcp", deferred=False)
+    server = dict(enabled=True, type="http", url=cfg.get("tool_url", cfg["url"]) + "/mcp", deferred=False)
     settings = dict(version=3, model_list=[model], channel_list=dict(pico=channel),
                     agents=dict(defaults=dict(model_name="edge", workspace=str(home / "workspace"))),
                     gateway=dict(host="127.0.0.1", port=port), heartbeat=dict(enabled=False),
                     tools=dict(exec=dict(enabled=False), mcp=dict(enabled=True, servers=dict(edge=server))))
+    if "tool_url" in cfg:
+        for name in ("append_file", "cron", "edit_file", "find_skills", "install_skill", "list_dir",
+                     "load_image", "message", "read_file", "send_file", "spawn", "subagent",
+                     "web", "web_fetch", "write_file"):
+            settings["tools"][name] = dict(enabled=False)
     (config / "config.json").write_text(json.dumps(settings))
     (home / "client.json").write_text(json.dumps(dict(token=token, port=port, prompt=cfg["prompt"])))
     return [source / "build/picoclaw-linux-amd64", "gateway", "--host", "127.0.0.1"]

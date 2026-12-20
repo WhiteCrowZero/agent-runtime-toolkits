@@ -12,6 +12,7 @@ exec systemd-run --user --quiet --wait --pipe --same-dir --expand-environment=no
     mkdir "$parent/observer"
     echo 0 > "$parent/observer/cgroup.procs"
     echo "+memory +cpu +pids" > "$parent/cgroup.subtree_control"
+    if grep -qw io "$parent/cgroup.controllers"; then echo +io > "$parent/cgroup.subtree_control"; fi
     export ART_CGROUP_PARENT="$parent"
     exec "$@"
 ' art-delegated "$@"
