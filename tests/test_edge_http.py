@@ -43,7 +43,7 @@ class NativeRetry(unittest.TestCase):
     def test_each_harness(self):
         with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), FaultyUpstream) as server:
             model = ModelConfig("gpt-4o", "openai", f"http://127.0.0.1:{server.server_port}/v1", 2.5, 10, "test")
-            args = SimpleNamespace(timeout=None, budget=None, profile="standard")
+            args = SimpleNamespace(diagnostic_root_pid=True, timeout=None, budget=None, profile="standard")
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:

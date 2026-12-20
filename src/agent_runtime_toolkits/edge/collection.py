@@ -18,6 +18,7 @@ class Capture:
         a.transition("preparing")
         self.path = a.path
         self.errors = []
+        self.parent = parent
         self.parents = {}
         self.runner = Recorder(a.path / "runner.jsonl", "runner")
         self.session = HarnessSession(a, name, a.path, self.runner, 200, self.errors, profile, True)
@@ -52,8 +53,12 @@ class Capture:
         archive.transition("finalizing")
         config = {k: result[k] for k in ("harness", "workload", "index", "mode", "model", "budget_usd",
                                          "timeout_s", "compaction_enabled", "retries")}
+        requested = {"parent": self.parent} if self.parent else None
+        if result["harness"] == "dsh":
+            config["dsh_profile"] = result["dsh_profile"]
         archive.write_json("config.resolved.json", dict(**config, collection_interval_ms=session.interval_ms,
-                           profile=session.sources.profile, harness_cgroup=result.get("harness_resources", {}).get("requested")))
+                           profile=session.sources.profile, scope=result["scope"], harness_cgroup=requested,
+                           workload_cgroup=requested))
         archive.write_json("inputs.json", dict(task=result.get("task"), benchmark_scored=False))
         coverage = {"harness_resources": result.get("harness_resources"),
                     "workload_resources": result.get("workload_resources")}

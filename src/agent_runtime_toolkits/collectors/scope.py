@@ -83,7 +83,7 @@ class ResourceScope:
                 raise ConfigError(f"Failed to verify {name}")
         self.report["start"] = counters(folder)
         if "memory.current" not in self.report["start"] or "cpu.stat" not in self.report["start"]:
-            raise ConfigError("Harness accounting requires memory and CPU controllers")
+            raise ConfigError("Group accounting requires memory and CPU controllers")
         # exec preserves PID. Join before the program can allocate or fork, without
         # running a Python preexec_fn in a threaded parent. Pass argv verbatim.
         script = 'printf "%s\\n" "$$" > "$1/cgroup.procs" || exit 125; shift; exec "$@"'
@@ -97,14 +97,14 @@ class ResourceScope:
         deadline = time.monotonic() + timeout
         while str(process.pid) not in members.read_text().split():
             if process.poll() is not None or time.monotonic() >= deadline:
-                raise ConfigError("Harness failed to join its resource group before sampling")
+                raise ConfigError("Component failed to join its resource group before sampling")
             time.sleep(.001)
         self.report["joined_mono_ns"] = time.monotonic_ns()
 
     def verify(self, pid):
         if self.folder is not None:
             if str(pid) not in (self.folder / "cgroup.procs").read_text().split():
-                raise ConfigError("Harness did not enter its requested resource group")
+                raise ConfigError("Component did not enter its requested resource group")
             self.report["verified"] = True
 
     def close(self):

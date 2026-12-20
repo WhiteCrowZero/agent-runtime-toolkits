@@ -17,7 +17,7 @@ from agent_runtime_toolkits.collectors.scope import settings
 from agent_runtime_toolkits.collectors.quality import SampleQuality, trace_quality
 from agent_runtime_toolkits.config import validate_id
 
-VERSION = 4
+VERSION = 5
 _FILES = {
     "container.json": "container.json",
     "host-samples.jsonl": "host-samples.jsonl",
@@ -112,21 +112,38 @@ def verify_ebpf(folder, report):
         raise ArchiveError("Invalid eBPF receipt")
 
 
+def verify_group(group, role, requested, scope):
+    if (group["role"] != role or group["scope"] != scope or group["requested"] != requested
+            or group["exit_code"] != 0 or "cleanup_errno" in group or "error" in group):
+        raise ArchiveError(f"Invalid {role} accounting")
+    if scope == "root_pid":
+        if requested is not None or group["verified"]:
+            raise ArchiveError("Unexpected delegation for root PID diagnostics")
+        return
+    path = Path(group["path"])
+    start, end = group["start"], group["end"]
+    if (not requested or not group["verified"] or str(path.parent) != requested["parent"]
+            or not path.name.startswith(f"art-{role}-")
+            or any(group["effective"].get(k) != v for k, v in settings(requested).items())
+            or not start["t_mono_ns"] <= group["joined_mono_ns"] <= end["t_mono_ns"]
+            or min(start["memory.current"], end["memory.current"]) < 0
+            or not 0 <= start["cpu.stat"]["usage_usec"] <= end["cpu.stat"]["usage_usec"]
+            or group["oom_kill"] != end.get("memory.events", {}).get("oom_kill")):
+        raise ArchiveError(f"Invalid {role} cgroup evidence")
+
+
 def verify_collection(folder, run_id, coverage):
     """Check shared windows and per-source counts for complete serial collections."""
     root = folder.parents[1]
     report = coverage["collection"]
-    group = coverage["harness_resources"]
     config = json.loads((root / "config.resolved.json").read_bytes())
-    requested = config["harness_cgroup"]
-    if group["requested"] != requested or group["role"] != "harness":
-        raise ArchiveError("Harness accounting configuration mismatch")
-    if requested is not None:
-        if (not group["verified"] or group["scope"] != "cgroup_v2" or "cleanup_errno" in group
-                or any(group["effective"].get(k) != v for k, v in settings(requested).items())
-                or group["end"]["cpu.stat"]["usage_usec"] < group["start"]["cpu.stat"]["usage_usec"]
-                or group["oom_kill"] != group["end"].get("memory.events", {}).get("oom_kill")):
-            raise ArchiveError("Invalid Harness cgroup evidence")
+    scope = config["scope"]
+    if scope not in ("root_pid", "cgroup_v2") or (scope == "root_pid" and config["mode"] != "fixed_sse"):
+        raise ArchiveError("Invalid resource scope")
+    for role in ("harness", "workload"):
+        verify_group(coverage[role + "_resources"], role, config[role + "_cgroup"], scope)
+    if config["harness_cgroup"] != config["workload_cgroup"]:
+        raise ArchiveError("Mismatched delegation")
     if report["missing"] or not set(report["required"]) <= set(report["available"]):
         raise ArchiveError("Complete run lacks required collectors")
     files = {"system": root / "system.jsonl", "host": folder / "resources/host-samples.jsonl",
@@ -155,7 +172,6 @@ def verify_collection(folder, run_id, coverage):
                 raise ArchiveError("Fast sample interval differs from configuration")
             actual = summarize_light(folder / f"resources/{name}.jsonl", row["window_start_ns"],
                                      row["window_end_ns"], row["interval_ms"])
-            scope = "root_pid" if requested is None else "cgroup_v2"
             if (actual["coverage"] < .95 or actual["max_gap_ns"] > row["interval_ms"] * 3_000_000
                     or row["scope"] != scope or actual["scope_identity"][0] != scope
                     or any(row[k] != v for k, v in actual.items())):

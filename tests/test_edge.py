@@ -164,7 +164,7 @@ class StreamingBridge(unittest.TestCase):
         self.assertEqual(self.g.cost, 0)
 
     def test_batch_failure_is_not_a_pass(self):
-        args = SimpleNamespace(timeout=None, budget=None, live=False, output=self.path / "matrix",
+        args = SimpleNamespace(diagnostic_root_pid=True, timeout=None, budget=None, live=False, output=self.path / "matrix",
                                harness=["pi", "dsh"], workload=["simuhome", "tau2-bench"],
                                lab=self.path, task=[1, 2], profile="standard")
         with patch("builtins.print"):
@@ -182,7 +182,7 @@ class MatrixIntegrity(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)
-        self.args = SimpleNamespace(timeout=None, budget=None, live=False, output=self.path / "batch",
+        self.args = SimpleNamespace(diagnostic_root_pid=True, timeout=None, budget=None, live=False, output=self.path / "batch",
                                     harness=["pi"], workload=["simuhome"], lab=self.path, task=[1],
                                     profile="standard", resume=False)
 
@@ -255,7 +255,7 @@ class EdgeIntegration(unittest.TestCase):
     def test_resume_only_invalid_with_real_sdk(self):
         with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
             path = Path(tmp) / "matrix"
-            args = SimpleNamespace(timeout=None, budget=None, live=False, output=path,
+            args = SimpleNamespace(diagnostic_root_pid=True, timeout=None, budget=None, live=False, output=path,
                                    harness=["zeroclaw"], workload=["simuhome"], lab=Path(".."),
                                    task=[1, 2], profile="standard", resume=False)
             self.assertEqual(runner.main(args), 0)
@@ -263,7 +263,7 @@ class EdgeIntegration(unittest.TestCase):
             self.assertTrue(report.check([path], require_grid=True)["ok"])
             self.assertFalse(report.check([path], require_all=True)["ok"])
             self.assertFalse(report.check([path, path], require_grid=True)["ok"])
-            if not os.environ.get("ART_CGROUP_PARENT"):
+            if args.diagnostic_root_pid:
                 self.assertFalse(report.check([path], require_cgroup=True)["ok"])
             (path / before[1]["reference"] / "tools.jsonl").write_bytes(b"")
             self.assertFalse(report.check([path])["ok"])
@@ -276,7 +276,7 @@ class EdgeIntegration(unittest.TestCase):
 
     def test_native_collection_and_missing_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
-            args = SimpleNamespace(timeout=None, budget=None, profile="standard")
+            args = SimpleNamespace(diagnostic_root_pid=True, timeout=None, budget=None, profile="standard")
             result = runner.run(Path("..").resolve(), Path(tmp), "integration", "zeroclaw",
                                 "simuhome", 1, args, None, None)
             self.assertTrue(result["ok"], result.get("error"))

@@ -3,9 +3,11 @@ from collections import Counter
 from itertools import product
 import json
 
+from agent_runtime_toolkits.archive.harness_layout import VERSION
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.collectors.light import summarize_light
 from agent_runtime_toolkits.edge.model import MAX_RETRIES
+from .native import DSH_PROFILE
 
 
 def read_rows(path):
@@ -118,14 +120,19 @@ def verify_tool(call, tool, contexts, requests, events, snapshots, delegated):
 
 def case_summary(archive):
     archive.verify()
-    result = archive.inspect()["result"]
+    inspected = archive.inspect()
+    if inspected["manifest"].get("harness_layout_version") != VERSION:
+        raise ArchiveError("Expected current Edge layout")
+    result = inspected["result"]
     if not result["ok"] or result["collection_status"] != "complete":
         raise ArchiveError(result.get("error", "Incomplete collection"))
     root = archive.path
     config = json.loads((root / "config.resolved.json").read_bytes())
+    if result["harness"] == "dsh" and (config["dsh_profile"] != DSH_PROFILE or result["dsh_profile"] != DSH_PROFILE):
+        raise ArchiveError("Unexpected DSH profile")
     if (result["reference"] != archive.reference or result["compaction_enabled"] is not True
             or result["retries"] != MAX_RETRIES or result["interval_ms"] != config["collection_interval_ms"]
-            or any(config[k] != result[k] for k in ("harness", "workload", "index", "mode", "profile",
+            or any(config[k] != result[k] for k in ("harness", "workload", "index", "scope", "mode", "profile",
                                                     "model", "compaction_enabled", "retries", "budget_usd", "timeout_s"))):
         raise ArchiveError("Inconsistent run configuration")
     instance = root / "instances" / result["harness"]
@@ -167,6 +174,7 @@ def case_summary(archive):
                 context_links=counts["context_memory"]["linked_executions"],
                 full_memory_observations=counts["host_full_memory_observations"], scope=scope,
                 harness_samples=receipts["light"]["samples"], workload_samples=receipts["workload"]["samples"],
+                sampled_memory_metric="memory.current" if delegated else "root_pid_rss",
                 harness_sampled_peak_bytes=receipts["light"]["sampled_peak_bytes"],
                 workload_sampled_peak_bytes=receipts["workload"]["sampled_peak_bytes"],
                 kernel_peaks_bytes=[g.get("end", {}).get("memory.peak") for g in groups],
@@ -183,6 +191,8 @@ def check(paths, require_grid=False, *, require_all=False, require_cgroup=False)
         seen = set()
         try:
             plan = json.loads((path / "plan.json").read_bytes())
+            if plan["layout_version"] != VERSION:
+                raise ArchiveError("Unsupported Edge plan")
             expected = plan["cases"]
             if not isinstance(expected, dict) or not expected:
                 raise ArchiveError("Missing matrix plan")
@@ -195,9 +205,9 @@ def check(paths, require_grid=False, *, require_all=False, require_cgroup=False)
                     archive = RunArchive.open(path, item["reference"])
                     row = case_summary(archive)
                     if (case != archive.experiment_id or plan["profile"] != row["profile"]
-                            or any(k in plan and plan[k] != row[k] for k in ("model", "scope", "mode"))
+                            or any(plan[k] != row[k] for k in ("model", "scope", "mode"))
                             or expected[case] != [row["harness"], row["workload"], row["task"]]
-                            or any(item[k] != row[k] for k in ("harness", "workload", "profile", "mode", "model"))
+                            or any(item[k] != row[k] for k in ("harness", "workload", "profile", "mode", "model", "scope"))
                             or item["index"] != row["task"] or not item["ok"]):
                         raise ArchiveError("Batch entry mismatch")
                     if require_cgroup and row["scope"] != "cgroup_v2":
@@ -214,6 +224,8 @@ def check(paths, require_grid=False, *, require_all=False, require_cgroup=False)
     if require_grid or require_all:
         if require_all:
             from .runner import HARNESSES, WORKLOADS
+            if set(axes["harness"]) - set(HARNESSES) or set(axes["workload"]) - set(WORKLOADS):
+                errors.append(dict(reason="Unregistered matrix entries"))
             axes.update(harness=sorted(HARNESSES), workload=sorted(WORKLOADS))
         cells = Counter(tuple(r[k] for k in keys) for r in results)
         if repeated := [key for key, count in cells.items() if count > 1]:

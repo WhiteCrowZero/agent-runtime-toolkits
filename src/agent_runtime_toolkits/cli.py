@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
     try:
         if args.command == "edge":
             from agent_runtime_toolkits.edge import runner
-            return runner.main(args)
+            return runner.main(args, sys.argv[1:] if argv is None else argv)
         if args.command == "edge-report":
             from agent_runtime_toolkits.edge.report import check
             report = check(args.paths, args.require_grid, require_all=args.require_all,

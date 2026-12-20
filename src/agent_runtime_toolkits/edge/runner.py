@@ -12,10 +12,12 @@ import threading
 import time
 from uuid import uuid4
 
+from agent_runtime_toolkits.archive.harness_layout import VERSION
 from agent_runtime_toolkits.collectors.light import sample_light
 from agent_runtime_toolkits.collectors.scope import ResourceScope
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.edge.model import MAX_RETRIES, load_model
+from .delegation import delegate, parent_for
 from .gateway import Gateway, encode
 from .worker import WORKLOADS
 from . import native
@@ -77,7 +79,7 @@ def terminate(process):
 
 @contextmanager
 def measured(role, cmd, cwd, env, capture, result):
-    parent = os.environ.get("ART_CGROUP_PARENT")
+    parent = capture.parent
     scope = ResourceScope({"parent": parent} if parent else None, role)
     receipt = result[role + "_resources"] = scope.report
     folder = capture.path
@@ -143,11 +145,12 @@ def timeout_handler(*args):
 
 
 def run(root, output, case, name, workload, index, args, model, key):
-    capture = Capture(output, case, name, args.profile, os.environ.get("ART_CGROUP_PARENT"))
+    parent = parent_for(args.diagnostic_root_pid, model is not None)
+    capture = Capture(output, case, name, args.profile, parent)
     folder = capture.path
     result = dict(reference=capture.archive.reference, profile=args.profile, compaction_enabled=True, harness=name, workload=workload, index=index, ok=False,
                   mode="live" if model else "fixed_sse", model=model.name if model else "gpt-4o",
-                  benchmark_scored=False, timeout_s=args.timeout, budget_usd=args.budget,
+                  scope="cgroup_v2" if parent else "root_pid", benchmark_scored=False, timeout_s=args.timeout, budget_usd=args.budget,
                   start_ns=time.monotonic_ns(), interval_ms=200, retries=MAX_RETRIES)
     directory = "alfworld/visual" if workload == "alfworld-visual" else workload
     source = root / "workloads" / directory
@@ -253,6 +256,8 @@ def add_cli(commands):
     parser.add_argument("--workload", nargs="+", required=True, choices=(*WORKLOADS, "all"))
     parser.add_argument("--task", nargs="+", type=int, choices=(1, 2, 3), default=[1])
     parser.add_argument("--lab", type=Path, default=Path(".."))
+    parser.add_argument("--diagnostic-root-pid", action="store_true",
+                        help="Local fixed responses only: sample the root PID instead of delegated groups")
     parser.add_argument("--live", action="store_true", help="Use project .env and bill actual requests")
     parser.add_argument("--timeout", type=float, help="User wall clock protection per case, seconds")
     parser.add_argument("--budget", type=float, help="User cost protection per case, USD")
@@ -320,7 +325,7 @@ def _run_batch(args, path, plan, model, key):
         return 0 if good else 1
 
 
-def main(args):
+def main(args, argv=None):
     for limit in (args.timeout, args.budget):
         if limit is not None and (not math.isfinite(limit) or limit <= 0):
             raise ConfigError("Limits must be positive and finite")
@@ -332,6 +337,9 @@ def main(args):
     for axis in (args.harness, args.workload, args.task):
         if len(set(axis)) != len(axis) or ("all" in axis and len(axis) > 1):
             raise ConfigError("Select each value once, or use all alone")
+    if not args.diagnostic_root_pid and not os.environ.get("ART_CGROUP_PARENT") and argv is not None:
+        return delegate(argv)
+    parent = parent_for(args.diagnostic_root_pid, args.live)
     model, key = load_model(Path(".env")) if args.live else (None, None)
     path = args.output or args.data_root / "edge" / uuid4().hex
     if not resume:
@@ -341,7 +349,7 @@ def main(args):
     workloads = WORKLOADS if "all" in args.workload else args.workload
     cases = {f"{i:03d}-{h}-{w}-{n}": [h, w, n]
              for i, (h, w, n) in enumerate(product(harnesses, workloads, args.task), 1)}
-    plan = dict(cases=cases, profile=args.profile, lab=str(args.lab.resolve()), timeout=args.timeout,
+    plan = dict(layout_version=VERSION, cases=cases, profile=args.profile, lab=str(args.lab.resolve()), timeout=args.timeout,
                 mode="live" if args.live else "fixed_sse", model=model.name if model else "gpt-4o",
-                scope="cgroup_v2" if os.environ.get("ART_CGROUP_PARENT") else "root_pid")
+                scope="cgroup_v2" if parent else "root_pid")
     return _run_batch(args, path, plan, model, key)
