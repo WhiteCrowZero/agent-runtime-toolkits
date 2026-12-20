@@ -6,6 +6,28 @@
 
 下方“历史运行记录”保留当时的命令和结果，旧 CLI 和当时的计划状态只适用于对应记录。当前实现见 [README](../README.md) 和 [实现说明](implementation-spec.md)。
 
+## 2026-12-20 · Edge v5
+
+当前使用 [6 × 4 运行矩阵](edge-matrix.md)。d61140a 收缩注册表并将 DSH 换成 sdk-minimal。4ca1f60 移除旧执行器、评分及其专用回放。314581e 默认请求双侧 cgroup v2 委派，8d5d2cb 增加独立的 Workload 进程明细，abba835 修正 light 档的网关证据校验。使用新目录运行，不迁移历史归档。
+
+WSL 功能验证使用临时输出目录，未请求外部模型。
+
+```bash
+xvfb-run -a .venv/bin/art edge --harness all --workload all --task 1 --diagnostic-root-pid --output /tmp/art-v5-grid
+.venv/bin/art edge-report /tmp/art-v5-grid --require-all --details
+.venv/bin/art edge-report /tmp/art-v5-grid --require-all --require-cgroup
+.venv/bin/art edge --diagnostic-root-pid --profile light --harness dsh --workload simuhome --output /tmp/art-v5-light-retest
+.venv/bin/art edge-report /tmp/art-v5-light-retest --require-grid
+ART_EDGE_INTEGRATION=1 ART_EDGE_HTTP_TEST=1 .venv/bin/python -m unittest discover -s tests -v
+uv build --offline --wheel --out-dir /tmp/art-v5-final
+```
+
+每个组合第一题共 24 项，固定 SSE 诊断复核 24/24，48 次模型请求、24 次工具调用、24 对快照、24 个上下文关联。6 份视觉环境归档均观察到 Python 和 Unity 进程。加 `--require-cgroup` 按预期拒绝全部根 PID 记录。DSH 的 light 复测和离线 wheel 构建通过。
+
+最终回归 107 项中 105 项通过，跳过内核限额与清理、双侧真实分组两项。六个 Harness 各自收到三次 HTTP 503 后均成功恢复，只执行一次工具并关联一次回执。解包 wheel 后再次复核矩阵 24/24。
+
+本机 WSL 未运行 systemd 用户总线，也无已委派子树。默认入口在创建批次前拒绝运行。HTTP 故障注入使用临时控制文件，不能证明内核隔离与组记账准确性。真实内核委派复核命令见[运行指南](edge-matrix.md)。以下各日期记录仅描述当时版本。
+
 ## 2026-12-19 · ZeroClaw 和 PicoClaw 的真实 Gateway 对照
 
 Ubuntu 24.04、2 vCPU、约 3.8 GiB RAM。ZeroClaw 0.9.1（656326907），PicoClaw nightly-50（bbf6893c）。使用 cgroup v2 临时委派和本地回环接口。旧标准档以 c2bdb6b 测量，新主机采样以 24593ef 测量，fd156d4 复核原始文件并测试容器。两次实验串行，未使用外部模型。虚拟机上的原始记录在 `/home/user/art-claws.dgjjpI/before` 和 `after`。运行方式见[实验方法](experiment-method.md#9-轻量-gateway-的-http-对照)。

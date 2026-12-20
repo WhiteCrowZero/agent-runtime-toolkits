@@ -1,6 +1,6 @@
 # 面向边缘设备的智能体框架性能瓶颈分析与轻量化改造
 
-2026-12-18 课题讨论稿 · [Harness 与 Workload 候选范围](edge-candidates.md) · [测量边界](experiment-method.md)
+2026-12-18 课题讨论稿 · 历史选题讨论，当前范围见[运行指南](edge-matrix.md) · [测量边界](experiment-method.md)
 
 ## 1. 课题究竟研究什么
 
