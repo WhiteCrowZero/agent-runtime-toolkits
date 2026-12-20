@@ -20,7 +20,6 @@ class ArchiveError(ValueError):
 
 
 _REQUIRED_FILES = {"config.resolved.json", "environment.json", "inputs.json", "result.json"}
-_OPTIONAL_LEGACY_SAMPLE_FILES = {"resource-samples.jsonl", "resource-samples.raw.jsonl"}
 
 
 def _json_bytes(document: dict[str, Any]) -> bytes:
@@ -217,20 +216,13 @@ class RunArchive:
             raise ArchiveError("Invalid set of archived artifacts")
         expected = names | {"manifest.json"}
         paths = {name: self._file(name) for name in sorted(expected)}
-        optional_legacy_samples = {
-            name for name in names
-            if len(name.split("/")) == 3
-            and name.split("/", 1)[0] == "instances"
-            and name.rsplit("/", 1)[-1] in _OPTIONAL_LEGACY_SAMPLE_FILES
-        }
-        verified_paths = {
-            name: path for name, path in paths.items()
-            if name not in optional_legacy_samples
-        }
-        missing = [name for name, path in verified_paths.items() if not path.is_file()]
+        missing = [name for name, path in paths.items() if not path.is_file()]
         if missing:
             raise ArchiveError(f"Archived files are missing: {', '.join(missing)}")
-        if manifest.get("harness_layout_version") in (2, 3, 4):
+        if "harness_layout_version" in manifest:
+            from agent_runtime_toolkits.archive.harness_layout import VERSION
+            if manifest["harness_layout_version"] != VERSION:
+                raise ArchiveError("Unsupported Harness archive layout")
             from agent_runtime_toolkits.archive.harness_layout import verify_collection, verify_ebpf, verify_snapshots, verify_trace
             try:
                 count = 0
@@ -238,16 +230,15 @@ class RunArchive:
                     prefix = f"instances/{entry['instance_id']}"
                     if f"{prefix}/resources/tool-snapshots.jsonl" not in names:
                         raise ArchiveError("Missing snapshot stream in manifest")
-                    if manifest["harness_layout_version"] in (3, 4):
-                        verify_trace(self._file(prefix))
-                        if manifest["harness_layout_version"] == 4 and "collector.jsonl" in names:
-                            result = self._read_json("result.json")
-                            verify_ebpf(self._file(prefix), result.get("coverage", {}).get("ebpf"))
-                            if result["collection_status"] == "complete":
-                                verify_collection(self._file(prefix), self.run_id, result["coverage"])
+                    verify_trace(self._file(prefix))
+                    if "collector.jsonl" in names:
+                        result = self._read_json("result.json")
+                        verify_ebpf(self._file(prefix), result.get("coverage", {}).get("ebpf"))
+                        if result["collection_status"] == "complete":
+                            verify_collection(self._file(prefix), self.run_id, result["coverage"])
                     count += verify_snapshots(self._file(prefix), self.run_id)
                 if count != manifest["tool_snapshot_count"]:
                     raise ArchiveError("Unexpected tool snapshot count")
             except (ValueError, TypeError, KeyError, OSError) as exc:
                 raise ArchiveError(f"Invalid Harness archive: {exc}") from exc
-        return len(verified_paths)
+        return len(paths)

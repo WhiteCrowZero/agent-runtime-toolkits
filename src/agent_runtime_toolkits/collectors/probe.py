@@ -79,7 +79,6 @@ def run_probe(data_root: Path, image_reference: str) -> dict[str, Any]:
         "validation_status": "failed" if errors else "passed",
         "collection_status": "complete" if capabilities and all(x == "ok" for x in capabilities.values())
         else ("partial" if capabilities else "not_started"),
-        "replay_status": "not_applicable",
         "launched": instance is not None,
         "exit_code": None,
         "signal": None,

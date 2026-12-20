@@ -153,12 +153,11 @@ class DiscoveryTests(unittest.TestCase):
         path = self.path / "host"
         group = ("/leaf", {pid, proc.pid})
         with patch.object(discovery, "_members", side_effect=[group, group, PermissionError()]):
-            sample_process_tree(pid, path, stop, 200, instance_id="tool-worker", diagnostic=True)
+            sample_process_tree(pid, path, stop, 200, instance_id="pi", diagnostic=True)
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         for row in rows:
             records = {p["pid"]: p for p in row["processes"]}
             self.assertEqual(records[proc.pid]["parent_pid"], pid)
-            self.assertEqual(records[pid]["role"], "Replay")
             for key in ("pss_bytes", "uss_bytes", "rss_file_bytes", "swap_bytes", "thread_count",
                         "voluntary_switches", "involuntary_switches", "io", "minor_faults"):
                 self.assertIsNotNone(records[pid][key])

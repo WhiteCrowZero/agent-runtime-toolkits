@@ -68,7 +68,6 @@ def run_smoke(data_root: Path) -> dict[str, Any]:
         "execution_status": execution_status,
         "validation_status": validation_status,
         "collection_status": "not_started",
-        "replay_status": "not_applicable",
         "launched": launched,
         "exit_code": exit_code,
         "signal": -exit_code if exit_code is not None and exit_code < 0 else None,

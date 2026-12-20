@@ -9,8 +9,6 @@ from agent_runtime_toolkits.collectors.harness_trace import interval_union
 from agent_runtime_toolkits.collectors.process_tree import identity, sample_process_tree
 from agent_runtime_toolkits.collectors.session import CollectionSession, summarize
 from agent_runtime_toolkits.collectors.system import system_sample
-from agent_runtime_toolkits.config import ConfigError
-from agent_runtime_toolkits.harnesses.config import load_harness_config
 
 
 class CollectionTests(unittest.TestCase):
@@ -91,15 +89,8 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(session.interval_for("system"), 50)
 
     def test_reject_invalid_profile(self):
-        root = Path(__file__).resolve().parents[1]
-        cfg = self.root / "pi.toml"
-        cfg.write_text(
-            (root / "configs/harnesses/pi.toml")
-            .read_text()
-            .replace('collection_profile = "standard"', 'collection_profile = "magic"')
-        )
-        with self.assertRaises(ConfigError):
-            load_harness_config(cfg)
+        with self.assertRaises(ValueError):
+            CollectionSession(self.archive, 200, "magic", [], True)
 
     def test_missing_resource_stream_is_detected_after_seal(self):
         a = self.archive

@@ -155,8 +155,6 @@ def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
                     if instance_id is not None:
                         record.update(user_cpu_us=round(cpu.user*1e6), system_cpu_us=round(cpu.system*1e6))
                         record.update(identity(process.pid, diagnostic=diagnostic))
-                        if instance_id == "tool-worker":
-                            record.update(role="Replay", role_basis="tool_worker_process_tree")
                         if not process.is_running():
                             reasons["exited_or_reused"] += 1
                             continue
@@ -164,7 +162,7 @@ def sample_process_tree(pid: int, path: Path, stop: Event, interval_ms: int, *,
                 except (psutil.NoSuchProcess, psutil.AccessDenied) as exc:
                     reasons[type(exc).__name__] += 1
             stream.write(json.dumps({
-                **metadata, "source": "psutil", "scope": "harness_host_process_tree" if instance_id else "harbor_host_process_tree",
+                **metadata, "source": "psutil", "scope": "harness_host_process_tree" if instance_id else "host_process_tree",
                 "instance_id": instance_id, "t_mono_ns": start, "t_utc_ns": utc,
                 "read_duration_ns": time.monotonic_ns() - start,
                 "root_pid": pid, "skipped_processes": sum(reasons.values()), "skipped_reasons": dict(reasons), "processes": records,

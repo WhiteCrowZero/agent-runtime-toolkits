@@ -1,5 +1,3 @@
-# Benchmark 输入
+# 采集校准
 
-T02 在此加入固定的 CPU、内存、进程、线程、I/O 和网络校准任务，以及各任务的预期结果和验证器。T10 在此锁定公共任务来源、镜像、输入快照和验证器。
-
-当前的宿主自检载荷在 Python 包中，计算一个固定结果以验证执行和归档链路。正式 Benchmark 从任务清单读取输入。
+`calibration/` 提供本地 Docker 校准负载与独立验证器，供 `art calibrate` 和 `scripts/calibrate_collectors.py` 使用。Edge 工作负载位于实验目录下的 `workloads/`，见[运行指南](../docs/edge-matrix.md)。

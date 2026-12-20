@@ -10,7 +10,7 @@ import unittest
 
 from agent_runtime_toolkits.archive.store import RunArchive
 from agent_runtime_toolkits.edge import gateway, report, runner
-from agent_runtime_toolkits.harnesses.model import ModelConfig
+from agent_runtime_toolkits.edge.model import ModelConfig
 
 
 class FaultyUpstream(BaseHTTPRequestHandler):

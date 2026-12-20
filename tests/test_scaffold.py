@@ -71,7 +71,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(smoke["result"]["validation_status"], "failed")
             self.assertEqual(RunArchive.open(root, smoke["reference"]).verify(), 7)
 
-    def test_verify_ignores_missing_legacy_sample_copies(self) -> None:
+    def test_verify_requires_every_declared_artifact(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             smoke = run_smoke(root)
@@ -79,12 +79,13 @@ class ArchiveTests(unittest.TestCase):
             manifest_path = archive.path / "manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest["artifacts"].extend((
-                "instances/mini-swe-agent/resource-samples.jsonl",
-                "instances/mini-swe-agent/resource-samples.raw.jsonl",
+                "instances/pi/resource-samples.jsonl",
+                "instances/pi/resource-samples.raw.jsonl",
             ))
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-            self.assertEqual(archive.verify(), 7)
+            with self.assertRaisesRegex(ArchiveError, "missing"):
+                archive.verify()
 
     def test_partial_archive_and_invalid_reference(self) -> None:
         with TemporaryDirectory() as temporary:

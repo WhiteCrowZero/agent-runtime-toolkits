@@ -55,7 +55,6 @@ def _seal_interrupted(archive: RunArchive, manifest: dict[str, Any], reason: str
         "execution_status": "interrupted",
         "validation_status": "not_run",
         "collection_status": "partial",
-        "replay_status": "not_applicable",
         "launched": manifest["lifecycle"] == "running" or "running" in manifest.get("phase_times", {}),
         "exit_code": None,
         "signal": None,

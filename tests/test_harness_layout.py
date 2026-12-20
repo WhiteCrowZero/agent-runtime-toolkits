@@ -91,7 +91,7 @@ class HarnessLayoutTests(unittest.TestCase):
         self.assertFalse(self.stream.exists())
         self.assertTrue((self.raw / f"{self.before}.json").exists())
 
-    def test_moved_archives_and_previous_layout(self):
+    def test_moved_archive_verifies_only_current_layout(self):
         from shutil import copytree
         finalize_resources(self.archive, "fixture")
         for name in ["config.resolved.json", "environment.json", "inputs.json", "result.json"]:
@@ -102,10 +102,9 @@ class HarnessLayoutTests(unittest.TestCase):
             with TemporaryDirectory() as root:
                 moved = RunArchive.open(Path(root), self.archive.reference)
                 copytree(self.archive.path, moved.path)
+                self.assertEqual(moved.verify(), self.archive.verify())
                 manifest = moved._manifest()
                 manifest["harness_layout_version"] = version
                 moved.write_json("manifest.json", manifest)
-                self.assertEqual(moved.verify(), self.archive.verify())
-                (moved.path / "instances/fixture/resources/tool-snapshots.jsonl").unlink()
-                with self.assertRaises(ArchiveError):
+                with self.assertRaisesRegex(ArchiveError, "Unsupported"):
                     moved.verify()

@@ -1,16 +1,11 @@
-"""Routing, pricing and credential boundaries shared by the three Harnesses."""
+"""Routing, pricing and credential boundaries for the Edge gateway."""
 
-from contextlib import redirect_stdout
-from io import StringIO
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from agent_runtime_toolkits.cli import main
 from agent_runtime_toolkits.config import ConfigError
-from agent_runtime_toolkits.harnesses.config import load_harness_config
-from agent_runtime_toolkits.harnesses.model import load_model
+from agent_runtime_toolkits.edge.model import load_model
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,21 +80,3 @@ class ModelConfigTests(unittest.TestCase):
         for rate in ("", "0", "-1", "nan", "inf", "free"):
             with self.subTest(rate=rate), self.assertRaises(ConfigError):
                 self.load(prefix + "MODEL_OUTPUT_USD_PER_MILLION=" + rate)
-
-    def test_check_config_uses_same_dotenv_without_printing_keys(self):
-        self.path.write_text(ENV + "MODEL_BASE_URL=https://gateway.example\n")
-        directory = self.root / "configs/harnesses"
-        directory.mkdir(parents=True)
-        for name in ("mini-swe-agent", "pi", "openhands"):
-            cfg = directory / (name + ".toml")
-            cfg.write_text((ROOT / "configs/harnesses" / cfg.name).read_text())
-            out = StringIO()
-            with redirect_stdout(out):
-                self.assertEqual(main(["harness", "check-config", str(cfg)]), 0)
-            self.assertNotIn("secret", out.getvalue())
-            model = json.loads(out.getvalue())["model"]
-            self.assertEqual(model["name"], "team/alias")
-            self.assertEqual(model["base_url"], "https://gateway.example/v1")
-            cfg.write_text(cfg.read_text() + "\n[model_profiles.LAB_KEY]\n")
-            with self.assertRaisesRegex(ConfigError, "model_profiles"):
-                load_harness_config(cfg)

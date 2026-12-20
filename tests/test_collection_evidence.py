@@ -1,13 +1,10 @@
 """The evidence must survive missing fields and failed or ambiguous calls."""
 
 import base64
-import io
 import json
 import unittest
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 from agent_runtime_toolkits.archive.harness_layout import _verify_fields
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
@@ -15,32 +12,6 @@ from agent_runtime_toolkits.collectors.attribution import annotate_memory, link_
 from agent_runtime_toolkits.collectors.boundaries import Recorder
 from agent_runtime_toolkits.collectors.harness_trace import _read_spans, collect_trace
 from agent_runtime_toolkits.collectors.quality import SampleQuality
-from agent_runtime_toolkits.replay.steps import check_steps, eligibility
-from agent_runtime_toolkits.replay.tool_worker import measure, replay
-
-
-def action():
-    step = dict(
-        argv=["cat"],
-        cwd="/app",
-        env={},
-        output_mode="split",
-        returncode=0,
-        stdin_b64="YQ==",
-        stdout_bytes=1,
-        stdout_sha256=sha256(b"a").hexdigest(),
-        stderr_bytes=0,
-        stderr_sha256=sha256(b"").hexdigest(),
-    )
-    return dict(
-        tool="read",
-        tool_call_id="call",
-        event_id="event",
-        turn_id=1,
-        request_id="1.1",
-        docker_exec_id="exec",
-        exec_steps=[step],
-    )
 
 
 class CollectionEvidence(unittest.TestCase):
@@ -110,55 +81,12 @@ class CollectionEvidence(unittest.TestCase):
         fields = result["field_quality"]["request"]["fields"]
         self.assertEqual(fields["cached_tokens"], {"valid": 1, "missing": {"sdk_zero_or_missing": 1}})
 
-    def test_secret_in_stdin_or_command_makes_replay_unavailable(self):
+    def test_redact_stdin_and_command(self):
         path = self.root / "observer.jsonl"
-        call = action()
+        call = {"event_id": "event", "exec_steps": [{}]}
         step = call["exec_steps"][0]
         step.update(argv=["echo", "dummy"], stdin_b64=base64.b64encode(b"contains session-key").decode())
         path.write_text(json.dumps(dict(call, start_ns=10)))
         (cleaned,) = _read_spans(path, ("dummy", "session-key"), [])
         self.assertNotIn("dummy", str(cleaned))
         self.assertNotIn(step["stdin_b64"], str(cleaned))
-        self.assertEqual(check_steps(cleaned), "redacted")
-
-    def test_reject_incomplete_or_concurrent(self):
-        call = action()
-        self.assertIsNone(check_steps(call))
-        for key, value in (
-            ("cwd", "relative"),
-            ("env", {"k=": "x"}),
-            ("stdin_b64", "bad!"),
-            ("returncode", None),
-            ("timeout_s", 0),
-            ("stdout_sha256", ""),
-        ):
-            bad = action()
-            bad["exec_steps"][0][key] = value
-            self.assertIsNotNone(check_steps(bad))
-        bad = action()
-        del bad["exec_steps"][0]["stdin_b64"]
-        self.assertEqual(check_steps(bad), "missing_stdin")
-        event = dict(start_mono_ns=10, end_mono_ns=20, duration_ns=10)
-        self.assertIn("open_or_concurrent_execution", eligibility([call, call], [event, event]))
-        self.assertIn("interrupted", eligibility([call], [dict(event, status="timeout")]))
-        self.assertTrue(eligibility([], []))
-
-    def test_preserve_raw_bytes_and_mini_text_semantics(self):
-        payload = b"1\r\n\xff"
-        for text, expected in [(False, payload), (True, "1\n\ufffd".encode())]:
-            measured = measure(io.BytesIO(payload), "output", text)
-            self.assertEqual(
-                measured, dict(output_bytes=len(expected), output_sha256=sha256(expected).hexdigest())
-            )
-
-    @patch("agent_runtime_toolkits.replay.tool_worker.execute")
-    def test_first_output_divergence_stops_before_write(self, execute):
-        call = action()
-        call["exec_steps"] *= 2
-        receipt = dict(executions=0, error=None)
-        execute.return_value = dict(returncode=0, stdout_sha256=sha256(b"b").hexdigest())
-        self.assertFalse(replay("container", call, 10, receipt))
-        execute.assert_called_once()
-        self.assertEqual(receipt["fields"], ["stdout_sha256"])
-        self.assertEqual(receipt["step"], 1)
-        self.assertEqual(receipt["event_id"], call["event_id"])

@@ -61,7 +61,6 @@ def _stat_value(snapshot: dict[str, Any], file: str, field: str) -> int | None:
 
 def run_calibration(
     config: ExperimentConfig, data_root: Path, benchmark_root: Path, image_reference: str,
-    *, batch_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     case = CASES.get(config.task_id)
     if case is None:
@@ -86,7 +85,6 @@ def run_calibration(
         archive.write_bytes(f"instances/{instance_id}/inputs/{name}", contents)
     archive.write_json("config.resolved.json", {
         **config.to_dict(), "image_reference": image_reference,
-        **({"batch": batch_context} if batch_context is not None else {}),
     })
     instance = None
     sampler = None
@@ -234,12 +232,10 @@ def run_calibration(
     result = {
         "execution_status": execution, "validation_status": validation,
         "collection_status": "complete" if complete else "partial" if before or after else "not_started",
-        "replay_status": "not_applicable",
         "launched": launched, "exit_code": receipt.get("exit_code"),
         "signal": -receipt["exit_code"] if receipt.get("exit_code", 0) < 0 else None,
         "flags": {
             "measurement_eligible": False, "calibration": True,
-            **({"warmup": batch_context["warmup"]} if batch_context is not None else {}),
         },
         "summary": summary,
         "timing": {"task_wall_ns": receipt["finished_ns"] - receipt["started_ns"]} if receipt else {},

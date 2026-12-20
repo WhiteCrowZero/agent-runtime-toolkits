@@ -12,7 +12,7 @@ from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.edge import gateway, runner, report
 from agent_runtime_toolkits.edge.collection import Capture
-from agent_runtime_toolkits.harnesses.model import ModelConfig
+from agent_runtime_toolkits.edge.model import ModelConfig
 
 
 def request(stream=True):

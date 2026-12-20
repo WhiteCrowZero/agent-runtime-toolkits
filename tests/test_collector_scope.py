@@ -5,18 +5,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from agent_runtime_toolkits.collectors import scope
-from agent_runtime_toolkits.harnesses.config import load_harness_config
 
 
 class ResourceTests(unittest.TestCase):
-    def test_config_separates_limits(self):
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "pi.toml"
-            text = Path("configs/harnesses/pi.toml").read_text()
-            path.write_text(text + '\n[harness_cgroup]\nparent="/sys/fs/cgroup/test"\nmemory_mib=64\n')
-            config = load_harness_config(path)
-            self.assertEqual(config.resources.memory_mib, 1024)
-            self.assertEqual(config.runtime_policy["harness_cgroup"]["memory_mib"], 64)
+    def test_invalid_scope(self):
         for options in ({"parent": "/tmp"}, {"parent": "/sys/fs/cgroup", "memory_mib": False},
                         {"parent": "/sys/fs/cgroup", "unknown": 9}):
             with self.assertRaises(ValueError):
@@ -56,16 +48,6 @@ class ResourceTests(unittest.TestCase):
             self.assertIn("memory.peak", group.report["end"]["missing"])
             self.assertEqual(group.report["end"]["memory.current"], 0)
             self.assertIn("cleanup_errno", group.report)
-
-    def test_transient_parent(self):
-        with patch.dict("os.environ", ART_CGROUP_PARENT="/sys/fs/cgroup/test"):
-            config = load_harness_config(Path("configs/harnesses/pi.toml"))
-            self.assertEqual(config.harness_cgroup, {"parent": "/sys/fs/cgroup/test"})
-            with TemporaryDirectory() as tmp:
-                path = Path(tmp)/"pi.toml"
-                path.write_text(Path("configs/harnesses/pi.toml").read_text() +
-                                '\n[harness_cgroup]\nparent="/sys/fs/cgroup/explicit"\n')
-                self.assertEqual(load_harness_config(path).harness_cgroup["parent"], "/sys/fs/cgroup/explicit")
 
     def test_kernel_limits_membership_and_cleanup(self):
         import os

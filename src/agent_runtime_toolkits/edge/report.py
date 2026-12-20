@@ -5,7 +5,7 @@ import json
 
 from agent_runtime_toolkits.archive.store import ArchiveError, RunArchive
 from agent_runtime_toolkits.collectors.light import summarize_light
-from agent_runtime_toolkits.harnesses.model import MAX_RETRIES
+from agent_runtime_toolkits.edge.model import MAX_RETRIES
 
 
 def read_rows(path):

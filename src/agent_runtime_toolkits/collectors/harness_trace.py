@@ -14,7 +14,6 @@ from agent_runtime_toolkits.collectors.context_links import context_report
 from agent_runtime_toolkits.collectors.tools import tool_pipeline
 from agent_runtime_toolkits.collectors.lifecycle import MemorySeries, lifecycle
 from agent_runtime_toolkits.collectors.quality import trace_quality
-from agent_runtime_toolkits.replay.steps import eligibility
 
 
 def _read_spans(path: Path, secret: str | tuple, issues: list) -> list[dict]:
@@ -329,7 +328,6 @@ def collect_trace(archive: RunArchive, instance: str, runtime: Path, secret: str
     if any(c.get("message_count") is None for c in contexts) or {r["request_id"] for r in requests} - measured:
         issues.append("missing_context")
     return {
-        **({"_tool_replay_reasons": eligibility(calls,groups["tool_execute"])} if instance != "tool-worker" else {}),
         "context_memory": {k: links[k] for k in ("memory_metric", "missing_inventories", "linked_executions")},
         "tool_pipeline": {k: v for k, v in pipeline.items() if k not in ("inventory", "invocations")},
         "memory_windows": windows,

@@ -1,4 +1,4 @@
-"""Shared Chat Completions configuration for host-side Harnesses."""
+"""Chat Completions configuration for the Edge gateway."""
 
 from dataclasses import dataclass
 import math
@@ -16,11 +16,6 @@ _OFFICIAL = {
     "deepseek": "https://api.deepseek.com/v1",
 }
 
-# https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash.md
-GLM_CONTEXT = 1_000_000
-GLM_OUTPUT = 128_000
-GLM_OPTIONS = {"thinking": {"type": "enabled", "clear_thinking": False},
-               "reasoning_effort": "max", "tool_stream": True}
 MAX_RETRIES = 3
 
 # Budget estimates in USD per million tokens. Gateway prices can differ.
@@ -39,10 +34,6 @@ class ModelConfig:
     input_per_million: float
     output_per_million: float
     price_source: str
-
-    @property
-    def glm_flash(self) -> bool:
-        return self.protocol == "bigmodel" and self.name.lower() in {"glm-5.3-flash", "glm-5.3-flashx"}
 
     @property
     def token_prices(self) -> dict[str, float]:
@@ -106,15 +97,13 @@ def _rates(values: dict[str, str], name: str) -> tuple[float, float, str]:
     return rates[0], rates[1], "env"
 
 
-def load_model(path: Path, *, offline=False) -> tuple[ModelConfig, str]:
+def load_model(path: Path) -> tuple[ModelConfig, str]:
     """Return public routing/price metadata separately from the selected secret."""
     values = _dotenv(path)
     selector = values.get("MODEL_API_KEY_ENV", "").strip()
     if not _ENV_NAME.fullmatch(selector):
         raise ConfigError("MODEL_API_KEY_ENV must name a key variable in project .env")
     secret = values.get(selector, "").strip()
-    if offline and not secret:
-        secret = "offline-no-api-credential"
     if not secret:
         raise ConfigError("Selected key variable is empty in project .env")
     name = values.get("MODEL_NAME", "").strip()

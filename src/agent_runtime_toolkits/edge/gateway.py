@@ -8,7 +8,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from agent_runtime_toolkits.harnesses.model import MAX_RETRIES
+from agent_runtime_toolkits.edge.model import MAX_RETRIES
 from agent_runtime_toolkits.collectors.boundaries import context_size, byte_count
 
 

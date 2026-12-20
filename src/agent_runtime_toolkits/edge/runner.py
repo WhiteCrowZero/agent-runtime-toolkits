@@ -15,7 +15,7 @@ from uuid import uuid4
 from agent_runtime_toolkits.collectors.light import sample_light
 from agent_runtime_toolkits.collectors.scope import ResourceScope
 from agent_runtime_toolkits.config import ConfigError
-from agent_runtime_toolkits.harnesses.model import MAX_RETRIES, load_model
+from agent_runtime_toolkits.edge.model import MAX_RETRIES, load_model
 from .gateway import Gateway, encode
 from .worker import WORKLOADS
 from . import native

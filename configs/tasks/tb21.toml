@@ -1,6 +1,0 @@
-schema_version = 1
-experiment_id = "tb21"
-dataset = "terminal-bench-2.1"
-dataset_root = "../../../workloads/terminal-bench-2.1"
-task_id = "log-summary-date-ranges"
-# Optional per-task USD protection. Omit model_cost_limit to use the task clock alone.
