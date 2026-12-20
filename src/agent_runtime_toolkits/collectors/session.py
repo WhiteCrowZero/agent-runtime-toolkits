@@ -173,7 +173,8 @@ class CollectionSession:
                 required.append("workload_host")
         if self.light:
             required.append("light")
-        if self.plugin:
+        # Edge always records semantic events in the gateway, including light runs.
+        if self.plugin or workload is not None:
             required.append("plugin")
         with self.archive.jsonl("collector.jsonl") as append:
 

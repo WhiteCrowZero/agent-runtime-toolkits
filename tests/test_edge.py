@@ -220,8 +220,16 @@ class MatrixIntegrity(unittest.TestCase):
         with self.assertRaises(ConfigError):
             runner.main(self.args)
 
+    def test_report_rejects_previous_or_unversioned_plans(self):
+        for plan in ({}, {"layout_version": runner.VERSION - 1}):
+            (self.path / "plan.json").write_bytes(gateway.encode(plan))
+            result = report.check([self.path])
+            self.assertFalse(result["ok"])
+            self.assertIn("Expected Edge plan layout", result["errors"][0]["reason"])
+
     def test_report_rejects_partial_or_corrupt_batch(self):
-        (self.path / "plan.json").write_bytes(gateway.encode(dict(cases={"001": ["pi", "simuhome", 1]})))
+        plan = dict(layout_version=runner.VERSION, cases={"001": ["pi", "simuhome", 1]})
+        (self.path / "plan.json").write_bytes(gateway.encode(plan))
         for raw in (b"", b'{"case":', b"[]", b"{}", b'{"case":"001","reference":null}'):
             (self.path / "batch.jsonl").write_bytes(raw)
             outcome = report.check([self.path])
@@ -292,6 +300,17 @@ class EdgeIntegration(unittest.TestCase):
             samples.write_bytes(b"")
             with self.assertRaises(ArchiveError):
                 archive.verify()
+
+    def test_light_dsh_preserves_gateway_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(diagnostic_root_pid=True, timeout=None, budget=None, profile="light")
+            result = runner.run(Path("..").resolve(), Path(tmp), "light", "dsh", "simuhome", 1, args, None, None)
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertEqual(result["dsh_profile"], "sdk-minimal")
+            self.assertEqual(set(result["coverage"]["collection"]["required"]), {"light", "workload", "plugin"})
+            summary = report.case_summary(RunArchive.open(Path(tmp), result["reference"]))
+            self.assertEqual(summary["context_links"], 1)
+            self.assertEqual(summary["workload_full_memory_observations"], 0)
 
     @unittest.skipUnless(os.environ.get("ART_CGROUP_PARENT"), "needs a delegated cgroup v2 subtree")
     def test_dual_kernel_scopes(self):

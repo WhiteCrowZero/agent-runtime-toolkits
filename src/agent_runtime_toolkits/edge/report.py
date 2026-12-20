@@ -193,8 +193,8 @@ def check(paths, require_grid=False, *, require_all=False, require_cgroup=False)
         seen = set()
         try:
             plan = json.loads((path / "plan.json").read_bytes())
-            if plan["layout_version"] != VERSION:
-                raise ArchiveError("Unsupported Edge plan")
+            if plan.get("layout_version") != VERSION:
+                raise ArchiveError(f"Expected Edge plan layout v{VERSION}")
             expected = plan["cases"]
             if not isinstance(expected, dict) or not expected:
                 raise ArchiveError("Missing matrix plan")

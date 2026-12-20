@@ -127,6 +127,7 @@ class ComponentSampling(unittest.TestCase):
                             work.finish()
                     summary = host.report(None, {}, None, host.end_ns, None, None, workload=work)
                     receipts = {r["source"]: r for r in map(json.loads, (capture.path / "collector.jsonl").read_text().splitlines())}
+                    self.assertIn("plugin", summary["required"])
                     self.assertEqual(set(receipts), set(summary["required"]) - {"plugin"})
                     self.assertEqual(receipts["light"]["sampled_peak_bytes"], 456)
                     self.assertEqual(receipts["workload"]["sampled_peak_bytes"], 123)
