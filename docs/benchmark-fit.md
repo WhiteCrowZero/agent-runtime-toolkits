@@ -59,3 +59,15 @@
 比较 Harness 时，优先固定 SWE-bench Lite 和 TB 2.1 的题目、模型、预算与采集窗口，再换 Harness。扩充终端任务时优先考虑 TerminalWorld 单容器子集。研究非编程负载时可从 AgBench 本地文件和办公任务开始。
 
 评分保持独立。补丁和文件可以封存后重放。依赖页面、模拟服务、桌面或会话的任务，需要在回收前导出足够的状态，或保留可恢复环境。无法可靠恢复时，应明确标记该题不能离线复评。
+
+## Prosus Vending Bench · 远程工具与长程决策候选
+
+[Prosus 3.0.0 源码快照](https://github.com/ProsusAI/vending-bench/tree/08c5a42a24bedf40fbabee03748ac77ad0e600df)提供 22 个 Streamable HTTP MCP 工具。默认经营 6 台售货机、3 个地点、30 个模拟日。工具动作推进模拟时间，适合观察大量工具调用中的会话内存增长、上下文压缩和连接管理。不能据此推断真实数日的空闲驻留和事件唤醒性能。尚未接入采集框架。
+
+**部署建议**。设备 A 运行被测 Harness 及 MCP 客户端。设备 B 为每次试验启动独立 sim-server、状态文件和独立评分环境。官方 Compose 只在内部网络 expose 8000，跨机需要在 B 上向 A 提供受限的 /mcp 路由，替换容器内服务名。不要把整个 8000 端口暴露给 Agent。服务内的单一 Engine 由所有连接共享，不能靠不同 MCP 会话隔离试验。模型推理另计，记录 MCP 请求耗时、字节数和网络基线，避免用端到端耗时直接代表 Harness 开销。
+
+**评分**。结束 Agent 后，由 B 的控制器调用 POST /verifier/finalize 封存轨迹，交给独立 verifier。完整且未破产时按非负最终银行余额计分，库存不计入。未完成或破产计零，封存文件缺失属于评分错误。保留终止原因和模拟天数，区分经营失败、提前停止、网络错误与上下文溢出。见[任务配置](https://github.com/ProsusAI/vending-bench/blob/08c5a42/tasks/vending-bench/task.toml)和[评分脚本](https://github.com/ProsusAI/vending-bench/blob/08c5a42/tasks/vending-bench/tests/test.sh)。
+
+**本机初验**。WSL 中用 `/usr/bin/time python3 scripts/local_run.py --seed N` 分别运行 1、2、3，参考策略在进程内直接调用引擎，耗时 0.09–0.16 秒，峰值 RSS 约 17–20 MiB。另用本机 FastMCP 3.4.8 启动独立服务，smolagents MCPClient 在回环网络执行官方参考策略。seed 1 共 506 次调用，客户端策略循环约 3.36 秒，服务进程峰值 RSS 约 106 MiB。服务端封存 completed=true、reward=3302.96，与直接调用一致。未运行完整 Harbor verifier、真实模型或跨机测试。官方依赖固定 FastMCP 2.11.3，正式接入需复核版本。参考策略预知商品参数，不用于评判模型能力。
+
+**接入顺序建议**。先用 smolagents 做双机验证，随后验证 PicoClaw、nanobot、ZeroClaw 的 HTTP MCP 配置与长会话。OpenHands SDK 和 DeepSeek Harness 有 HTTP MCP 接入路径，Pi Coding 需要扩展或工具桥。各自检查工具名称映射、嵌套参数、迭代上限、上下文压缩和结束信号。先用短周期排查连接问题，再用原始 30 天任务验证完整性，分开报告。
