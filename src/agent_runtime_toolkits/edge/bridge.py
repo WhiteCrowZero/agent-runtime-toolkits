@@ -1,9 +1,6 @@
 """SDK-specific Python entry points. No provider credentials in this process."""
-import asyncio
 import json
-import os
 from pathlib import Path
-import sys
 from urllib.request import Request, urlopen
 
 home = Path.home()
@@ -68,65 +65,5 @@ def openhands():
         conversation.close()
 
 
-async def nano():
-    from nanobot.agent.context import ContextBuilder
-    from nanobot.agent.loop import AgentLoop
-    from nanobot.agent.model_runtime import ModelRuntimeResolver
-    from nanobot.agent.tools.base import Tool
-    from nanobot.agent.tools.registry import ToolRegistry
-    from nanobot.bus.queue import MessageBus
-    from nanobot.config.schema import AgentDefaults
-    from nanobot.providers.openai_compat_provider import OpenAICompatProvider
-    from nanobot.session.manager import SessionManager
-
-    class Workload(Tool):
-        name = "workload"
-        description = config["description"]
-        parameters = config["schema"]
-
-        async def execute(self, action, **kwargs):
-            return await asyncio.to_thread(invoke, action)
-
-    provider = OpenAICompatProvider(api_key="local", api_base=base + "/v1", default_model=model)
-    # WSL mountinfo sometimes has spaces in non-cgroup filesystem options.
-    # Keep upstream sizing and all real cgroup entries, ignoring unrelated mounts.
-    from nanobot.session import snapshot_capacity as sizing
-    try:
-        sizing.snapshot_capacity()
-    except ValueError:
-        proc = Path("/proc/self")
-        (home / "cgroup").write_bytes((proc / "cgroup").read_bytes())
-        (home / "mountinfo").write_text("".join(
-            line for line in (proc / "mountinfo").read_text(encoding="utf-8").splitlines(True)
-            if " - cgroup " in line or " - cgroup2 " in line))
-        read = sizing._cgroup_limits
-        sizing._cgroup_limits = lambda _: read(home)
-        try:
-            sizing.snapshot_capacity()
-        finally:
-            sizing._cgroup_limits = read
-
-    workspace = home / "workspace"
-    workspace.mkdir()
-    settings = AgentDefaults(workspace=str(workspace), model=model)
-    resolver = ModelRuntimeResolver.from_provider(provider, model=model,
-                                                 context_window_tokens=settings.context_window_tokens)
-    tools = ToolRegistry()
-    tools.register(Workload())
-    agent = AgentLoop(bus=MessageBus(), context_builder=ContextBuilder(workspace),
-                      runtime_resolver=resolver, session_manager=SessionManager(workspace),
-                      tool_registry=tools, settings=settings)
-    if not agent.auto_compact.enabled:
-        raise RuntimeError("nanobot auto-compact disabled")
-
-    async def stream(text):
-        print(text, end="", flush=True)
-
-    await agent.process_direct(prompt, on_stream=stream)
-
-
 if __name__ == "__main__":
-    if sys.argv[1] == "openhands":
-        openhands()
-    else:
-        asyncio.run(nano())
+    openhands()

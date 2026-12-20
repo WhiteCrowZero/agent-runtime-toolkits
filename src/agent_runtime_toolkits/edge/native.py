@@ -1,22 +1,26 @@
 """Configuration for native agents using the task-scoped MCP endpoint."""
 import json
+from pathlib import Path
+
+DSH_PROFILE = "sdk-minimal"
 
 
 def dsh(source, home, cfg, env):
     env.update(DSH_HOME=str(home / ".dsh"), ART_LOCAL_KEY="local")
     patch = home / "profile.yml"
-    profile = [
-        dict(id="agent-default-model", config=dict(provider="edge", model=cfg["model"])),
-        dict(id="session-title-llm", disabled=True),
-        dict(id="llm-pi-ai", config=dict(providers=dict(edge=dict(
-            apiKeyEnv="ART_LOCAL_KEY", api="openai-completions", baseURL=cfg["url"] + "/v1",
-            retryPolicy=dict(mode="normal", maxRetries=0), models=[dict(id=cfg["model"])])))),
-        dict(insert=[dict(id="edge-tools", name="@deepseek-ai/dsh-mcp-client",
-                          config=dict(serverName="edge", transport="streamable-http", url=cfg["url"] + "/mcp"))]),
-    ]
+    provider = dict(apiKeyEnv="ART_LOCAL_KEY", api="openai-completions", baseURL=cfg["url"] + "/v1",
+                    retryPolicy=dict(mode="normal", maxRetries=0), models=[dict(id=cfg["model"])])
+    # Keep the native session, agent loop and compaction. Only expose the lab MCP endpoint.
+    profile = [dict(id=plugin, disabled=True) for plugin in (
+        "llm-deepseek", "tool-fs", "persistent-bash", "persistent-pwsh", "terminal-bash", "terminal-pwsh", "pty",
+    )]
+    profile.append(dict(insert=[
+        dict(id="llm-pi-ai", name="@deepseek-ai/dsh-llm-pi-ai", config=dict(providers=dict(edge=provider))),
+        dict(id="edge-tools", name="@deepseek-ai/dsh-mcp-client",
+             config=dict(serverName="edge", transport="streamable-http", url=cfg["url"] + "/mcp")),
+    ]))
     patch.write_text(json.dumps(profile))
-    return ["node", source / "apps/cli/lib/bin.js", "headless", "--patch", patch,
-            "--json", "--approval-policy", "never", cfg["prompt"]]
+    return ["node", Path(__file__).with_name("dsh.mjs"), source, DSH_PROFILE]
 
 
 def zero(source, home, cfg, env):

@@ -165,7 +165,7 @@ class StreamingBridge(unittest.TestCase):
 
     def test_batch_failure_is_not_a_pass(self):
         args = SimpleNamespace(timeout=None, budget=None, live=False, output=self.path / "matrix",
-                               harness=["pi", "dsh"], workload=["toolsandbox", "car-bench"],
+                               harness=["pi", "dsh"], workload=["simuhome", "tau2-bench"],
                                lab=self.path, task=[1, 2], profile="standard")
         with patch("builtins.print"):
             self.assertEqual(runner.main(args), 1)
@@ -185,6 +185,16 @@ class MatrixIntegrity(unittest.TestCase):
         self.args = SimpleNamespace(timeout=None, budget=None, live=False, output=self.path / "batch",
                                     harness=["pi"], workload=["simuhome"], lab=self.path, task=[1],
                                     profile="standard", resume=False)
+
+    def test_current_matrix_and_minimal_dsh(self):
+        self.assertEqual(set(runner.HARNESSES), {"pi", "openhands", "dsh", "oh-my-pi", "zeroclaw", "picoclaw"})
+        self.assertEqual(set(runner.WORKLOADS), {"simuhome", "tau2-bench", "alfworld-visual", "assetopsbench"})
+        cmd = runner.harness("dsh", self.path, self.path, {"model": "test", "url": "http://localhost"}, {})
+        self.assertEqual(cmd[-1], "sdk-minimal")
+        patch = json.loads((self.path / "profile.yml").read_text())
+        self.assertTrue({"persistent-bash", "persistent-pwsh", "tool-fs"} <=
+                        {row["id"] for row in patch if row.get("disabled")})
+        self.assertEqual({row["id"] for row in patch[-1]["insert"]}, {"llm-pi-ai", "edge-tools"})
 
     def test_refuse_duplicate_or_ambiguous_axes(self):
         for values in (["pi", "pi"], ["pi", "all"]):

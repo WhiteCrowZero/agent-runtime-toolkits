@@ -38,7 +38,7 @@ class FaultyUpstream(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-@unittest.skipUnless(os.environ.get("ART_EDGE_HTTP_TEST") == "1", "requires seven native SDKs and SimuHome")
+@unittest.skipUnless(os.environ.get("ART_EDGE_HTTP_TEST") == "1", "requires six native SDKs and SimuHome")
 class NativeRetry(unittest.TestCase):
     def test_each_harness(self):
         with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), FaultyUpstream) as server:

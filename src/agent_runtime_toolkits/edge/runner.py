@@ -10,7 +10,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import tomllib
 from uuid import uuid4
 
 from agent_runtime_toolkits.collectors.light import sample_light
@@ -23,7 +22,7 @@ from . import native
 from .collection import Capture
 
 HERE = Path(__file__).resolve().parent
-HARNESSES = ("pi", "openhands", "nanobot", "oh-my-pi", "dsh", "zeroclaw", "picoclaw")
+HARNESSES = ("pi", "openhands", "dsh", "oh-my-pi", "zeroclaw", "picoclaw")
 SCHEMA = {"type": "object", "properties": {"action": {"type": "string"}},
           "required": ["action"], "additionalProperties": False}
 
@@ -43,13 +42,15 @@ def harness(name, source, home, cfg, env):
         env.update(OPENAI_API_KEY="local", OMP_DISABLE_UPDATE_CHECK="1")
         bun = source / "bin/bun"
         return [bun if bun.exists() else "bun", HERE / "bridge.mjs", name]
-    return [source / ".venv/bin/python", HERE / "bridge.py", name]
+    if name == "openhands":
+        return [source / ".venv/bin/python", HERE / "bridge.py"]
+    raise ConfigError(f"Unknown Harness: {name}")
 
 
 def environment(home):
     return dict(HOME=str(home), TMPDIR=str(home), PATH=os.environ["PATH"], LANG="C.UTF-8",
                 HF_HUB_OFFLINE="1", LITELLM_LOCAL_MODEL_COST_MAP="True", DO_NOT_TRACK="1",
-                PYTHONUNBUFFERED="1", PYTHONNOUSERSITE="1", NO_PROXY="127.0.0.1,localhost")
+                PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1", PYTHONNOUSERSITE="1", NO_PROXY="127.0.0.1,localhost")
 
 
 def terminate(process):
@@ -148,22 +149,16 @@ def run(root, output, case, name, workload, index, args, model, key):
                   mode="live" if model else "fixed_sse", model=model.name if model else "gpt-4o",
                   benchmark_scored=False, timeout_s=args.timeout, budget_usd=args.budget,
                   start_ns=time.monotonic_ns(), interval_ms=200, retries=MAX_RETRIES)
-    directory = workload.replace("alfworld-", "alfworld/")
+    directory = "alfworld/visual" if workload == "alfworld-visual" else workload
     source = root / "workloads" / directory
-    if workload == "toolsandbox" and not source.exists():
-        source = root / "workloads/ToolSandbox"
     sdk = root / "harnesses" / name
+    if name == "dsh":
+        result["dsh_profile"] = native.DSH_PROFILE
     gateway = None
     previous = signal.signal(signal.SIGALRM, timeout_handler)
     try:
         timeout = args.timeout
         result["timeout_source"] = "cli" if timeout else None
-        if workload == "prosus-vending-bench":
-            spec = source / "tasks/vending-bench/task.toml"
-            native_seconds = tomllib.loads(spec.read_text(encoding="utf-8"))["agent"]["timeout_sec"]
-            if not timeout or native_seconds < timeout:
-                timeout = result["timeout_s"] = native_seconds
-                result["timeout_source"] = "task.toml:agent.timeout_sec"
         deadline = time.monotonic() + timeout if timeout else None
         if timeout:
             signal.setitimer(signal.ITIMER_REAL, timeout)

@@ -16,7 +16,7 @@
 选择多项时按输入顺序做笛卡尔积，逐个运行。一次运行中的两个组件各有独立的进程和临时 HOME。失败项会保留，后续组合继续执行。每个轴单独使用 `all` 或列出具体值，任务序号只能显式选 1、2、3，默认 1。
 
 ```bash
-.venv/bin/art edge --harness pi picoclaw --workload simuhome car-bench --task 1 2 --output runs/part
+.venv/bin/art edge --harness pi picoclaw --workload simuhome tau2-bench --task 1 2 --output runs/part
 .venv/bin/art edge-report runs/part --require-grid
 ```
 
@@ -27,7 +27,7 @@ xvfb-run -a .venv/bin/art edge --harness all --workload all --task 1 2 3 --outpu
 .venv/bin/art edge-report runs/full --require-all --details > runs/full-report.json
 ```
 
-Linux 虚拟机使用现有显示服务，确认 `DISPLAY` 指向有效的 X11 显示。该次虚拟机使用 `:94`。用 `env` 把变量传入临时 systemd 服务。包装器在服务中为观察进程、Harness 和 Workload 分组，不设置资源上限。下面运行每个组合第一题，共 56 项。
+Linux 虚拟机使用现有显示服务，确认 `DISPLAY` 指向有效的 X11 显示。该次虚拟机使用 `:94`。用 `env` 把变量传入临时 systemd 服务。包装器在服务中为观察进程、Harness 和 Workload 分组，不设置资源上限。下面运行每个组合第一题，共 24 项。
 
 ```bash
 scripts/with_cgroup.sh env DISPLAY="${DISPLAY:?set DISPLAY first}" .venv/bin/art edge \
@@ -47,32 +47,26 @@ scripts/with_cgroup.sh env DISPLAY="${DISPLAY:?set DISPLAY first}" .venv/bin/art
 | --- | --- | --- |
 | pi | SDK 自定义工具 | compaction.enabled |
 | openhands | SDK ToolExecutor | LLMSummarizingCondenser 使用流式 LLM |
-| nanobot | AgentLoop 工具 | 运行时检查 auto_compact.enabled |
 | oh-my-pi | SDK 自定义工具 | compaction.enabled |
-| dsh | headless 与 MCP | 默认基础配置的 compaction-basic |
+| dsh | sdk-minimal 与 MCP，禁用 shell 和文件工具 | compaction-basic |
 | zeroclaw | REPL 与 MCP | context_compression.enabled |
 | picoclaw | WebSocket Gateway 与 MCP | 原生历史摘要和压缩阈值 |
 
-短任务通常达不到压缩阈值。`compaction_enabled` 表示接入配置，不能据此统计实际摘要次数。smolagents 的规划摘要未作为会话压缩接入。
+短任务通常达不到压缩阈值。`compaction_enabled` 表示接入配置，不能据此统计实际摘要次数。
 
 | Workload 标识 | 任务序号 1 / 2 / 3 对应操作 |
 | --- | --- |
 | simuhome | 三个初始家庭场景的房间列表 |
-| toolsandbox | 关 Wi-Fi 后回读、关蜂窝后回读、查询 Wi-Fi |
 | tau2-bench | 按 ID 排序的前三个零售商品详情 |
-| car-bench | 空调、车窗、车外灯状态 |
 | assetopsbench | 使用原始 CSV 导入、转换逻辑读取前三张工单，不连接 CouchDB |
-| prosus-vending-bench | 状态、仓储库存、机器库存 |
-| alfworld-text | 三个 valid_seen 游戏中执行 look |
 | alfworld-visual | 对应场景启动本地 Unity，执行 look 并校验非空画面，只记录尺寸 |
 
-Terminal-Bench 2.1 的完整容器题仍走原有任务入口，不计入这套本地工具矩阵。
 
 ### 流式、重试与费用
 
 - 仅在明确加 `--live` 时从项目 `.env` 读取模型配置并向上游转发。密钥留在网关。外部提供商需支持 Chat Completions、工具调用与 SSE。固定响应和真实转发均拒绝非流式请求。
 - 每轮最多重试 3 次，等待 1、2、4 秒。可恢复的 HTTP 错误、连接异常、首个有效增量之前的流中断会重试。已向 SDK 交付内容或工具增量后断流直接判失败，避免拼接两条响应或重复执行。非流式响应、鉴权等永久错误直接失败。
-- 没有工具集自行添加的轮次或工具次数上限。保留各框架固有默认值。Prosus 从自身 `task.toml` 读取 Agent 时间上限。可显式指定每题 `--timeout` 秒，已有原题时限时取较小值。只有 `--live` 可指定每题 `--budget` 美元。使用返回的 token 用量和配置单价估价，已在发送中的请求可能超出预算，无法保证账单硬封顶。缺少有效用量时预算保护会阻断后续操作。`--live` 不支持自动续跑。
+- 没有工具集自行添加的轮次或工具次数上限。保留各框架固有默认值。可显式指定每题 `--timeout` 秒。只有 `--live` 可指定每题 `--budget` 美元。使用返回的 token 用量和配置单价估价，已在发送中的请求可能超出预算，无法保证账单硬封顶。缺少有效用量时预算保护会阻断后续操作。`--live` 不支持自动续跑。
 
 ## 采集证据
 
