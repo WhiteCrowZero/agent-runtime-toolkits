@@ -1,8 +1,10 @@
 """Serial host controller, separate HTTP listeners and short-lived per-role capabilities."""
 
 import json
+import os
 import re
 import secrets
+import subprocess
 import tempfile
 import threading
 import time
@@ -15,16 +17,19 @@ from ..collectors.system import system_sample
 from ..config import ConfigError
 from ..edge.gateway import encode
 from ..edge.runner import SCHEMA
+from ..edge.model import _dotenv
 from . import stream
 from .calibration import configure
 from .evidence import check_run, seal
-from .plan import digest, node, plan, provider, request, settings
+from .evaluation import publish_online
+from .plan import digest, node, plan, provider, request, settings, selected
 from .scenes import Worker, freeze
 
 
 class Run:
     def __init__(self, host, case):
         self.host, self.case, self.plan = host, case, host.plan
+        self.prompt = self.initial_image = None
         self.id = uuid4().hex
         self.h, self.w, self.n = self.plan["cases"][case]
         self.folder = host.path / case / self.id
@@ -36,6 +41,7 @@ class Run:
         self.done = threading.Event()
         self.connection = self.monitor = self.failure = None
         self.requests, self.tools, self.system, self.network = [], [], [], []
+        self.final = {"error": "session result unavailable"}
         self.session_url = host.local(self.w) + "/v1/sessions"
         self.scene = self.plan["scenes"][f"{self.w}/{self.n}"]
 
@@ -55,20 +61,21 @@ class Run:
             {"id": self.id, "index": self.n, "capability": self.tool},
             self.host.service_key,
         )
-        self.action = lease["action"]
-        desc = lease["spec"]["description"]
+        self.action = lease["fixture"]
+        self.prompt = lease["prompt"]
+        self.initial_image = lease["image"]
         direct = self.plan["model_trace"]["route"] == "direct_fixture"
         profile = self.host.cfg["models"][self.plan["profile"]]
         url = profile["fixture_url" if direct else "gateway_url"].removesuffix("/v1")
         cfg = {
             "model": self.plan["model"],
-            "schema": SCHEMA,
-            "description": desc,
-            "prompt": f"Use the workload tool with action '{self.action}'. Report its result and finish.",
+            "prompt": lease["prompt"],
+            "image": lease["image"],
             "url": url + "/" + (self.fixture if direct else self.model),
             "tool_url": self.plan["routes"][self.w] + "/" + self.tool,
-            "native_events": self.plan["collection"]["native_events"],
         }
+        if self.h == "dsh":
+            cfg["dsh"] = self.plan["dsh"]
         return {"case": self.case, "run_id": self.id, "harness": self.h, "cfg": cfg}
 
     def close(self):
@@ -80,22 +87,56 @@ class Run:
             self.connection.close()
         url = self.session_url + "/" + self.id
         try:
-            if not self.failure:
-                result = request(url + "/result", key=self.host.service_key)
-                self.tools = result["tools"]
-                self.network.extend(result["network"])
+            result = request(url + "/result", "POST", agent_trace(self.requests), self.host.service_key)
+            self.tools = result["tools"]
+            self.network.extend(result["network"])
+            self.final = result["final"]
+            if any(t.get("fatal") for t in self.tools):
+                self.failure = self.failure or "environment"
         except (ConfigError, OSError):
-            self.failure = "session_result"
+            self.failure = self.failure or "session_result"
         finally:
             try:
                 request(url, "DELETE", key=self.host.service_key)
             except (ConfigError, OSError):
-                self.failure = "session_cleanup"
+                self.failure = self.failure or "session_cleanup"
         for row in self.requests:
-            if "input" in row:
+            if "input" in row and row.get("role") != "auxiliary":
                 row["feedback"] = [
                     t["receipt"] for t in self.tools if t["receipt"] in str(row["input"]["messages"])
                 ]
+
+
+def agent_trace(requests):
+    """Only terminal assistant output or a Harness finish tool is an answer."""
+    turns, answer = [], None
+    for row in requests:
+        if row.get("role") == "auxiliary":
+            continue
+        usage = row.get("usage") or {}
+        calls = row.get("calls", [])
+        turns.append(
+            dict(
+                text=row.get("text", ""),
+                tool_calls=calls,
+                request_id=row["request_id"],
+                input_tokens=usage.get("prompt_tokens"),
+                output_tokens=usage.get("completion_tokens"),
+                duration_ms=(row["end_ns"] - row["start_ns"]) / 1e6 if row.get("end_ns") else None,
+            )
+        )
+        answer = None
+        if not row.get("ok") or row.get("dropped_bytes"):
+            continue
+        if not calls and row.get("finish_reason") == "stop":
+            answer = row.get("text")
+        for call in calls:
+            if call["name"].lower() == "finish":
+                try:
+                    answer = json.loads(call["arguments"]).get("message")
+                except (ValueError, AttributeError):
+                    pass
+    return dict(answer=answer, turns=turns)
 
 
 class Session:
@@ -105,14 +146,25 @@ class Session:
         self.tools, self.network, self.seen = [], [], {}
         self.tmp = tempfile.TemporaryDirectory()
         index = body["index"]
-        scene = host.base["scenes"][f"{role}/{index}"]
+        scene = host.plan["scenes"][f"{role}/{index}"]
+        run = host.run
+        context = dict(
+            scene=scene,
+            run_id=self.id,
+            harness=run.h,
+            model=host.plan["model"],
+            lease_seconds=host.server.get("lease_seconds", 1800),
+            **host.plan["trials_by_case"][run.case],
+        )
+        source = Path(host.plan["catalogs"][role]["source"])
         try:
-            self.worker = Worker(role, index, Path(self.tmp.name), scene, host.server.get("shader_cache"))
+            self.worker = Worker(
+                role, Path(self.tmp.name), source, context, host.server.get("shader_cache"), host.user_env
+            )
         except Exception:
             self.tmp.cleanup()
             raise
-        self.action = self.worker.action
-        desc = "Perform the workload action. Allowed action: " + self.action
+        desc = self.worker.spec["description"]
         self.spec = {"name": "workload", "description": desc, "inputSchema": SCHEMA}
 
     def close(self):
@@ -121,11 +173,14 @@ class Session:
 
     def call(self, body, stable_id):
         action = body["action"]
-        if action != self.action:
-            raise ValueError("Action not allowed")
+        if not isinstance(action, str):
+            raise ValueError("Require action string")
         if stable_id is not None and stable_id in self.seen:
-            return self.seen[stable_id]
-        result = self.worker.call(action)
+            previous, response = self.seen[stable_id]
+            if previous != action:
+                raise ValueError("Conflicting invocation ID")
+            return response
+        result = self.worker.exchange(op="step", action=action)
         receipt = uuid4().hex
         data = dict(receipt=receipt, **result)
         self.tools.append(
@@ -140,7 +195,7 @@ class Session:
             )
         )
         if stable_id is not None:
-            self.seen[stable_id] = data
+            self.seen[stable_id] = (action, data)
         return data
 
     def mcp(self, body):
@@ -152,16 +207,26 @@ class Session:
             reply["result"] = {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "edge", "version": "6"},
+                "serverInfo": {"name": "edge", "version": "7"},
             }
         elif method == "tools/list":
             reply["result"] = {"tools": [self.spec]}
         elif method == "tools/call" and params["name"] == "workload":
             result = self.call(params["arguments"], ("mcp", body["id"]))
-            reply["result"] = {
-                "content": [{"type": "text", "text": json.dumps(result)}],
-                "isError": not result["ok"],
-            }
+            # Keep the original observation for scoring and retries. MCP images
+            # are separate content blocks, never base64 embedded in model text.
+            visible = result.copy()
+            observation = visible.get("observation")
+            image = observation.get("image") if isinstance(observation, dict) else None
+            if isinstance(image, dict) and image.get("type") == "image":
+                visible["observation"] = observation.copy()
+                del visible["observation"]["image"]
+            else:
+                image = None
+            content = [{"type": "text", "text": json.dumps(visible)}]
+            if image:
+                content.append(image)
+            reply["result"] = {"content": content, "isError": not result["ok"]}
         elif method == "ping":
             reply["result"] = {}
         else:
@@ -177,11 +242,25 @@ class Host:
         model, _ = self.provider
         self.base = dict(
             cfg["base"],
-            native_required=True,
             model=model.name if model else "gpt-4o",
             price_source=model.price_source if model else None,
-            scenes=freeze(Path(self.server["workload_root"]).resolve(), cfg["base"]["tasks"]),
         )
+        self.user_env = {}
+        if args.allow_user_model:
+            values = (_dotenv(args.env_file) if args.env_file else {}) | os.environ
+            if not values.get("ART_USER_API_KEY"):
+                raise ConfigError("--allow-user-model requires ART_USER_API_KEY")
+            self.user_env = {"OPENAI_API_KEY": values["ART_USER_API_KEY"]}
+            if values.get("ART_USER_MODEL"):
+                self.user_env["ART_USER_MODEL"] = values["ART_USER_MODEL"]
+            if values.get("ART_USER_BASE_URL"):
+                if not values["ART_USER_BASE_URL"].startswith("https://") or any(
+                    c in values["ART_USER_BASE_URL"] for c in "@?#"
+                ):
+                    raise ConfigError("Invalid ART_USER_BASE_URL")
+                self.base["user_base_url"] = values["ART_USER_BASE_URL"]
+                self.user_env["OPENAI_API_BASE"] = values["ART_USER_BASE_URL"]
+            self.base["user_model"] = values.get("ART_USER_MODEL", "upstream default")
         self.key = cfg["control_key"]
         self.service_key = secrets.token_hex(32)
         self.ports = {
@@ -200,9 +279,17 @@ class Host:
     def start(self, body):
         if body["base"] != self.cfg["base"]:
             raise ConfigError("Plan mismatch")
-        frozen = plan(configure(self.base, body.get("control_group")), body)
+        workloads = selected(body.get("workload") or "all", self.base["workloads"])
+        base = freeze(Path(self.server["workload_root"]).resolve(), self.base, workloads, self.user_env)
+        model = self.provider[0]
+        frozen = plan(
+            configure(base, body.get("control_group")), body,
+            model_protocol=model.protocol if model else "openai",
+        )
         if body["preview"]:
             return frozen
+        if frozen["blocked"]:
+            raise ConfigError("Plan has missing or unsupported cases. Inspect --plan-only")
         if self.batch or self.paused:
             raise ConfigError("Busy or paused")
         label = body["label"]
@@ -210,26 +297,31 @@ class Host:
             raise ConfigError("Invalid output label")
         path = Path(self.server["output_root"]) / label
         rows = {}
+        self.history = []
+        frozen["batch_id"] = uuid4().hex
         if body.get("resume"):
+            frozen["batch_id"] = json.loads((path / "plan.json").read_bytes())["batch_id"]
             if self.provider[0] or json.loads((path / "plan.json").read_bytes()) != frozen:
                 raise ConfigError("Resume requires identical fixed plan")
             for line in (path / "batch.jsonl").read_bytes().splitlines():
                 item = json.loads(line)
                 result = check_run(path, frozen, item)
-                if result["functional_pass"] and result["archive_ok"] and result["collection_complete"]:
+                self.history.append(item)
+                if result["archive_ok"] and result["execution_status"] == "completed":
                     rows[item["case"]] = item
             (path / f"batch-{uuid4().hex}.jsonl").write_bytes((path / "batch.jsonl").read_bytes())
         else:
             path.mkdir(mode=0o700, parents=True)
             (path / "plan.json").write_bytes(encode(frozen))
         self.path, self.plan, self.rows = path, frozen, rows
-        self.batch = uuid4().hex
+        self.batch = frozen["batch_id"]
+        self.remaining = iter(case for case in frozen["cases"] if case not in rows)
         self.publish()
         return {"batch_id": self.batch, "count": frozen["count"]}
 
     def publish(self):
         tmp = self.path / "batch.tmp"
-        tmp.write_bytes(b"".join(encode(row) + b"\n" for row in self.rows.values()))
+        tmp.write_bytes(b"".join(encode(row) + b"\n" for row in self.history))
         tmp.replace(self.path / "batch.jsonl")
 
     def finish(self, evidence, checksum=None):
@@ -237,8 +329,15 @@ class Host:
         with run.mutex:
             run.close()
             result = seal(run, evidence)
+            if run.scene["online"]:
+                try:
+                    publish_online(self.path, run.plan, result)
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    print("Online publication failed", run.id, type(exc).__name__, flush=True)
             self.rows[run.case] = result
-            self.publish()
+            self.history.append(result)
+            with (self.path / "batch.jsonl").open("ab") as log:
+                log.write(encode(result) + b"\n")
             print(self.path.name, run.case, result["status"], flush=True)
             self.run = None
             if checksum:
@@ -252,7 +351,7 @@ class Host:
         if handler.command == "POST" and self.batch and path == f"/v1/batches/{self.batch}/next":
             if self.run:
                 raise ConfigError("Already leased")
-            for case in self.plan["cases"]:
+            for case in self.remaining:
                 if case not in self.rows and not self.paused:
                     self.run = Run(self, case)
                     try:
@@ -265,7 +364,7 @@ class Host:
                 "complete": True,
                 "paused": self.paused,
                 "ok": not self.paused
-                and all(r["functional_pass"] or r["status"] == "control" for r in self.rows.values()),
+                and all(r["execution_status"] == "completed" for r in self.rows.values()),
             }
         match = re.fullmatch(r"/v1/runs/([a-f0-9]{32})/evidence", path)
         if handler.command == "PUT" and match:
@@ -312,14 +411,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({}, 403)
             if self.command == "POST" and self.path == "/v1/sessions" and not session:
                 session = server.session = Session(host, role, json.loads(raw))
-                return self.reply({"id": session.id, "action": session.action, "spec": session.spec})
+                return self.reply({"id": session.id, "spec": session.spec, **session.worker.spec})
             if self.command == "DELETE":
                 if session and self.path == "/v1/sessions/" + session.id:
                     session.close()
                     server.session = None
                 return self.reply({})
-            if session and self.command == "GET" and self.path == "/v1/sessions/" + session.id + "/result":
-                return self.reply({"tools": session.tools, "network": session.network})
+            if session and self.command == "POST" and self.path == "/v1/sessions/" + session.id + "/result":
+                try:
+                    final = session.worker.exchange(op="finalize", trace=json.loads(raw))
+                except (ValueError, OSError):
+                    final = {"error": "worker finalization failed"}
+                return self.reply({"tools": session.tools, "network": session.network, "final": final})
             return self.reply({}, 404)
         if (
             self.command != "POST"
@@ -352,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
             host, role = self.server.host, self.server.role
             return self.reply(
                 {
-                    "version": 6,
+                    "version": 7,
                     "role": role,
                     "mode": host.base["mode"],
                     "tasks": host.base["tasks"].get(role),
@@ -394,9 +497,17 @@ class Handler(BaseHTTPRequestHandler):
                 if role == "model" and self.path == f"/{run.model}/v1/chat/completions":
                     return stream.relay(self, run, raw, body)
             self.reply({}, 404)
-        except (ValueError, KeyError, TypeError, OSError, ConfigError, RuntimeError) as exc:
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            OSError,
+            ConfigError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ) as exc:
             self.close_connection = True
-            self.reply({"error": type(exc).__name__}, 400)
+            self.reply({"error": str(exc)[:110] if isinstance(exc, ConfigError) else type(exc).__name__}, 400)
 
     do_PUT = do_DELETE = do_POST
 

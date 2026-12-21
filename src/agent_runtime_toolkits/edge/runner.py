@@ -18,7 +18,7 @@ from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.edge.model import MAX_RETRIES, load_model
 from .delegation import delegate, parent_for
 from .gateway import Gateway, encode
-from .worker import WORKLOADS
+from ..workloads import REGISTRY as WORKLOADS
 from . import native
 from .collection import Capture
 
@@ -29,6 +29,8 @@ SCHEMA = {"type": "object", "properties": {"action": {"type": "string"}},
 
 
 def harness(name, source, home, cfg, env):
+    if name == "dsh" and "dsh" not in cfg:
+        cfg = dict(cfg, dsh=native.dsh_settings())
     (home / "bridge.json").write_bytes(encode(cfg))
     if name == "picoclaw":
         return native.pico(source, home, cfg, env)
@@ -238,10 +240,10 @@ def run(root, output, case, name, workload, index, args, model, key):
 
 
 def add_cli(commands):
-    parser = commands.add_parser("edge", help="Execute a remote v6 plan")
+    parser = commands.add_parser("edge", help="Execute a remote native benchmark plan")
     from argparse import SUPPRESS
     from ..remote.calibration import CONTROLS
-    parser.add_argument("--config", type=Path, help="Shared v6 experiment TOML")
+    parser.add_argument("--config", type=Path, help="Shared native experiment TOML")
     parser.add_argument("--idle-seconds", type=int, default=0, help="Wait at a calibration input gate")
     parser.add_argument("--control", choices=tuple(CONTROLS), help="Fixed-response calibration group")
     parser.add_argument("--model")
@@ -249,7 +251,7 @@ def add_cli(commands):
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--harness", nargs="+", choices=(*HARNESSES, "all"))
     parser.add_argument("--workload", nargs="+", choices=(*WORKLOADS, "all"))
-    parser.add_argument("--task", nargs="+", type=int, choices=(1, 2, 3))
+    parser.add_argument("--task", nargs="+", help="Exact native IDs as strings")
     parser.add_argument("--lab", type=Path, default=Path(".."), help=SUPPRESS)
     parser.add_argument("--diagnostic-root-pid", action="store_true",
                         help="Local fixed responses only: sample the root PID instead of delegated groups")

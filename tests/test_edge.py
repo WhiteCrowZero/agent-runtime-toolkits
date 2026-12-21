@@ -195,6 +195,17 @@ class MatrixIntegrity(unittest.TestCase):
         self.assertTrue({"persistent-bash", "persistent-pwsh", "tool-fs"} <=
                         {row["id"] for row in patch if row.get("disabled")})
         self.assertEqual({row["id"] for row in patch[-1]["insert"]}, {"llm-pi-ai", "edge-tools"})
+        self.assertEqual(json.loads((self.path / "bridge.json").read_text())["dsh"]["reasoning_effort"], "high")
+        for protocol, dialect in (("deepseek", "deepseek"), ("bigmodel", "zai"), ("openai", "openai")):
+            with self.subTest(protocol=protocol):
+                cfg = dict(model="test", url="http://localhost", dsh=runner.native.dsh_settings(protocol))
+                runner.harness("dsh", self.path, self.path, cfg, {})
+                profile = json.loads((self.path / "profile.yml").read_text())
+                provider = profile[-1]["insert"][0]["config"]["providers"]["edge"]
+                self.assertEqual(provider["reasoning"], "high")
+                self.assertEqual(provider["models"][0]["reasoningEfforts"], {"high": "high"})
+                self.assertEqual(provider["compat"]["thinkingFormat"], dialect)
+                self.assertTrue(provider["compat"]["supportsReasoningEffort"])
 
     def test_refuse_duplicate_or_ambiguous_axes(self):
         for values in (["pi", "pi"], ["pi", "all"]):

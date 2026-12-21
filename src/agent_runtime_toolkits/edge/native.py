@@ -5,11 +5,28 @@ from pathlib import Path
 DSH_PROFILE = "sdk-minimal"
 
 
+def dsh_settings(protocol="openai"):
+    # The SDK sees the lab gateway URL, so it cannot infer the upstream dialect.
+    dialect = {"openai": "openai", "deepseek": "deepseek", "bigmodel": "zai"}[protocol]
+    return dict(profile=DSH_PROFILE, reasoning_effort="high", thinking_format=dialect)
+
+
 def dsh(source, home, cfg, env):
     env.update(DSH_HOME=str(home / ".dsh"), ART_LOCAL_KEY="local")
     patch = home / "profile.yml"
-    provider = dict(apiKeyEnv="ART_LOCAL_KEY", api="openai-completions", baseURL=cfg["url"] + "/v1",
-                    retryPolicy=dict(mode="normal", maxRetries=0), models=[dict(id=cfg["model"])])
+    settings = cfg["dsh"]
+    effort = settings["reasoning_effort"]
+    dialect = settings["thinking_format"]
+    compat = dict(thinkingFormat=dialect, supportsReasoningEffort=True)
+    if dialect == "deepseek":
+        compat["requiresReasoningContentOnAssistantMessages"] = True
+    provider = dict(
+        apiKeyEnv="ART_LOCAL_KEY", api="openai-completions", baseURL=cfg["url"] + "/v1",
+        retryPolicy=dict(mode="normal", maxRetries=0), reasoning=effort, compat=compat,
+        models=[dict(id=cfg["model"], reasoningEfforts={effort: effort})],
+    )
+    if cfg.get("image"):
+        provider["models"][0]["input"] = ["text", "image"]
     # Keep the native session, agent loop and compaction. Only expose the lab MCP endpoint.
     profile = [dict(id=plugin, disabled=True) for plugin in (
         "llm-deepseek", "tool-fs", "persistent-bash", "persistent-pwsh", "terminal-bash", "terminal-pwsh", "pty",
@@ -27,14 +44,14 @@ def zero(source, home, cfg, env):
     config = home / ".zeroclaw"
     config.mkdir()
     env["ZEROCLAW_CONFIG_DIR"] = str(config)
-    if cfg.get("native_events", "default") != "default":
-        env["RUST_LOG"] = "info"
     (config / "config.toml").write_text(f"""schema_version = 4
 [providers.models.custom.edge]
 api_key = "local"
 uri = "{cfg['url']}/v1"
 model = {json.dumps(cfg['model'])}
 native_tools = true
+vision = {str(bool(cfg.get("image"))).lower()}
+tool_result_image_policy = "relocate"
 
 [agents.edge]
 enabled = true
@@ -58,11 +75,8 @@ url = "{cfg.get('tool_url', cfg['url'])}/mcp"
 [mcp_bundles.edge]
 servers = ["edge"]
 """)
-    if cfg.get("native_events") == "detailed":
-        with (config / "config.toml").open("a") as out:
-            out.write('\n[observability]\nlog_llm_request_payload = "full"\n')
     # The single-message CLI has no delta channel. The REPL does.
-    return [source / "target/release/zeroclaw", "agent", "-a", "edge", "-v"]
+    return [source / "target/release/zeroclaw", "agent", "-a", "edge"]
 
 
 def pico(source, home, cfg, env):
@@ -90,5 +104,5 @@ def pico(source, home, cfg, env):
                      "web", "web_fetch", "write_file"):
             settings["tools"][name] = dict(enabled=False)
     (config / "config.json").write_text(json.dumps(settings))
-    (home / "client.json").write_text(json.dumps(dict(token=token, port=port, prompt=cfg["prompt"])))
+    (home / "client.json").write_text(json.dumps(dict(token=token, port=port, prompt=cfg["prompt"], image=cfg.get("image"))))
     return [source / "build/picoclaw-linux-amd64", "gateway", "--host", "127.0.0.1"]

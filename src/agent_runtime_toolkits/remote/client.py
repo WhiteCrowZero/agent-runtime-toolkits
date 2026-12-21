@@ -4,7 +4,6 @@ import base64
 import hashlib
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -26,7 +25,7 @@ def script(path, cwd, env, command, stdin="/dev/null"):
     args = ["env", "-i", *(k + "=" + v for k, v in env.items()), *map(str, command)]
     path.write_text(
         f"cd {shlex.quote(str(cwd))} || exit 125\nexec {shlex.join(args)}"
-        f" <{shlex.quote(str(stdin))} >{shlex.quote(str(path.with_suffix('.log')))} 2>&1\n"
+        f" <{shlex.quote(str(stdin))} >/dev/null 2>&1\n"
     )
 
 
@@ -41,7 +40,10 @@ def launch(state, item):
     stdin = "/dev/null"
     if name == "zeroclaw":
         stdin = home / "input"
-        stdin.write_text(cfg["prompt"] + "\n/exit\n")
+        prompt = " ".join(cfg["prompt"].splitlines())
+        if image := cfg.get("image"):
+            prompt += f" [IMAGE:data:{image['mimeType']};base64,{image['data']}]"
+        stdin.write_text(prompt + "\n/exit\n")
     if state.get("idle_seconds"):
         os.mkfifo(home / "gate", 0o600)
         if name == "zeroclaw":
@@ -141,8 +143,6 @@ def collect(state):
         "meter": meter,
         "node": state["node"],
         "runtime": state["runtime"],
-        "events": [],
-        "default_events": [],
         "clock_end": node(),
         "control": state["control"],
     }
@@ -151,71 +151,6 @@ def collect(state):
     for name in ("fast.bin", "detail.raw"):
         if (folder / name).is_file():
             evidence[name] = base64.b64encode((folder / name).read_bytes()).decode()
-    home = folder / "home"
-    for file in [
-        home / "milestones.json",
-        home / "session.jsonl",
-        *home.glob(".zeroclaw/**/runtime-trace.jsonl"),
-        *home.glob(".picoclaw/**/sessions/*.jsonl"),
-        *home.glob("workspace/**/sessions/*.jsonl"),
-        *home.glob(".dsh/**/sessions/**/*.jsonl"),
-    ]:
-        if file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to(home):
-            continue
-        if file.name == "milestones.json":
-            evidence["events"] = json.loads(file.read_bytes())
-        else:
-            for line in file.read_bytes().splitlines()[:4096]:
-                try:
-                    entry = json.loads(line)
-                    if not isinstance(entry, dict):
-                        continue
-                    if entry.get("message") in ("llm_request", "llm_response", "tool_call", "tool_result"):
-                        entry["type"] = entry["message"]
-                    if file.name == "runtime-trace.jsonl":
-                        if "type" not in entry:
-                            continue
-                        for k in (
-                            "turn_id",
-                            "iteration",
-                            "duration_ms",
-                            "prompt_tokens",
-                            "completion_tokens",
-                        ):
-                            if k in entry.get("attributes", {}):
-                                entry[k] = entry["attributes"][k]
-                    evidence["default_events"].append(
-                        {
-                            k: entry[k]
-                            for k in (
-                                "type",
-                                "timestamp",
-                                "role",
-                                "id",
-                                "seq",
-                                "ts",
-                                "trace_id",
-                                "@timestamp",
-                                "turn_id",
-                                "iteration",
-                                "duration_ms",
-                                "prompt_tokens",
-                                "completion_tokens",
-                            )
-                            if k in entry
-                        }
-                    )
-                except ValueError:
-                    continue
-    log = (folder / "agent.log").read_text(errors="replace")
-    if state["harness"] in ("zeroclaw", "picoclaw"):
-        evidence["log_markers"] = re.findall(
-            r"\b(?:llm_request|llm_response|tool_call|tool_result|agent\.llm\.\w+)\b", log
-        )
-    if meter["exit_code"] or meter["driver_status"]:
-        evidence["error_tail"] = re.sub(
-            r"(?:https?://|token[=:])\S+|[a-f0-9]{40,}", "[redacted]", log[-1200:]
-        )
     return evidence
 
 
@@ -345,7 +280,7 @@ def run(args, argv):
         ):
             continue
         response = request(address.removesuffix("/v1") + "/v1/capabilities")
-        if response["role"] != role or response["version"] != 6 or response["mode"] != cfg["base"]["mode"]:
+        if response["role"] != role or response["version"] != 7 or response["mode"] != cfg["base"]["mode"]:
             raise ConfigError("Remote capability mismatch")
     print("Output label:", body["label"], flush=True)
     start = request(url + "/v1/batches", "POST", body, cfg["control_key"])

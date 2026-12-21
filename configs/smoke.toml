@@ -1,4 +1,7 @@
 [experiment]
+mode = "benchmark"
+trials = 1
+seed = 42
 # 总共vm_host（虚拟机与wsl）、local_http（本机同一环境）、physical_remote（独立物理机环境）三种模式
 deployment = "vm_host"
 control_url = "http://192.168.136.1:18400"
@@ -6,19 +9,21 @@ allow_http = true
 # 实验控制服务的认证密钥文件（和模型key不同）
 control_key_file = ".runtime/remote-v6.key"
 harnesses = "all"
-workloads = "all"
+workloads = ["simuhome", "alfworld-visual"]
 model = "fixture"
 order = "serial"
 
 # 模拟模型配置
 [models.fixture]
 mode = "fixed_sse"
+vision = true
 gateway_url = "http://192.168.136.1:18500/v1"
 fixture_url = "http://192.168.136.1:18501/v1"
 
 # 真实模型配置
 [models.real]
 mode = "live"
+vision = true
 gateway_url = "http://192.168.136.1:18500/v1"
 protocol_env = "MODEL_PROTOCOL"
 name_env = "MODEL_NAME"
@@ -26,17 +31,25 @@ base_url_env = "MODEL_BASE_URL"
 key_selector_env = "MODEL_API_KEY_ENV"
 
 [workloads.simuhome]
+task_set = "snapshot"
+evaluation = "native"
 base_url = "http://192.168.136.1:18101"
-tasks = [1]
+tasks = ["qt3_feasible_seed_1"]
 [workloads.tau2-bench]
+task_set = "three_domain_test"
+evaluation = "native"
 base_url = "http://192.168.136.1:18102"
-tasks = [1]
+tasks = ["retail/5"]
 [workloads.alfworld-visual]
+task_set = "visual_eval"
+evaluation = "native"
 base_url = "http://192.168.136.1:18103"
-tasks = [1]
+tasks = ["valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790"]
 [workloads.assetopsbench]
+task_set = "suite_open"
+evaluation = "native"
 base_url = "http://192.168.136.1:18104"
-tasks = [1]
+tasks = ["1"]
 
 [collection]
 harness_interval_ms = 200
@@ -44,7 +57,6 @@ detail_interval_ms = 2000
 server_metrics = true
 server_interval_ms = 2000
 edge_profile = "full"
-native_events = "milestones"
 overhead_limit_pct = 5
 
 [model_trace]

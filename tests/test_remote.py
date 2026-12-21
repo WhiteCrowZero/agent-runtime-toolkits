@@ -12,7 +12,29 @@ from agent_runtime_toolkits.remote.evidence import chain, decode_detail
 from agent_runtime_toolkits.remote.plan import plan, provider, selected, settings, validate_url
 from agent_runtime_toolkits.remote.server import Session
 from agent_runtime_toolkits.remote.stream import Events
-from agent_runtime_toolkits.remote.timeline import align, windows
+from agent_runtime_toolkits.remote.timeline import windows
+
+
+def synthetic_catalog(base, tasks=("A/01", "A/02", "A/03")):
+    catalogs = {
+        w: dict(
+            ids=list(tasks),
+            blocked=[],
+            requires=[],
+            source="/tmp",
+            entry="test",
+            task_set=base["task_sets"][w],
+        )
+        for w in base["workloads"]
+    }
+    scenes = {
+        w + "/" + task: dict(
+            task=task, split="test", missing=[], online=False, judge=False, data_sha256="mock"
+        )
+        for w in catalogs
+        for task in tasks
+    }
+    return dict(base, catalogs=catalogs, scenes=scenes)
 
 
 class RemotePlan(unittest.TestCase):
@@ -35,16 +57,19 @@ class RemotePlan(unittest.TestCase):
 
     def test_complete_unique_and_secret_free(self):
         cfg = settings(self.args, server=True)
-        doc = plan(cfg["base"], {})
-        self.assertEqual(len(set(map(tuple, doc["cases"].values()))), 72)
+        doc = plan(synthetic_catalog(cfg["base"], ["A/001", "中文"]), {})
+        self.assertEqual(len(set(map(tuple, doc["cases"].values()))), 48)
         self.assertNotIn(cfg["control_key"], json.dumps(doc))
         self.assertEqual(provider(cfg, Path("/does-not-exist")), (None, None))
 
     def test_subset_and_duplicates(self):
         base = settings(self.args, server=True)["base"]
-        base["tasks"]["simuhome"] = [2]
+        base = synthetic_catalog(base)
+        base["tasks"]["simuhome"] = ["A/02"]
         doc = plan(base, dict(harness=["pi", "dsh"], workload=["simuhome", "tau2-bench"]))
         self.assertEqual(doc["count"], 8)
+        self.assertEqual(doc["dsh"], dict(profile="sdk-minimal", reasoning_effort="high", thinking_format="openai"))
+        self.assertNotIn("dsh", plan(base, dict(harness=["pi"])))
         for invalid in ([], [3, 3], [True], [1.0], ["all", 1], [4]):
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
                 selected(invalid, (1, 2, 3))
@@ -101,13 +126,58 @@ class Observation(unittest.TestCase):
         session = Session.__new__(Session)
         session.action, session.id = "look", "abc"
         session.worker = Mock()
-        session.worker.call.return_value = dict(ok=True)
+        session.worker.exchange.return_value = dict(ok=True)
         session.seen, session.tools = {}, []
         one = session.call({"action": "look"}, "x")
         self.assertEqual(session.call({"action": "look"}, "x"), one)
         with self.assertRaises(ValueError):
             session.call({"action": "edit"}, "x")
-        session.worker.call.assert_called_once_with("look")
+        session.worker.exchange.assert_called_once_with(op="step", action="look")
+
+    def test_mcp_visual_result_is_structured_and_replayable(self):
+        session = Session.__new__(Session)
+        session.worker = Mock()
+        image = dict(type="image", mimeType="image/png", data="YWJj")
+        session.worker.exchange.return_value = dict(ok=True, observation=dict(image=image, feedback="ok"))
+        session.seen, session.tools, session.id = {}, [], "run"
+        body = dict(method="tools/call", id=3, params=dict(name="workload", arguments=dict(action="look")))
+        reply, status = session.mcp(body)
+        self.assertEqual(status, 200)
+        text, frame = reply["result"]["content"]
+        self.assertEqual(frame, image)
+        self.assertNotIn(image["data"], text["text"])
+        visible = json.loads(text["text"])
+        self.assertEqual(visible["observation"], {"feedback": "ok"})
+        self.assertEqual(visible["receipt"], session.tools[0]["receipt"])
+        self.assertEqual(session.tools[0]["observation"]["image"], image)
+        self.assertEqual(session.mcp(body), (reply, status))
+        session.worker.exchange.assert_called_once()
+
+    def test_image_must_follow_feedback(self):
+        from agent_runtime_toolkits.remote.evidence import assess
+
+        image = dict(type="image_url", image_url={"url": "data:image/png;base64,YWJj"})
+        messages = [dict(role="user", content=[image]), dict(role="tool", content="receipt-1")]
+        req = dict(request_id="r", input=dict(messages=messages), ok=True, dropped_bytes=0)
+        tool = dict(receipt="receipt-1", tool_call_id="x", feedback_request="r", observation={"image": {}})
+        args = (dict(model_trace=dict(route="gateway", gateway_capture=True)), {}, [req], [tool], [], [])
+        self.assertIn("visual_feedback", assess(*args)["collection_issues"])
+        messages.append(dict(role="user", content=[image]))
+        self.assertNotIn("visual_feedback", assess(*args)["collection_issues"])
+
+    def test_edge_ignores_session_logs_and_markers(self):
+        from agent_runtime_toolkits.remote.client import collect
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / "home"
+            home.mkdir()
+            (root / "meter.json").write_text('{"exit_code":1,"verified":false}')
+            (home / "milestones.json").write_text("invalid")
+            (home / "session.jsonl").write_text('{"type":"turn"}')
+            (root / "agent.log").write_text("agent.llm.tool_call")
+            edge = collect(dict(folder=folder, id="run", parent=None, scope={}, node={}, runtime={}, control={}))
+            self.assertFalse({"events", "default_events", "log_markers", "error_tail"} & edge.keys())
 
     def test_ambiguous_matching_does_not_guess(self):
         tools = [dict(receipt="r", action="look", start_ns=5, end_ns=7, native_id=None)]
@@ -125,16 +195,8 @@ class Observation(unittest.TestCase):
 
     def test_segments_without_filling_gap(self):
         points = [dict(t_mono_ns=i * 10**8, cpu_us=i * 100000, memory_bytes=4) for i in (0, 2, 9, 11)]
-        events = align(
-            "oh-my-pi",
-            dict(
-                events=[{"mono_ns": 135, "utc_ms": 2100}],
-                node={"utc_ns": 10**9, "mono_ns": 0, "sync_error_ns": None},
-            ),
-            points,
-        )
-        self.assertEqual(events[0]["edge_ns"], 1100000000)
-        a, b = windows(points, 200, events)
+        a, b = windows(points, 200)
+        self.assertNotIn("events", a)
         self.assertEqual((a["covered_ns"], b["covered_ns"]), (300000000, 100000000))
         self.assertEqual(b["mean_cores"], 1)
 
@@ -167,6 +229,7 @@ class Proxy(unittest.TestCase):
         self.response.status = 200
         self.run = SimpleNamespace(
             id="one",
+            h="pi",
             model="cap-model",
             tool="cap-tool",
             fixture="cap-fixture",
@@ -207,6 +270,53 @@ class Proxy(unittest.TestCase):
         self.assertEqual(row["response_bytes"], len(self.first + self.last))
         self.assertEqual(row["usage_source"], "missing")
 
+    def test_gateway_checks_initial_image_for_every_harness(self):
+        from agent_runtime_toolkits.edge.runner import HARNESSES
+        from agent_runtime_toolkits.edge.native import dsh_settings
+
+        self.run.initial_image = {"data": "YWJj"}
+        self.run.plan["dsh"] = dsh_settings()
+        self.raw = json.dumps(dict(json.loads(self.raw), reasoning_effort="high")).encode()
+        for name in HARNESSES:
+            self.run.h = name
+            with self.subTest(harness=name), self.assertRaisesRegex(ValueError, "visual observation"):
+                self.send()
+        self.conn.request.assert_not_called()
+
+    def test_openhands_native_auxiliary_json_never_becomes_an_answer(self):
+        from agent_runtime_toolkits.remote.server import agent_trace
+
+        self.run.h = "openhands"
+        self.raw = json.dumps(dict(json.loads(self.raw), stream=False)).encode()
+        with self.assertRaisesRegex(ValueError, "stream mode"):
+            self.send()
+        self.raw = json.dumps(dict(model="demo", messages=[], stream=False)).encode()
+        self.headers.replace_header("Content-Type", "application/json")
+        body = dict(choices=[dict(message={"content": "summary"}, finish_reason="stop")])
+        self.response.read1.side_effect = [json.dumps(body).encode(), b""]
+        row = self.send()
+        self.assertTrue(row["ok"])
+        self.assertEqual(self.conn.request.call_args.args[2], self.raw)
+        self.assertNotIn("first_content_ns", row)
+        self.assertEqual(agent_trace([row]), dict(answer=None, turns=[]))
+
+    def test_dsh_checks_reasoning_before_forwarding(self):
+        from agent_runtime_toolkits.edge.native import dsh_settings
+
+        self.run.h = "dsh"
+        self.run.plan["dsh"] = dsh_settings("deepseek")
+        with self.assertRaisesRegex(ConfigError, "reasoning effort"):
+            self.send()
+        body = dict(json.loads(self.raw), reasoning_effort="high")
+        self.raw = json.dumps(body).encode()
+        with self.assertRaisesRegex(ConfigError, "thinking"):
+            self.send()
+        self.conn.request.assert_not_called()
+        self.raw = json.dumps(dict(body, thinking={"type": "enabled"})).encode()
+        self.response.read1.side_effect = [self.first + self.last, b""]
+        self.assertTrue(self.send()["ok"])
+        self.assertEqual(self.conn.request.call_args.args[2], self.raw)
+
     def test_503_only_sdk_retries(self):
         self.response.status = 503
         self.response.read1.side_effect = [b"unavailable", b""]
@@ -243,6 +353,18 @@ class Proxy(unittest.TestCase):
 
 
 class Controls(unittest.TestCase):
+    def test_sampling_controls_have_no_harness_hooks(self):
+        from agent_runtime_toolkits.remote.calibration import configure
+
+        base = dict(mode="fixed_sse", collection={}, model_trace={})
+        for group, profile in (("S0", "off"), ("S1", "core"), ("S2", "full")):
+            result = configure(base, group)
+            self.assertEqual(result["collection"], {"edge_profile": profile})
+            self.assertEqual(result["model_trace"], dict(route="gateway", gateway_capture=True))
+        for group in ("G1", "G4"):
+            with self.assertRaises(ConfigError):
+                configure(base, group)
+
     def test_no_live_calibration(self):
         from agent_runtime_toolkits.remote.calibration import configure
 
@@ -256,7 +378,7 @@ class Controls(unittest.TestCase):
             case="one",
             archive_ok=True,
             verified=True,
-            task_checked=True,
+            execution_status="completed",
             tools=1,
             cpu_us=1000,
             kernel_peak_bytes=10000,
@@ -296,7 +418,7 @@ class RemoteIntegration(unittest.TestCase):
         )
         text = text.replace("vm_host", "local_http").replace('workloads = "all"', 'workloads = ["simuhome"]')
         text = text.replace("server_metrics = true", "server_metrics = false")
-        text = text.replace("runs/remote-v6", str(self.root))
+        text = text.replace("runs/run-all", str(self.root))
         ports = {}
         servers = {}
         for name, port in (("control", 18400), ("simuhome", 18101), ("model", 18500), ("fixture", 18501)):
@@ -306,11 +428,13 @@ class RemoteIntegration(unittest.TestCase):
             servers[name] = listener
             text = text.replace(f"192.168.136.1:{port}", f"127.0.0.1:{listener.server_port}")
         config.write_text(text)
-        args = SimpleNamespace(model=None, live=False, env_file=None, config=config)
-        self.enterContext(patch.object(server, "freeze", return_value={"simuhome/1": {"task": "a"}}))
+        args = SimpleNamespace(model=None, live=False, env_file=None, config=config, allow_user_model=False)
+        self.enterContext(
+            patch.object(server, "freeze", side_effect=lambda root, base, ws, env: synthetic_catalog(base))
+        )
         worker = self.enterContext(patch.object(server, "Worker")).return_value
-        worker.action = "look"
-        worker.call.return_value = dict(ok=True, start_ns=1, end_ns=2, observation="fixture")
+        worker.spec = dict(task="A/01", description="inspect", fixture="look", prompt="go", image=None)
+        worker.exchange.return_value = dict(ok=True, start_ns=1, end_ns=2, observation="fixture")
         host = server.Host(args)
         host.ports = ports
         for name, listener in servers.items():
@@ -323,7 +447,14 @@ class RemoteIntegration(unittest.TestCase):
         self.control = lambda route, method="POST", body=None, headers=None: request(
             host.local("control") + route, method, body, self.key, headers
         )
-        self.body = dict(base=host.cfg["base"], harness=["pi"], task=[1], label="sample", preview=False)
+        self.body = dict(
+            base=host.cfg["base"],
+            harness=["pi"],
+            workload=["simuhome"],
+            task=["A/01"],
+            label="sample",
+            preview=False,
+        )
 
     def test_auth_preview_and_idempotent_upload(self):
         from agent_runtime_toolkits.remote.plan import request, digest
@@ -347,7 +478,7 @@ class RemoteIntegration(unittest.TestCase):
         url = item["cfg"]["tool_url"] + "/v1/tools/call"
         one = request(url, "POST", dict(action="look", id="one"))
         self.assertEqual(one, request(url, "POST", dict(action="look", id="one")))
-        self.worker.call.assert_called_once()
+        self.worker.exchange.assert_called_once()
         with self.assertRaises(ConfigError):
             request(item["cfg"]["url"] + "/v1/tools/call", "POST", dict(action="look"))
         uid = item["run_id"]
@@ -363,7 +494,13 @@ class RemoteIntegration(unittest.TestCase):
         with self.assertRaises(ConfigError):
             request(url, "POST", dict(action="look"))
         folder = self.root / "sample"
-        opts = SimpleNamespace(require_all=False, require_grid=False, require_cgroup=False)
+        opts = SimpleNamespace(
+            require_all=False,
+            require_grid=False,
+            require_cgroup=False,
+            scores_root=None,
+            evaluation_group=None,
+        )
         self.assertEqual(report(folder, opts)["verified_archives"], 1)
         (folder / row["reference"] / "tools.jsonl").unlink()
         self.assertEqual(report(folder, opts)["statuses"], {"archive": 1})

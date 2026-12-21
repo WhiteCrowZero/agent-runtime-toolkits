@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
 from uuid import uuid4
 
+from ..config import ConfigError
 from ..edge.gateway import encode, fixed
 from .plan import digest
 
@@ -79,17 +80,58 @@ class Events:
         self.row.update(text="".join(self.text), calls=list(self.calls.values()))
 
 
+def auxiliary(run, body):
+    # The native OpenHands condenser sends a tool-free JSON completion.
+    return run.h == "openhands" and not body.get("tools") and body.get("stream", False) is False
+
+
 def fixture(handler, run, body):
+    if auxiliary(run, body):
+        return handler.reply({
+            "id": "chatcmpl-local", "object": "chat.completion", "model": body["model"],
+            "created": 0, "choices": [{"index": 0, "finish_reason": "stop",
+                                      "message": {"role": "assistant", "content": "Summary"}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
+        })
     final = any("receipt" in str(m) and re.search(r"[a-f0-9]{32}", str(m)) for m in body["messages"])
     chunks = fixed(body, run.action, final)
     raw = b"".join(b"data: " + encode(c) + b"\n\n" for c in chunks) + b"data: [DONE]\n\n"
     handler.reply(raw, kind="text/event-stream")
 
 
+def has_image(messages, receipt=None):
+    """Check the actual wire content, including images relocated after a tool message."""
+    found = receipt is None
+    for msg in messages:
+        content = msg.get("content")
+        if not found:
+            found = receipt in str(content)
+        if found and isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict) or part.get("type") != "image_url":
+                    continue
+                image = part.get("image_url")
+                if isinstance(image, dict) and re.match(r"data:image/[^;]+;base64,.+", image.get("url") or ""):
+                    return True
+    return False
+
+
 def relay(handler, run, raw, body):
     model, secret = run.host.provider
-    if body.get("stream") is not True or body.get("model") != run.plan["model"]:
+    plain = auxiliary(run, body)
+    if (not plain and body.get("stream") is not True) or body.get("model") != run.plan["model"]:
         raise ValueError("Unexpected model or stream mode")
+    if run.h == "dsh":
+        settings = run.plan["dsh"]
+        if body.get("reasoning_effort") != settings["reasoning_effort"]:
+            raise ConfigError("DSH reasoning effort mismatch")
+        if settings["thinking_format"] in ("deepseek", "zai"):
+            thinking = body.get("thinking")
+            if not isinstance(thinking, dict) or thinking.get("type") != "enabled":
+                raise ConfigError("DSH thinking must be enabled")
+    if getattr(run, "initial_image", None) and not run.requests:
+        if not has_image(body["messages"]):
+            raise ValueError("Initial visual observation was not transmitted")
     fingerprint = digest(raw)
     previous = run.requests[-1] if run.requests else {}
     retry = previous.get("fingerprint") == fingerprint and not previous.get("ok")
@@ -99,6 +141,7 @@ def relay(handler, run, raw, body):
     if attempt > 4 or run.host.paused:
         return handler.reply({"error": "upstream paused"}, 409)
     row = {
+        "role": "auxiliary" if plain else "agent",
         "request_id": uuid4().hex,
         "session_id": run.id,
         "fingerprint": fingerprint,
@@ -119,11 +162,13 @@ def relay(handler, run, raw, body):
     if capture:
         row["input"] = body
     url = urlsplit(model.base_url if model else run.host.local("fixture") + "/" + run.fixture + "/v1")
-    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    expected = "application/json" if plain else "text/event-stream"
+    headers = {"Content-Type": "application/json", "Accept": expected}
     if model:
         headers["Authorization"] = "Bearer " + secret
     blocks = queue.Queue(128)
-    observer = threading.Thread(target=Events(row).consume, args=(blocks,)) if capture else None
+    payload = bytearray()
+    observer = threading.Thread(target=Events(row).consume, args=(blocks,)) if capture and not plain else None
     if observer:
         observer.start()
     if not run.connection:
@@ -163,7 +208,9 @@ def relay(handler, run, raw, body):
                 blocks=row["blocks"] + 1,
                 response_bytes=row["response_bytes"] + len(block),
             )
-            if capture and response.status == 200:
+            if plain and capture and response.status == 200:
+                payload.extend(block)
+            elif capture and response.status == 200:
                 try:
                     blocks.put_nowait((block, received, written))
                 except queue.Full:
@@ -184,13 +231,23 @@ def relay(handler, run, raw, body):
         if observer:
             blocks.put(None)
             observer.join()
+        if plain and capture and row.get("status") == 200:
+            try:
+                data = json.loads(payload)
+                choice = data["choices"][0]
+                row.update(text=choice["message"]["content"], finish_reason=choice["finish_reason"],
+                           usage=data.get("usage"))
+            except (ValueError, KeyError, IndexError, TypeError):
+                row["error"] = "json_parse"
         row["ok"] = bool(
             row.get("status") == 200
             and not row.get("error")
             and not row["dropped_bytes"]
-            and row.get("content_type") == "text/event-stream"
+            and row.get("content_type") == expected
             and (
-                not capture or (row.get("done") and row.get("first_content_ns") and row.get("finish_reason"))
+                not capture or (row.get("finish_reason") and (
+                    row.get("text") if plain else row.get("done") and row.get("first_content_ns")
+                ))
             )
         )
         run.host.any_success |= row["ok"]

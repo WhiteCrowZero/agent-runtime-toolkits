@@ -96,7 +96,6 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 | `server_metrics` | true | `true` 采集宿主机服务指标，`false` 关闭这部分采集，不影响虚拟机采样级别。 |
 | `server_interval_ms` | 2000 | 宿主机采样间隔。即使关闭服务端采集，也保留合法整数。 |
 | `edge_profile` | `"full"` | `"full"` 轻量和详细采样，`"core"` 仅轻量，`"off"` 关闭这两类采样。 |
-| `native_events` | `"milestones"` | `"milestones"` 记录关键节点，`"default"` 使用默认行为，`"detailed"` 追踪更多事件。具体覆盖取决于 Harness。 |
 | `overhead_limit_pct` | 5 | 当前只接受 5。表示额外开销的验收目标，不会限制 CPU 使用率，也不代表已经通过验收。 |
 
 例如观察启动峰值，在原 `[collection]` 中改为 `harness_interval_ms = 100`，详细采样仍保持 2000。若研究短命子进程，可单独尝试 `detail_interval_ms = 500`。比较不同 Harness 时保持同一套间隔，并记录变更。
@@ -110,7 +109,7 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 | `retry_owner` | `"sdk"` | 只接受 `"sdk"`。客户端负责重试，网关不再追加重试。 |
 | `max_extra_attempts` | 3 | 只接受 3，表示约定的额外尝试次数上限。实际重试行为取决于 SDK。 |
 
-**普通实验和真实模型保持 full、milestones、gateway、true 这四项组合。** 任意一项偏离，直接加载 TOML 时都要求模拟模式且 `[calibration]` 下显式设置 `fixture_only = true`。做对照时更方便的办法是保留原配置，在模拟 edge 命令加 `--control S0`、`S1` 或 `S2`。S0 关闭采样，S1 仅轻量，两者用默认事件。S2 完整采样并记录关键事件，因此 S1 与 S2 的差异还包含事件设置变化。其他对照组见 [calibration.py](../src/agent_runtime_toolkits/remote/calibration.py)。
+普通实验和真实模型使用 `edge_profile = "full"`、`route = "gateway"` 和 `gateway_capture = true`。旧配置需在两端删除 `collection.native_events`。修改这三项仅用于固定响应校准，直接修改 TOML 时需设置 `calibration.fixture_only = true`。固定响应模式也可用 `--control S0`、`S1` 或 `S2` 选择关闭、核心或完整采样。其他对照组见 [calibration.py](../src/agent_runtime_toolkits/remote/calibration.py)。
 
 ## 5. 目录与网络部署
 

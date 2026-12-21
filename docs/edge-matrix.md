@@ -1,4 +1,4 @@
-# Edge v6 两端部署与运行
+# Edge v7 两端部署与运行
 
 [A 端](../src/agent_runtime_toolkits/remote/client.py)运行原生 Harness、必要驱动和独立采集器。[B 端](../src/agent_runtime_toolkits/remote/server.py)管理计划、模型 Gateway、固定 SSE 服务和四个 Workload 服务。当前版本的 B 端由同一进程启动不同的 HTTP 监听器，环境在各自的解释器中运行。控制、工具、模型走不同路由。尚未验证将各服务拆到多台物理服务器。
 
@@ -13,9 +13,9 @@ mkdir -p .runtime
 
 - A 的 `deployment.edge.harness_root` 下准备六个外部项目。检查 `node -v`，本次使用 Node 24。另需 C 编译器、Linux procfs、cgroup v2。具体入口见[接入指南](harness-integration.md)。
 - B 的 `deployment.server.workload_root` 下准备四个外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。可复用 Mesa 着色器缓存，每题仍创建独立 HOME 和仿真环境。
-- 实验清单中的 Harness、Workload 可设为 `"all"` 或唯一标识列表。每个 Workload 的 tasks 为 `"all"` 或非空子集，如 `[1, 3]`。CLI 只能选清单允许的项。服务启动时会检查清单中所有选定的 Workload。只部署部分环境时，修改两端的清单。
+- 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["retail/5", "retail/9"]`。命令行只能进一步缩小范围。A 不读取题库。B 按请求枚举所选 Workload。
 - `vm_host` 表示 VM 与宿主机。A 拒绝本机、回环和通配地址。`local_http` 供同机独立端口调试。仅受控网络显式开启 `allow_http`。HTTPS 需在 B 前配置 TLS 终止和客户端信任，禁用流缓冲及路径日志。授权路由仅在对应任务有效。
-- 默认 A 请求 systemd 用户委派。也可指定 `ART_CGROUP_PARENT` 为可写的现有委派父组，预先开启 cpu、memory、pids，完整 I/O 需要 io。缺 io 时记录降级。若用户树没有 io，可在管理员授权下使用下文的临时系统服务。WSL 无委派时仅允许 `local_http` 固定模式显式传 `--diagnostic-root-pid` 做功能诊断，v6 此时没有组采样，复核不能通过 `--require-cgroup`。
+- 默认 A 请求 systemd 用户委派。也可指定 `ART_CGROUP_PARENT` 为可写的现有委派父组，预先开启 cpu、memory、pids，完整 I/O 需要 io。缺 io 时记录降级。若用户树没有 io，可在管理员授权下使用下文的临时系统服务。WSL 无委派时仅允许 `local_http` 固定模式显式传 `--diagnostic-root-pid` 做功能诊断，v7 此时没有组采样，复核不能通过 `--require-cgroup`。
 
 ### Windows + WSL
 
@@ -39,41 +39,43 @@ echo 0 > "$ART_CGROUP_PARENT/observer/cgroup.procs"
 echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 ```
 
-## 固定响应
+## 计划与运行
 
-先在 B 启动服务。服务就绪后到 A 预览。预览只请求展开的计划，不创建会话。
+两端配置都使用 `experiment.mode = "benchmark"`。默认 `trials = 1`，第一个 trial 使用 `seed`，后续逐次加一。SimuHome 初态使用原生 episode 内的 seed。每个任务的具体限制由原生协议及显式运行参数决定。
+
+| Workload | task_set | 运行要求 |
+|---|---|---|
+| SimuHome | `snapshot` | 加载 `data/benchmark/*.json`。每题独立启动本地模拟器，使用上游工具。未配置付费向量检索，工具列表不含 get_cluster_doc |
+| τ²-Bench | `three_domain_test`、`text_nontrain` | 英文半双工。后者含三域 test、telecom 非训练扩展、banking_knowledge 和 intake scaffolded。B 需另开用户模型 |
+| ALFWorld Visual | `visual_eval` | valid_seen、valid_unseen 视觉筛选。六个 Harness 均已接入视觉输入，需要支持图片的模型、X11 及本地 Unity。真实模型确认支持图片后，两端均设 `models.real.vision = true` |
+| AssetOpsBench | `suite_all`、`suite_open` | B 需 Docker 和本机已有的 `couchdb:3.5`。每题临时创建独立数据库，使用上游加载器、只读工单、IoT 和部分 TSFM 工具。完整包另行提供，公开三题只用于接入验证 |
 
 ```bash
-# B
-xvfb-run -a .venv/bin/art serve --config configs/remote.toml
-# A
+# B，使用视觉任务时加 xvfb-run -a
+.venv/bin/art serve --config configs/remote.toml
+# A，完整计划预览会列出缺失和不支持项
 .venv/bin/art edge --config configs/remote.toml --plan-only
-.venv/bin/art edge --config configs/remote.toml --harness pi picoclaw --workload simuhome tau2-bench --task 1 2 --output part
-.venv/bin/art edge --config configs/remote.toml --task 1 --output grid
-.venv/bin/art edge --config configs/remote.toml --output fixed
+.venv/bin/art edge --config configs/remote.toml --harness pi --workload simuhome --task qt3_feasible_seed_1 --output one
 # B
-.venv/bin/art edge-report runs/remote-v6/fixed --require-plan --require-all --require-cgroup --details
+.venv/bin/art evaluate runs/run-all/one --plan-only
+.venv/bin/art evaluate runs/run-all/one --missing-only --aggregate
+.venv/bin/art edge-report runs/run-all/one --require-plan --details
 ```
 
-新批次可省略 `--output`，此时使用 Edge 本地时间 `YYYYMMDD-HHMMSS`。例如 `art edge --config configs/smoke.toml` 打印 `Output label: 20261221-153020`，若服务端配置 `output_root = "runs/server-smoke"`，则归档到 `runs/server-smoke/20261221-153020/`。显式指定的批次名优先。同秒重名不会覆盖已有目录，请换一个名称。`--resume` 必须用 `--output` 指定原批次名。
-
-默认清单下，以上三批分别是 8、24、72 项。每个标签只用一次。固定模式允许 `--resume` 复核同标签、同配置和相同顺序的计划并补跑失败或缺证据项。之前的索引和 run 目录保留。运行中断后先确认服务没有活动租约，必要时重启同配置的固定服务。不要将 v5 数据混入 v6。
+未指定 `--output` 时使用 A 当地时间，格式为 `YYYYMMDD-HHMMSS`。同名批次不会覆盖。固定模式可用同一选题和 `--output one --resume` 复核冻结计划并重跑缺项、执行失败或归档损坏项。单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认只选 SimuHome 一道原生题，沿用同一评分契约。
 
 ## 费用和失败处理
 
-在 B 参照 [.env.example](../.env.example) 配置 `MODEL_PROTOCOL`、`MODEL_BASE_URL`、`MODEL_NAME`、`MODEL_API_KEY_ENV` 和它指向的变量。环境变量优先于显式指定的文件。仅 B 的 Gateway 读取供应商密钥。URL 使用 HTTPS API 基础地址，禁止附带凭据、查询参数或完整请求路径。不同模型段可分别指定环境变量名。
+- Agent 模型在 B 参照 [.env.example](../.env.example) 配置。使用真实模型时 B 在 `serve` 后追加 `--model real --live --env-file .env`，A 在 `edge` 后追加 `--model real --live`。使用新输出标签。401、403、404 或首次成功前的 400 会暂停派发。真实模式不自动续跑。上传中断可在同一服务存活时用原配置及 `--upload-only runs/spool/对应目录` 补传。
+- τ² 用户模拟器需 B 在 `serve` 后显式追加 `--allow-user-model --env-file .env`。读取 `ART_USER_API_KEY` 和可选的 `ART_USER_MODEL`、`ART_USER_BASE_URL`，缺省模型由上游按域选择。即便 Agent 使用固定 SSE，开启用户模拟器也可能计费。
+- Judge 只由 B 的 `evaluate --allow-judge --env-file .env` 授权，读取 `ART_JUDGE_API_KEY` 和可选的 `ART_JUDGE_BASE_URL`。SimuHome 另需 `ART_JUDGE_MODELS` 提供三个逗号分隔的模型名。AssetOpsBench 若原生选择 llm_judge 则提供一个且遵守上游自评限制。τ² 沿用原生语义和断言 Judge 配置。分别用不同文件或 `--run-id` 选中相应运行。用量缺失时费用未知。
+- A 可设 `--timeout` 限制单题执行时间。B 默认租约 1800 秒，上游读取超时 120 秒，控制连接超时 180 秒。服务重启后在途会话无法继续。不要将这些限制解释为上游任务规则。
 
-固定响应复核完毕后，停止 B 上的旧服务。以下命令**会请求付费服务**。单题可多轮，72 项不等于 72 次 API 请求。没有默认任务预算和步数上限。按需传 `--timeout 秒数` 保护 A 的执行窗口。B 默认会话租约为 1800 秒，单次上游网络读取超时 120 秒，控制连接超时 180 秒。这些均非 benchmark 的任务限制。
+## 评分和复核
 
-```bash
-# B
-xvfb-run -a .venv/bin/art serve --config configs/remote.toml --model real --live --env-file .env
-# A
-.venv/bin/art edge --config configs/remote.toml --model real --live --output live
-# B
-.venv/bin/art edge-report runs/remote-v6/live --require-plan --require-all --require-cgroup --details
-```
+默认评分目录为批次目录的同级 `scores/<batch_id>/`。若移到其他位置，给 `evaluate` 和 `edge-report` 同时传 `--scores-root DIR`。离线评分只在可信的上游目录运行，默认 `--workload-root ../workloads`。运行和评分原件含受限任务信息，不应直接公开。
 
-真实模式没有固定响应兜底，也不支持整批续跑。401、403、404 或首个成功前的 400 会暂停后续派发，保留已开始的题目。SDK 的重试由客户端负责，网关不再追加重试。账单以供应商为准。缺用量时只给出已知部分。上传中断可在同一服务存活期间使用相同的配置、模型开关和 `--upload-only runs/spool/对应目录` 补传暂存包，不会重新请求模型。
-
-报告按计划计算，缺项、异常、采集缺失、功能通过和性能资格分别统计。`--require-all` 要求 72 个唯一三元组，`--require-grid` 要求清单内所有组合。即使 smoke 成功，也要单独查看 collection_complete 和 overhead_verified。
+- `--plan-only` 只列预期动作及 Judge 需求。默认执行策略与 `--missing-only` 相同，沿用已完成报告。缺授权的任务标记 blocked，补齐条件后可再次补缺。
+- `--retry-failed` 处理失败或受阻项。若 Judge 是否扣费不明，先核对供应商账单。确认需要再次请求才用 `--run-id ID --reevaluate`。每次重评创建新 ID。在线专用题只能重新发布已保存结果。
+- `--aggregate` 按计划成员生成独立原生汇总，缺题、缺 trial 或配置不一致时不给汇总。若有多组有效结果，用 `--evaluation-group HASH` 指定 `--details` 列出的 group。
+- `edge-report` 只读。默认每个计划位置取最后一次运行，保留原始尝试数。`--require-grid` 要求清单内所有组合，`--require-all` 还要求完整题集，`--require-cgroup` 要求控制组可验证。命令退出成功不代表题目成功或达到测量开销门槛。

@@ -17,6 +17,7 @@ import psutil
 from ..config import ConfigError
 from ..edge.gateway import encode
 from ..edge.model import _dotenv, load_model
+from ..edge.native import dsh_settings
 from ..edge.runner import HARNESSES, WORKLOADS
 
 
@@ -30,6 +31,7 @@ def selected(values, available):
     if (
         not isinstance(values, list)
         or not values
+        or not available
         or any(type(x) is not type(next(iter(available))) or x not in available for x in values)
         or len(set(values)) != len(values)
     ):
@@ -73,12 +75,13 @@ def settings(args, *, server=False):
         raise ConfigError("Gateway URL must end in /v1")
     trace = cfg["model_trace"]
     coll = cfg["collection"]
+    if "native_events" in coll:
+        raise ConfigError("Remove collection.native_events on both endpoints. Use Gateway capture.")
     if (
         trace["retry_owner"] != "sdk"
         or trace["max_extra_attempts"] != 3
         or trace["route"] not in ("gateway", "direct_fixture")
         or coll["edge_profile"] not in ("off", "core", "full")
-        or coll["native_events"] not in ("milestones", "default", "detailed")
         or coll["overhead_limit_pct"] != 5
         or any(
             type(coll[k]) is not int or not 1 <= coll[k] <= 60000
@@ -88,7 +91,6 @@ def settings(args, *, server=False):
         raise ConfigError("Unsupported collection or tracing configuration")
     calibration = (
         coll["edge_profile"] != "full"
-        or coll["native_events"] != "milestones"
         or not trace["gateway_capture"]
         or trace["route"] != "gateway"
     )
@@ -103,9 +105,22 @@ def settings(args, *, server=False):
         *(cfg["workloads"][w]["base_url"] for w in ws),
     ]:
         validate_url(url, exp, not server)
+    if exp.get("mode") != "benchmark" or any(cfg["workloads"][w].get("evaluation") != "native" for w in ws):
+        raise ConfigError("Require experiment.mode=benchmark and evaluation=native")
+    if (
+        type(exp.get("trials", 1)) is not int
+        or exp.get("trials", 1) < 1
+        or type(exp.get("seed", 42)) is not int
+    ):
+        raise ConfigError("Require positive trials and an integer seed")
     cfg["base"] = {
-        "layout_version": 6,
-        "protocol_version": 1,
+        "experiment_mode": "benchmark",
+        "trials": exp.get("trials", 1),
+        "seed": exp.get("seed", 42),
+        "vision": model.get("vision") is True,
+        "task_sets": {w: cfg["workloads"][w].get("task_set") for w in ws},
+        "layout_version": 7,
+        "protocol_version": 2,
         "sampler": "native_c",
         "network_scope": "application_and_host",
         "trajectory": "redacted",
@@ -120,7 +135,7 @@ def settings(args, *, server=False):
         | {"model": model["gateway_url"], "control": exp["control_url"]},
         "harnesses": hs,
         "workloads": ws,
-        "tasks": {w: selected(cfg["workloads"][w]["tasks"], (1, 2, 3)) for w in ws},
+        "tasks": {w: cfg["workloads"][w]["tasks"] for w in ws},
     }
     key = Path(exp["control_key_file"]).read_text().strip()
     if not re.fullmatch("[a-zA-Z0-9_-]{32,128}", key):
@@ -129,7 +144,7 @@ def settings(args, *, server=False):
     return cfg
 
 
-def plan(base, body):
+def plan(base, body, *, model_protocol="openai"):
     if any(body.get(k) == [] for k in ("harness", "workload", "task")):
         raise ConfigError("Empty selection")
     hs = selected(body.get("harness") or "all", base["harnesses"])
@@ -142,19 +157,71 @@ def plan(base, body):
         or any(h not in ("zeroclaw", "picoclaw") for h in hs)
     ):
         raise ConfigError("Idle probes require S/G controls and a supported REPL or gateway")
-    cases = {}
+    cases, trials, coverage, chosen = {}, {}, {}, {}
+    blocked = 0
+    for w in ws:
+        ids = selected(base["tasks"][w], base["catalogs"][w]["ids"])
+        chosen[w] = selected(body.get("task") or "all", ids)
     for h in hs:
+        coverage[h] = {}
         for w in ws:
-            for n in selected(body.get("task") or "all", base["tasks"][w]):
-                cases[f"{len(cases) + 1:03}-{h}-{w}-{n}"] = [h, w, n]
-    return dict(
+            catalog = base["catalogs"][w]
+            reasons = list(catalog["blocked"])
+            if "image" in catalog["requires"] and not base["vision"]:
+                reasons.append("model lacks vision")
+            stats = coverage[h][w] = dict(
+                candidates=len(catalog["ids"]),
+                selected=len(chosen[w]),
+                missing={},
+                unsupported={},
+                executable=[],
+                scorable=[],
+                judge=[],
+                completed=0,
+            )
+            for task in chosen[w]:
+                scene = base["scenes"][w + "/" + task]
+                if scene["missing"]:
+                    stats["missing"][task] = scene["missing"]
+                elif reasons or scene.get("unsupported"):
+                    stats["unsupported"][task] = reasons + scene.get("unsupported", [])
+                else:
+                    stats["executable"].append(task)
+                    stats["scorable"].append(task)
+                    if scene["judge"]:
+                        stats["judge"].append(task)
+                for trial in range(1, base["trials"] + 1):
+                    case = f"{len(cases) + 1:06}-{h}-{digest(encode([w, task, trial]))[:16]}"
+                    cases[case] = [h, w, task]
+                    trials[case] = {"trial": trial, "seed": base["seed"] + trial - 1}
+                    if scene["missing"] or reasons or scene.get("unsupported"):
+                        blocked += 1
+    frozen = dict(
         base,
         cases=cases,
+        mcp_clients={h: "adapter" if h == "pi" else "native" for h in hs},
         count=len(cases),
-        **({"idle_seconds": idle} if idle else {}),
+        trials_by_case=trials,
+        coverage=coverage,
+        blocked=blocked,
+        executable=len(cases) - blocked,
         timeout_s=body.get("timeout_s"),
         selection={"harness": hs, "workload": ws, "task": body.get("task")},
     )
+    if "dsh" in hs:
+        frozen["dsh"] = dsh_settings(model_protocol)
+    if idle:
+        frozen["idle_seconds"] = idle
+    frozen["plan_sha256"] = digest(encode(frozen))
+    return frozen
+
+
+def verify_plan(doc):
+    if doc["layout_version"] != 7 or not re.fullmatch("[0-9a-f]{32}", doc["batch_id"]):
+        raise ConfigError("Expected native layout v7")
+    raw = {k: v for k, v in doc.items() if k not in ("plan_sha256", "batch_id")}
+    if digest(encode(raw)) != doc["plan_sha256"]:
+        raise ConfigError("Frozen plan digest mismatch")
 
 
 def provider(cfg, file):

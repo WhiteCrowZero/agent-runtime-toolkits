@@ -1,5 +1,5 @@
 // The SDK client and its runtime child inherit the same Harness resource group.
-import {readFileSync, writeFileSync} from "node:fs";
+import {readFileSync} from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 
@@ -10,19 +10,12 @@ const cfg = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
 const harness = new DeepSeekHarness({
     dshBin: join(source, "apps/cli/lib/bin.js"), dshHome: process.env.DSH_HOME,
     profile, patches: [join(home, "profile.yml")], cwd: home, processCwd: home,
-    provider: "edge", model: cfg.model,
+    provider: "edge", model: cfg.model, reasoningEffort: cfg.dsh.reasoning_effort,
 });
 try {
-    const result = await harness.run(cfg.prompt);
-    if (cfg.native_events && cfg.native_events !== "default") {
-        const events = result.events.slice(0, 2048).map(e => ({
-            type: e.type, seq: e.seq, timestamp: e.timestamp, id: e.id, time: e.time,
-        }));
-        events.push({type: "drops", count: result.events.length - events.length});
-        writeFileSync(join(home, "milestones.json"), JSON.stringify(events));
-    }
-    const reason = result.events.findLast(e => e.type === "turn/end")?.data.reason;
-    if (reason?.kind !== "completed") throw new Error(JSON.stringify(reason));
+    const input = cfg.image ? [{type: "text", text: cfg.prompt}, cfg.image] : cfg.prompt;
+    const {finishReason} = await harness.run(input);
+    if (finishReason !== "completed") throw new Error(String(finishReason));
 } finally {
     await harness.close();
 }

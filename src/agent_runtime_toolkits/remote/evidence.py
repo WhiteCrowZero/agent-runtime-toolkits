@@ -9,10 +9,10 @@ import struct
 from collections import Counter
 
 from ..edge.gateway import encode
-from ..edge.runner import HARNESSES, WORKLOADS
-from .plan import digest
-from .plan import plan as expand
-from .timeline import align, windows
+from .plan import digest, verify_plan
+from ..workloads.base import read
+from .stream import has_image
+from .timeline import windows
 
 
 def decode_detail(raw):
@@ -94,7 +94,7 @@ def chain(requests, tools):
 def assess(plan, edge, requests, tools, fast, details):
     scope, meter = edge.get("scope", {}), edge.get("meter", {})
     end = scope.get("end", {})
-    checks = []
+    checks = ["decode"] if edge.get("decode_error") else []
     if (
         not scope.get("verified")
         or scope.get("cleanup_errno")
@@ -117,50 +117,83 @@ def assess(plan, edge, requests, tools, fast, details):
         checks.append("system")
     if edge.get("observer", {}).get("cleanup_errno") or not edge.get("observer"):
         checks.append("observer")
-    if plan.get("native_required") and not (edge.get("events") or edge.get("default_events")):
-        checks.append("native_events")
-    if any(e.get("type") == "drops" and e.get("count") for e in edge.get("events", [])):
-        checks.append("native_drops")
     if not requests or not all(r.get("input") and not r["dropped_bytes"] for r in requests):
         checks.append("trace")
-    linked = bool(tools) and all(t.get("tool_call_id") and t.get("feedback_request") for t in tools)
+    linked = all(t.get("tool_call_id") and t.get("feedback_request") for t in tools)
     if not linked:
         checks.append("feedback")
+    if tools and plan["model_trace"].get("gateway_capture"):
+        by_id = {r["request_id"]: r for r in requests}
+        for tool in tools:
+            observation = tool.get("observation")
+            if isinstance(observation, dict) and isinstance(observation.get("image"), dict):
+                feedback = by_id.get(tool.get("feedback_request"), {})
+                if not has_image(feedback.get("input", {}).get("messages", []), tool["receipt"]):
+                    checks.append("visual_feedback")
+                    break
     status = edge.get("error")
     if not status and (meter.get("exit_code") != 0 or meter.get("driver_status") or meter.get("cancelled")):
         status = "execution"
-    if (
-        not status
-        and plan["calibration"]
-        and (plan["model_trace"]["route"] == "direct_fixture" or not plan["model_trace"]["gateway_capture"])
-    ):
-        status = "control" if tools and all(t["ok"] for t in tools) else "task"
+    direct = plan["model_trace"]["route"] == "direct_fixture"
     if meter.get("cancelled") == 14:
         status = "timeout"
-    elif requests and not requests[-1]["ok"]:
-        status = "model"
-    if not status and (not requests or not requests[-1]["ok"]):
-        status = "model"
-    if not status and (not tools or not all(t["ok"] for t in tools)):
-        status = "task"
-    if not status and not linked:
-        status = "feedback"
     if (
         not status
-        and plan["mode"] == "fixed_sse"
-        and (len(tools) != 1 or sum(r["ok"] for r in requests) != 2)
+        and not direct
+        and (not requests or (not requests[-1]["ok"] and not requests[-1].get("dropped_bytes")))
     ):
-        status = "fixture"
+        status = "model"
     return {
         "status": status or "ok",
-        "functional_pass": not status,
+        "execution_status": "failed" if status else "completed",
         "collection_complete": not checks,
+        "collection_status": "incomplete" if checks else "complete",
         "collection_issues": checks,
         "overhead_verified": False,
-        "benchmark_scored": False,
         "measurement_eligible": False,
-        "task_checked": bool(tools) and all(t["ok"] for t in tools),
     }
+
+
+def freeze_input(run, result):
+    from .server import agent_trace
+
+    folder = run.folder / "workload"
+    (folder / "native").mkdir(parents=True, exist_ok=True)
+    final = run.final
+    data = final.get("data", {})
+    raw = encode(data)
+    (folder / "native/input.json").write_bytes(raw)
+    (folder / "task.json").write_bytes(encode(dict(run.scene, prompt=run.prompt, image=run.initial_image)))
+    (folder / "episode.json").write_bytes(
+        encode(
+            dict(
+                history=final.get("history", []),
+                answer=agent_trace(run.requests)["answer"],
+                start_ns=final.get("start_ns"),
+                end_ns=final.get("end_ns"),
+            )
+        )
+    )
+    error = final.get("error")
+    if result["execution_status"] != "completed" and not data.get("online"):
+        error = "Execution interrupted: " + result["status"]
+    if run.plan["calibration"]:
+        error = "Calibration control"
+    index = dict(
+        schema_version=1,
+        workload=run.w,
+        task_id=run.n,
+        run_id=run.id,
+        batch_id=run.plan["batch_id"],
+        case_id=run.case,
+        mode="online" if run.scene["online"] else "offline",
+        judge=data.get("judge", run.scene["judge"]),
+        error=error,
+        files={"native/input.json": digest(raw)},
+        data_sha256=run.scene["data_sha256"],
+        evaluator=run.plan["catalogs"][run.w]["entry"],
+    )
+    (folder / "evaluation-input.json").write_bytes(encode(index))
 
 
 def write_lines(path, rows):
@@ -183,14 +216,24 @@ def seal(run, edge):
         fast = decode_fast(base64.b64decode(edge.pop("fast.bin", "")))
         details = list(decode_detail(base64.b64decode(edge.pop("detail.raw", ""))))
     except (ValueError, struct.error, KeyError, UnboundLocalError):
-        edge["error"] = "decode"
+        edge["decode_error"] = True
     chain(run.requests, run.tools)
     result = dict(
         case=run.case,
+        case_id=run.case,
+        batch_id=run.plan["batch_id"],
+        layout_version=7,
+        task_id=run.n,
+        workload=run.w,
+        harness=run.h,
+        split=run.scene["split"],
+        task_set=run.plan["task_sets"][run.w],
+        **run.plan["trials_by_case"][run.case],
         reference=run.case + "/" + run.id,
         run_id=run.id,
         **assess(run.plan, edge, run.requests, run.tools, fast, details),
     )
+    freeze_input(run, result)
     write_lines(resources / "light.jsonl", fast)
     write_lines(
         resources / "processes.jsonl",
@@ -204,10 +247,8 @@ def seal(run, edge):
     write_lines(remote / "network.jsonl", run.network)
     if edge.get("control"):
         write_lines(root / "observer/control.jsonl", [edge["control"]])
-    events = align(run.h, edge, fast)
-    write_lines(trace / "events.jsonl", events)
     write_lines(
-        resources / "seconds.jsonl", windows(fast, run.plan["collection"]["harness_interval_ms"], events)
+        resources / "seconds.jsonl", windows(fast, run.plan["collection"]["harness_interval_ms"])
     )
     write_lines(
         trace / "links.jsonl",
@@ -225,7 +266,7 @@ def seal(run, edge):
     (root / "config.resolved.json").write_bytes(
         encode(
             {
-                "plan_sha256": digest(encode(run.plan)),
+                "plan_sha256": run.plan["plan_sha256"],
                 "mode": run.plan["mode"],
                 "deployment": run.plan["deployment"],
                 "case": run.plan["cases"][run.case],
@@ -248,7 +289,9 @@ def seal(run, edge):
             if data != original:
                 path.write_bytes(data)
             files[str(path.relative_to(root))] = digest(data)
-    (root / "manifest.json").write_bytes(encode({"layout_version": 6, "files": files, "run_id": run.id}))
+    (root / "manifest.json").write_bytes(
+        encode({"layout_version": 7, "batch_id": run.plan["batch_id"], "files": files, "run_id": run.id})
+    )
     return result
 
 
@@ -261,7 +304,8 @@ def check_run(path, plan, item):
     result = {
         "case": case,
         "archive_ok": False,
-        "functional_pass": False,
+        "execution_status": "unknown",
+        "run_id": uid,
         "collection_complete": False,
         "status": "archive",
         "overhead_verified": False,
@@ -269,14 +313,20 @@ def check_run(path, plan, item):
     }
     try:
         if (
-            not re.fullmatch("[0-9]{3}-[a-z0-9-]+", case)
+            not re.fullmatch("[0-9]{6,}-[a-z0-9-]+", case)
             or not re.fullmatch("[0-9a-f]{32}", uid)
             or item["reference"] != case + "/" + uid
         ):
             return result
         root = path / case / uid
-        manifest = json.loads((root / "manifest.json").read_bytes())
-        if manifest["layout_version"] != 6 or manifest["run_id"] != uid:
+        if root.resolve() != path.resolve() / case / uid or any(p.is_symlink() for p in root.rglob("*")):
+            return result
+        manifest = read(root / "manifest.json")
+        if (
+            manifest["layout_version"] != 7
+            or manifest["run_id"] != uid
+            or manifest["batch_id"] != plan["batch_id"]
+        ):
             return result
         actual = {
             str(p.relative_to(root)): digest(p.read_bytes())
@@ -286,7 +336,21 @@ def check_run(path, plan, item):
         if manifest["files"] != actual or json.loads((root / "result.json").read_bytes()) != item:
             return result
         cfg = json.loads((root / "config.resolved.json").read_bytes())
-        if cfg["plan_sha256"] != digest(encode(plan)) or cfg["case"] != plan["cases"][case]:
+        if cfg["plan_sha256"] != plan["plan_sha256"] or cfg["case"] != plan["cases"][case]:
+            return result
+        h, w, task = cfg["case"]
+        if (
+            h not in plan["harnesses"]
+            or not re.fullmatch("[a-z0-9-]+", h)
+            or cfg["scene"] != plan["scenes"][w + "/" + task]
+        ):
+            return result
+        if (
+            [item["harness"], item["workload"], item["task_id"]] != cfg["case"]
+            or item["batch_id"] != plan["batch_id"]
+            or item["case_id"] != case
+            or any(item[k] != v for k, v in plan["trials_by_case"][case].items())
+        ):
             return result
         edge = json.loads((root / "observer/meter.json").read_bytes())
         resources = root / "instances" / cfg["case"][0] / "resources"
@@ -304,7 +368,7 @@ def check_run(path, plan, item):
             return result
         network = lines(root / "remote/network.jsonl")
         background = lines(root / "remote/system.jsonl")
-        seconds = windows(fast, plan["collection"]["harness_interval_ms"], [])
+        seconds = windows(fast, plan["collection"]["harness_interval_ms"])
         if plan.get("protocol_version"):
             if cfg["deployment"] != plan["deployment"] or cfg["mode"] != plan["mode"]:
                 return result
@@ -352,50 +416,72 @@ def check_run(path, plan, item):
 
 
 def report(path, args):
-    plan = json.loads((path / "plan.json").read_bytes())
+    from .evaluation import attach, score_folder, aggregates
+
+    plan = read(path / "plan.json")
+    verify_plan(plan)
     rows = lines(path / "batch.jsonl")
     items = {r["case"]: r for r in rows}
-    cases = [
-        check_run(path, plan, items[c]) if c in items else {"case": c, "status": "missing"}
-        for c in plan["cases"]
-    ]
-    count = len(cases)
-    passed = sum(bool(c.get("functional_pass")) for c in cases)
-    complete = sum(bool(c.get("collection_complete")) for c in cases)
-    from itertools import product
-
-    expected = set(product(HARNESSES, WORKLOADS, (1, 2, 3)))
-    triples = list(map(tuple, plan["cases"].values()))
-    coverage = {}
-    for case in cases:
-        h, w, n = plan["cases"][case["case"]]
-        coverage.setdefault(h, {}).setdefault(w, {})[str(n)] = case["status"]
-    statuses = Counter(c["status"] for c in cases)
-    unique = len(set(triples)) == count and set(triples) <= expected
-    if plan.get("selection"):
-        unique &= expand(plan, plan["selection"])["cases"] == plan["cases"]
-    ok = (
-        unique
-        and count > 0
-        and count == plan["count"] == len(rows) == passed == len(items)
-        and (not args.require_all or set(triples) == expected)
-        and (
-            not args.require_grid
-            or {x[:2] for x in triples} == set(product(plan["harnesses"], plan["workloads"]))
+    folder = score_folder(path, plan, args.scores_root)
+    cases, coverage = [], {}
+    for case, (h, w, n) in plan["cases"].items():
+        if case not in items:
+            record = {"case": case, "status": "missing", "evaluation_status": "not_started"}
+        else:
+            record = check_run(path, plan, items[case])
+            record["archive_status"] = "verified" if record["archive_ok"] else "invalid"
+            if record["archive_ok"]:
+                attach(path, folder, record, args.evaluation_group)
+            else:
+                record["evaluation_status"] = "blocked"
+        cases.append(record)
+        coverage.setdefault(h, {}).setdefault(w, {})[case] = dict(
+            task_id=n, status=record["status"], evaluation_status=record["evaluation_status"]
         )
+    count = len(cases)
+    complete = sum(bool(c.get("collection_complete")) for c in cases)
+    passed = sum(c.get("execution_status") == "completed" for c in cases)
+    statuses = Counter(c["status"] for c in cases)
+    evaluations = Counter(c["evaluation_status"] for c in cases)
+    full_grid = set(plan["selection"]["harness"]) == set(plan["harnesses"]) and set(
+        plan["selection"]["workload"]
+    ) == set(plan["workloads"])
+    all_tasks = full_grid and all(
+        stats["selected"] == stats["candidates"] for hw in plan["coverage"].values() for stats in hw.values()
+    )
+    unique_runs = len({r["run_id"] for r in rows}) == len(rows)
+    ok = (
+        unique_runs
+        and count > 0
+        and count == plan["count"] == passed == len(items)
+        and (not args.require_grid or full_grid)
+        and (not args.require_all or all_tasks)
         and (not args.require_cgroup or all(c.get("verified") for c in cases))
     )
     return {
         "ok": ok,
+        "batch_id": plan["batch_id"],
         "expected": count,
         "started": len(set(items) & set(plan["cases"])),
         "mode": plan["mode"],
         "model": plan["model"],
         "deployment": plan["deployment"],
-        "duplicate_index_rows": len(rows) - len(items),
         "extra_cases": sorted(set(items) - set(plan["cases"])),
-        "attempts": sum(1 for _ in path.glob("*/*/manifest.json")),
+        "attempts": len(rows),
+        "execution_completed": passed,
         "verified_archives": sum(bool(c.get("archive_ok")) for c in cases),
+        "evaluation_statuses": dict(evaluations),
+        "evaluation_completed": evaluations["completed"],
+        "evaluation_errors": evaluations["failed"],
+        "unsupported": evaluations["unsupported"],
+        "evaluation_attempts": sum(len(r.get("evaluations", [])) for r in cases),
+        "invalid_evaluations": sum(len(r.get("invalid_evaluations", [])) for r in cases),
+        "blocked": evaluations["blocked"],
+        "unscored": count - evaluations["completed"],
+        "comparable": sum(
+            c["evaluation_status"] == "completed" and c.get("collection_complete", False) for c in cases
+        ),
+        "aggregates": aggregates(folder, cases),
         "requests": sum(c.get("requests", 0) for c in cases),
         "tools": sum(c.get("tools", 0) for c in cases),
         "feedback": sum(c.get("feedback", 0) for c in cases),
@@ -409,7 +495,6 @@ def report(path, args):
         "failures": [c["case"] for c in cases if c["status"] not in ("ok", "missing")],
         "not_started": [c["case"] for c in cases if c["status"] == "missing"],
         "measurement_eligible": 0,
-        "functional_pass": passed,
         "collection_complete": complete,
         "overhead_verified": 0,
         "statuses": dict(statuses),
@@ -437,7 +522,6 @@ def metrics(edge, fast, details, req, network, system_rows, seconds):
         "time_weighted_bytes": total // covered if covered else None,
         "memory_covered_ns": covered,
         "pss_uss_observations": sum("pss_bytes" in p for p in processes),
-        "native_event_count": len(edge.get("events", [])) + len(edge.get("default_events", [])),
         "model_rounds": len({r["turn_id"] for r in req}),
         "model_http_status": [r.get("status") for r in req],
         "first_content_latency_ns": [

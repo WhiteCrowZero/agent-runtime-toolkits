@@ -4,16 +4,14 @@ import itertools
 
 from ..config import ConfigError
 
-# Edge sampling, native hooks, route, content recording.
+# Edge sampling, route, gateway recording. Direct access is fixture-only.
 CONTROLS = {
-    "S0": ("off", "default", "gateway", True),
-    "S1": ("core", "default", "gateway", True),
-    "S2": ("full", "milestones", "gateway", True),
-    "G0": ("off", "default", "direct_fixture", False),
-    "G1": ("off", "detailed", "direct_fixture", False),
-    "G2": ("off", "default", "gateway", True),
-    "G3": ("off", "default", "gateway", False),
-    "G4": ("off", "milestones", "gateway", True),
+    "S0": ("off", "gateway", True),
+    "S1": ("core", "gateway", True),
+    "S2": ("full", "gateway", True),
+    "G0": ("off", "direct_fixture", False),
+    "G2": ("off", "gateway", True),
+    "G3": ("off", "gateway", False),
 }
 
 
@@ -22,13 +20,12 @@ def configure(base, group):
         return base
     if base["mode"] != "fixed_sse" or group not in CONTROLS:
         raise ConfigError("Named controls require the fixed upstream")
-    sampling, hooks, route, capture = CONTROLS[group]
+    sampling, route, capture = CONTROLS[group]
     return dict(
         base,
         calibration=True,
         control_group=group,
-        native_required=hooks == "milestones",
-        collection=dict(base["collection"], edge_profile=sampling, native_events=hooks),
+        collection=dict(base["collection"], edge_profile=sampling),
         model_trace=dict(base["model_trace"], route=route, gateway_capture=capture),
     )
 
@@ -36,7 +33,7 @@ def configure(base, group):
 def compare(off, on):
     """One pair. Include only comparable, directly observed quantities."""
     if (
-        not all(r.get("archive_ok") and r.get("verified") and r.get("task_checked") for r in (off, on))
+        not all(r.get("archive_ok") and r.get("verified") and r.get("execution_status") == "completed" for r in (off, on))
         or any(off.get(k) != on.get(k) for k in ("case", "runtime", "tools"))
         or off.get("tools") != 1
     ):
