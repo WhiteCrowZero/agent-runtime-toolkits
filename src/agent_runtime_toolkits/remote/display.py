@@ -1,0 +1,59 @@
+"""Compact terminal view for edge-report."""
+
+from shutil import get_terminal_size
+from unicodedata import east_asian_width
+
+from ..config import ConfigError
+
+
+def _cell(value, width):
+    value = " ".join(str(value).split())
+    used = 0
+    for i, char in enumerate(value):
+        size = 2 if east_asian_width(char) in "WF" else 1
+        if used + size > width - (i < len(value) - 1):
+            return value[:i] + "…" + " " * (width - used - 1)
+        used += size
+    return value + " " * (width - used)
+
+
+def _issue(row):
+    return (row["status"] != "ok" or not row.get("collection_complete")
+            or row["evaluation_status"] in {"failed", "blocked", "unsupported"})
+
+
+def print_report(report, details, page):
+    width = min(120, get_terminal_size().columns)
+    judge = "returned" in report
+    rows = report["cases"]
+    pages = max(1, (len(rows) + 9) // 10)
+    if page > pages:
+        raise ConfigError(f"Page out of range (1–{pages})")
+    result = "通过" if report["ok"] else "未通过"
+    print(_cell(f"批次校验 {result}  {report['mode']}  {report['batch_id']}", width).rstrip())
+    if judge:
+        print("需 Judge {llm_judge_cases}  真实判定 {llm_judge_decisions}  本次选中 {returned}".format(**report))
+    else:
+        print("计划 {expected}  执行完成 {execution_completed}  异常 {bad}  缺失 {missing}".format(
+            **report, bad=len(report["failures"]), missing=len(report["not_started"])))
+        print("归档有效 {verified_archives}  采集完整 {collection_complete}  评分完成 {evaluation_completed}  "
+              "评分失败 {evaluation_errors}  可比较 {comparable}".format(**report))
+        if not details:
+            return
+        rows = sorted(rows, key=_issue, reverse=True)
+    if not rows:
+        return
+
+    def line(harness, workload, task, run, score):
+        cells = zip((harness, workload, task, run, score), (13, 14, max(8, width - 55), 11, 13))
+        print(" ".join(_cell(value, size) for value, size in cells).rstrip())
+
+    line("Harness", "Workload", "Trial / task", "Run", "Score")
+    for row in rows[(page - 1) * 10:page * 10]:
+        run = row.get("status") or row.get("execution_status") or "-"
+        if run == "ok" and not row.get("collection_complete"):
+            run = "incomplete"
+        line(row["harness"], row["workload"], f"{row['trial']} / {row['task_id']}", run, row["evaluation_status"])
+    if pages > 1:
+        hint = f"  下一页 --page {page + 1}" if page < pages else ""
+        print(f"第 {page}/{pages} 页，共 {len(rows)} 项{hint}")

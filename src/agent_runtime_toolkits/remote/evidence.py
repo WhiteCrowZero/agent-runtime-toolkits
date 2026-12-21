@@ -4,6 +4,7 @@ import base64
 import io
 import itertools
 import json
+import random
 import re
 import struct
 from collections import Counter
@@ -226,6 +227,7 @@ def seal(run, edge):
         workload=run.w,
         harness=run.h,
         split=run.scene["split"],
+        requires_llm_judge=run.scene["judge"],
         task_set=run.plan["task_sets"][run.w],
         **run.plan["trials_by_case"][run.case],
         reference=run.case + "/" + run.id,
@@ -414,6 +416,61 @@ def check_run(path, plan, item):
         return result
 
 
+def real_judge_decision(mode, record):
+    """A selected score must contain a decision. A configured judge alone is insufficient."""
+    judge = record.get("judge")
+    if (mode != "live" or not record["requires_llm_judge"] or not judge or judge.get("simulated")
+            or record["evaluation_status"] != "completed" or not record.get("archive_ok")):
+        return False
+    metrics = record["native_metrics"]
+    if record["workload"] == "simuhome":
+        votes = metrics.get("judge") or []
+        return len(votes) == 3 and all(v in ("A", "B") for v in votes)
+    if record["workload"] == "tau2-bench":
+        return bool(metrics.get("nl_assertions")) or any(
+            str(check.get("justification", "")).startswith("[llm_judge]")
+            for check in metrics.get("communicate_checks") or []
+        )
+    if record["workload"] == "assetopsbench":
+        score = metrics.get("score") or {}
+        return score.get("scorer") in ("self_judge", "llm_judge") and bool(score.get("details"))
+    return False
+
+
+def judge_review(report, path, args):
+    """Keep batch validation intact. Sampling is read-only and uses the selected score per case."""
+    from .evaluation import score_folder
+
+    out = {k: report[k] for k in ("ok", "batch_id", "mode", "llm_judge_tasks", "llm_judge_cases",
+                                  "llm_judge_decisions")}
+    scores = score_folder(path, report, args.scores_root)
+    rows = [r for r in report["cases"] if r["requires_llm_judge"]]
+    if args.sample is not None:
+        pool = [r for r in rows if r["llm_judge_decision"]]
+        rows = random.Random(args.seed).sample(pool, min(len(pool), args.sample))
+        out.update(sample_requested=args.sample, seed=args.seed)
+    out["cases"] = []
+    for row in rows:
+        item = {k: row.get(k) for k in (
+            "case", "workload", "task_id", "harness", "trial", "run_id", "evaluation_id",
+            "execution_status", "evaluation_status", "requires_llm_judge", "llm_judge_decision", "judge",
+        )}
+        if row.get("archive_ok"):
+            folder = path.resolve() / row["reference"] / "workload"
+            item.update(task_file=str(folder / "task.json"), episode_file=str(folder / "episode.json"),
+                        input_file=str(folder / "native/input.json"))
+            if args.sample or args.details:
+                item.update(prompt=read(folder / "task.json").get("prompt"),
+                            answer=read(folder / "episode.json").get("answer"))
+            if row.get("evaluation_id"):
+                item["score_file"] = str(scores / row["run_id"] / row["evaluation_id"] / "report.json")
+                if args.sample or args.details:
+                    item["native_metrics"] = row["native_metrics"]
+        out["cases"].append(item)
+    out["returned"] = len(rows)
+    return out
+
+
 def report(path, args):
     from .evaluation import attach, score_folder, aggregates
 
@@ -433,9 +490,14 @@ def report(path, args):
                 attach(path, folder, record, args.evaluation_group)
             else:
                 record["evaluation_status"] = "blocked"
+        # The frozen task criterion survives early termination, missing attempts and regrading.
+        record.update(harness=h, workload=w, task_id=n, trial=plan["trials_by_case"][case]["trial"],
+                      requires_llm_judge=plan["scenes"][w + "/" + n]["judge"])
+        record["llm_judge_decision"] = real_judge_decision(plan["mode"], record)
         cases.append(record)
         coverage.setdefault(h, {}).setdefault(w, {})[case] = dict(
-            task_id=n, status=record["status"], evaluation_status=record["evaluation_status"]
+            task_id=n, status=record["status"], evaluation_status=record["evaluation_status"],
+            requires_llm_judge=record["requires_llm_judge"], llm_judge_decision=record["llm_judge_decision"],
         )
     count = len(cases)
     complete = sum(bool(c.get("collection_complete")) for c in cases)
@@ -471,6 +533,11 @@ def report(path, args):
         "verified_archives": sum(bool(c.get("archive_ok")) for c in cases),
         "evaluation_statuses": dict(evaluations),
         "evaluation_completed": evaluations["completed"],
+        "llm_judge_tasks": len({(c["workload"], c["task_id"]) for c in cases if c["requires_llm_judge"]}),
+        "llm_judge_cases": sum(c["requires_llm_judge"] for c in cases),
+        "llm_judge_decisions": sum(c["llm_judge_decision"] for c in cases),
+        "simulated_judges": sum(bool(c.get("judge", {}).get("simulated")) for c in cases),
+        "self_judged": sum(bool(c.get("judge", {}).get("self_judging")) for c in cases),
         "evaluation_errors": evaluations["failed"],
         "unsupported": evaluations["unsupported"],
         "evaluation_attempts": sum(len(r.get("evaluations", [])) for r in cases),
@@ -478,7 +545,8 @@ def report(path, args):
         "blocked": evaluations["blocked"],
         "unscored": count - evaluations["completed"],
         "comparable": sum(
-            c["evaluation_status"] == "completed" and c.get("collection_complete", False) for c in cases
+            c["evaluation_status"] == "completed" and c.get("collection_complete", False)
+            and not c.get("judge", {}).get("simulated", False) for c in cases
         ),
         "aggregates": aggregates(folder, cases),
         "requests": sum(c.get("requests", 0) for c in cases),

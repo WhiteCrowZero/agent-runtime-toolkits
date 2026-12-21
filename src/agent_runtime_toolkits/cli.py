@@ -27,7 +27,7 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     serve.add_argument("--config", type=Path, required=True)
     serve.add_argument("--model")
     serve.add_argument("--live", action="store_true")
-    serve.add_argument("--env-file", type=Path)
+    serve.add_argument("--env-file", type=Path, help="Override the project root .env file")
 
     evaluate = commands.add_parser("evaluate", help="Publish or replay native evaluations on the server")
     evaluate.add_argument("batch", type=Path)
@@ -35,7 +35,7 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     evaluate.add_argument("--run-id", action="append", help="Only these run IDs (repeatable)")
     evaluate.add_argument("--workload-root", type=Path, default=Path("../workloads"))
     evaluate.add_argument("--plan-only", action="store_true")
-    evaluate.add_argument("--env-file", type=Path)
+    evaluate.add_argument("--env-file", type=Path, help="Override the project root .env file")
     evaluate.add_argument("--aggregate", action="store_true", help="Also build native group reports")
     evaluate.add_argument("--evaluation-group")
     policy = evaluate.add_mutually_exclusive_group()
@@ -52,7 +52,12 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     summary.add_argument("--require-cgroup", action="store_true", help="Require verified cgroup v2 counters")
     summary.add_argument("--scores-root", type=Path)
     summary.add_argument("--evaluation-group")
-    summary.add_argument("--details", action="store_true")
+    summary.add_argument("--details", action="store_true", help="Show 10 cases per page, issues first")
+    summary.add_argument("--page", type=int, help="Show page N of cases (implies --details)")
+    summary.add_argument("--json", action="store_true", help="Use original JSON output (all pages)")
+    summary.add_argument("--judge-only", action="store_true", help="List cases with LLM grading criteria")
+    summary.add_argument("--sample", type=int, help="Randomly inspect N completed real Judge decisions")
+    summary.add_argument("--seed", type=int, help="Reproduce a Judge sample from the same batch")
 
     doctor = commands.add_parser("doctor", help="Report capabilities and optionally verify Docker limits")
     doctor.add_argument("--probe", action="store_true", help="Run an isolated Docker limits probe")
@@ -109,12 +114,27 @@ def main(argv: list[str] | None = None, *, short: bool = False) -> int:
                        or any(r["status"] in issues for r in result["aggregates"])))
         if args.command == "edge-report":
             from .remote.evidence import report as verify_remote
+            if args.sample is not None and args.sample < 1:
+                raise ConfigError("--sample must be positive")
+            if args.seed is not None and args.sample is None:
+                raise ConfigError("--seed requires --sample")
             if len(args.paths) != 1:
                 raise ConfigError("Verify one native batch at a time")
+            if args.page is not None:
+                if args.page < 1 or args.json:
+                    raise ConfigError("--page requires a positive number and text output")
+                args.details = True
             report = verify_remote(args.paths[0], args)
-            if not args.details:
-                report.pop("cases")
-            _print_json(report)
+            if args.judge_only or args.sample is not None:
+                from .remote.evidence import judge_review
+                report = judge_review(report, args.paths[0], args)
+            if args.json:
+                if not args.details and "returned" not in report:
+                    report.pop("cases")
+                _print_json(report)
+            else:
+                from .remote.display import print_report
+                print_report(report, args.details, args.page or 1)
             return 0 if report["ok"] else 1
         elif args.command == "recover":
             _print_json({"apply": args.apply, "runs": recover(args.data_root, apply=args.apply)})

@@ -18,7 +18,7 @@ Linux 边缘端 A 运行 Harness，服务端 B 运行 Workload、模型网关和
 .venv/bin/art edge-report runs/run-all/one --details
 ```
 
-`tasks = "all"` 展开所选原生清单。默认全量目标包含需要视觉、用户模拟器和独立场景包的任务。缺材料或能力不足会阻止派发，可先用 `--plan-only` 查看原因。两端用 `--model real --live` 统一启用真实模型。独立评分继承批次模式，真实批次的用户模拟器和 Judge 也可能计费。见[费用和失败处理](docs/edge-matrix.md#费用和失败处理)。
+`tasks = "all"` 展开所选原生清单。默认全量目标包含需要视觉、用户模拟器和独立场景包的任务。缺材料或能力不足会阻止派发，可先用 `--plan-only` 查看原因。两端用 `--model real --live` 统一启用真实模型。用户模拟器和离线 Judge 统一复用 Agent 的模型、地址及密钥。模拟批次使用本地固定回复，真实批次三个角色均可能计费。见[费用和失败处理](docs/edge-matrix.md#费用和失败处理)。
 
 在线原生结果在环境关闭前获取。离线评分、补评和汇总由 B 的 `art evaluate` 完成。报告按来源核对，区分执行、采集、归档、评分状态和性能测量资格。v5/v6 历史归档不再由当前命令读取。独立 Runtime Viewer 本次未更新。
 

@@ -3,6 +3,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+from agent_runtime_toolkits.remote import plan
 
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.edge.model import load_model
@@ -24,6 +27,20 @@ class ModelConfigTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.path = self.root / ".env"
+
+    @patch.dict("os.environ", {}, clear=True)
+    def test_provider_env_precedence(self):
+        (self.root / "pyproject.toml").touch()
+        self.path.write_text(ENV)
+        other = self.root / "custom.env"
+        other.write_text(ENV.replace("test-secret", "custom"))
+        with patch.object(plan, "PROJECT_ROOT", self.root):
+            self.assertEqual(plan.resolve_provider({}, None)[1], "test-secret")
+            self.assertEqual(plan.resolve_provider({}, other)[1], "custom")
+            with patch.dict("os.environ", LAB_KEY="system"):
+                self.assertEqual(plan.resolve_provider({}, None)[1], "system")
+            with self.assertRaises(ConfigError):
+                plan.resolve_provider({}, self.root / "missing")
 
     def load(self, extra):
         self.path.write_text(ENV + extra)

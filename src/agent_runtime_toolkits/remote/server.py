@@ -1,7 +1,6 @@
 """Serial host controller, separate HTTP listeners and short-lived per-role capabilities."""
 
 import json
-import os
 import re
 import secrets
 import subprocess
@@ -17,12 +16,11 @@ from ..collectors.system import system_sample
 from ..config import ConfigError
 from ..edge.gateway import encode
 from ..edge.runner import SCHEMA
-from ..edge.model import _dotenv
 from . import stream
 from .calibration import configure
 from .evidence import check_run, seal
 from .evaluation import publish_online
-from .plan import node, plan, preview_summary, provider, request, settings, selected
+from .plan import model_env, node, plan, preview_summary, provider, request, settings, selected
 from .scenes import Worker, freeze
 
 
@@ -153,6 +151,7 @@ class Session:
             run_id=self.id,
             harness=run.h,
             model=host.plan["model"],
+            model_mode=host.plan["mode"],
             lease_seconds=host.server.get("lease_seconds", 1800),
             **host.plan["trials_by_case"][run.case],
         )
@@ -239,30 +238,26 @@ class Host:
         self.cfg = cfg = settings(args, server=True)
         self.server = cfg["deployment"]["server"]
         self.provider = provider(cfg, args.env_file)
-        model, _ = self.provider
+        model, api_key = self.provider
         self.base = dict(
             cfg["base"],
             model=model.name if model else "gpt-4o",
             price_source=model.price_source if model else None,
         )
+        if model:
+            profile = cfg["models"][self.base["profile"]]
+            self.base["provider_env"] = {
+                k: profile[k] for k in ("name_env", "protocol_env", "base_url_env", "key_selector_env") if k in profile
+            }
+            self.base["provider_url"] = model.base_url
+            self.base["provider_protocol"] = model.protocol
         self.user_env = {}
-        if self.base["mode"] == "fixed_sse":
-            self.user_env = {"ART_USER_FIXTURE": "1"}
+        if model is None:
             self.base["user_model"] = "fixture"
         elif "tau2-bench" in self.base["workloads"]:
-            values = (_dotenv(args.env_file) if args.env_file else {}) | os.environ
-            if values.get("ART_USER_API_KEY"):
-                self.user_env["OPENAI_API_KEY"] = values["ART_USER_API_KEY"]
-            if values.get("ART_USER_MODEL"):
-                self.user_env["ART_USER_MODEL"] = values["ART_USER_MODEL"]
-            if values.get("ART_USER_BASE_URL"):
-                if not values["ART_USER_BASE_URL"].startswith("https://") or any(
-                    c in values["ART_USER_BASE_URL"] for c in "@?#"
-                ):
-                    raise ConfigError("Invalid ART_USER_BASE_URL")
-                self.base["user_base_url"] = values["ART_USER_BASE_URL"]
-                self.user_env["OPENAI_API_BASE"] = values["ART_USER_BASE_URL"]
-            self.base["user_model"] = values.get("ART_USER_MODEL", "upstream default")
+            self.base["user_model"] = model.name
+            # Only the simulator worker receives these. Keep credentials out of the plan.
+            self.user_env = model_env(model, api_key)
         self.key = cfg["control_key"]
         self.service_key = secrets.token_hex(32)
         self.ports = {
@@ -288,7 +283,7 @@ class Host:
             for name in workloads:
                 allowed = tasks[name]
                 tasks[name] = requested if allowed in ("all", ["all"]) else selected(requested, allowed)
-        base = freeze(Path(self.server["workload_root"]).resolve(), dict(self.base, tasks=tasks), workloads, self.user_env)
+        base = freeze(Path(self.server["workload_root"]).resolve(), dict(self.base, tasks=tasks), workloads, {})
         model = self.provider[0]
         frozen = plan(
             configure(base, body.get("control_group")), body,

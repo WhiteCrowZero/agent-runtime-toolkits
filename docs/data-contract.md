@@ -37,9 +37,17 @@
 
 合法的 `false`、`0`、部分得分和空值原样保留。评分 completed 表示评测器返回可用结果。上游识别的错误哨兵保留在失败报告。模式不支持、缺凭据、缺输入或无法核验来源标为 blocked，不填默认分。仅在同组内按完成时间和 evaluation_id 取最近有效报告，跨组需指定。汇总保存在 `_aggregate/<evaluation_id>`，以有序的运行、评分、trial 关联，不复制到单题。
 
+模型评分继承批次模式。真实模式使用 Agent 的模型、地址和凭据，评分标记 `judge.self_judging = true`。模拟评测器标记 `type = fixture` 和 `judge.simulated = true`，固定判定不代表任务成绩。规则判定和环境计分不受模型切换影响。
+
+### LLM 判分和人工抽查
+
+`requires_llm_judge` 来自冻结的题目规则 `scene.judge`，随新批次写入 `batch.jsonl` 和 `result.json`。复核旧版 v7 批次时按计划恢复。运行后的 `evaluation-input.json` 中 `judge` 表示这次评分准备走的分支，可能因提前结束而改变。
+
+`edge-report` 的 `llm_judge_tasks` 按 Workload 和任务 ID 去重，`llm_judge_cases` 按计划项计数。`llm_judge_decisions` 是可抽查的真实判定项数，每项标记 `llm_judge_decision`。证据包括 SimuHome 三张有效选票、τ² 非空自然语言断言判定或语义检查依据、AssetOpsBench 模型评分细项。一次运行多张票只计一项。该标记不能用来推算模型请求量或费用。
+
 ### 上游入口
 
 - ALFWorld 在关闭 Thor 前保存每步 get_results，使用记录序列调用 evaluate_vision_dagger，保留 res_points、res_gcs、res_steps 及官方平均值。环境结束后不可重新取状态。
 - SimuHome 通过注册表指定 evaluate。qt2 和 qt4 的 feasible 使用活动 client，其他分支冻结 episode、终态、工具与策略产物。原生 aggregate_results_for_dir 按组汇总。
 - τ² 将外部动作交给文本 Orchestrator，保存 Task、SimulationRun、TextRunConfig。离线 evaluate_simulation 使用 ALL、strict_replay 和原生 communicate_scoring。分域使用 compute_metrics，不生成官方多语言 benchmark frame 成绩。
-- AssetOpsBench 由 load_scenarios 解析题面与评分方式，单次用独立 PersistedTrajectory 调用 Evaluator.evaluate，核对 ScenarioResult，保留 EvalReport。分组调用 build_report。
+- AssetOpsBench 由 load_scenarios 解析题面与评分方式，规则题用 PersistedTrajectory 调用 Evaluator.evaluate。模型题直接使用 LLMJudgeScorer，真实批次标记 self_judged。两者均核对 ScenarioResult，保留 EvalReport。分组调用 build_report。

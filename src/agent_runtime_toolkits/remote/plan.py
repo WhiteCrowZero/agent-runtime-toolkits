@@ -217,6 +217,8 @@ def preview_summary(plan):
     summary["workloads"] = {}
     for name in plan["selection"]["workload"]:
         total = ready = 0
+        judge_tasks = {task for _, w, task in plan["cases"].values()
+                       if w == name and plan["scenes"][w + "/" + task]["judge"]}
         reasons = {}
         for workloads in plan["coverage"].values():
             stats = workloads[name]
@@ -233,7 +235,9 @@ def preview_summary(plan):
             details.append(f"{reason} [{sample}]{suffix}")
         if len(reasons) > 5:
             details.append(f"{len(reasons) - 5} more reasons")
-        summary["workloads"][name] = dict(total=total, ready=ready, blocked=total - ready, reasons=details)
+        summary["workloads"][name] = dict(
+            total=total, ready=ready, blocked=total - ready, llm_judge_tasks=len(judge_tasks), reasons=details
+        )
     return summary
 
 
@@ -245,7 +249,18 @@ def verify_plan(doc):
 def provider(cfg, file):
     if cfg["base"]["mode"] == "fixed_sse":
         return None, None
-    model = cfg["models"][cfg["base"]["profile"]]
+    return resolve_provider(cfg["models"][cfg["base"]["profile"]], file)
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+def resolve_provider(model, file):
+    if file is None:
+        # Only auto-load from a source checkout, never an installed package's lib directory.
+        default = PROJECT_ROOT / ".env"
+        if (PROJECT_ROOT / "pyproject.toml").is_file() and default.exists():
+            file = default
     values = (_dotenv(file) if file else {}) | os.environ
     for dest, source in [
         ("MODEL_NAME", "name"),
@@ -258,6 +273,11 @@ def provider(cfg, file):
     if not parsed.base_url.startswith("https://"):
         raise ConfigError("Provider requires HTTPS")
     return parsed, key
+
+
+def model_env(model, key):
+    """Credentials go only to the worker, never into its recorded inputs."""
+    return dict(OPENAI_API_KEY=key, OPENAI_API_BASE=model.base_url, OPENAI_BASE_URL=model.base_url)
 
 
 def node():

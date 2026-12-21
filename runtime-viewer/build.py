@@ -5,14 +5,10 @@ ROOT = Path(__file__).resolve().parent
 # Insert parent files first so their nested placeholders can be resolved.
 SOURCES = {
     "STYLE": "src/style.css",
-    "HELPSTYLE": "src/guide.css",
+    "DATA": "src/data.js",
     "APP": "src/app.js",
-    "WORKER": "src/worker.js",
-    "EVIDENCE": "src/evidence.js",
-    "WORKSPACE": "src/workspace.js",
-    "TRIAGE": "src/triage.js",
-    "SCORES": "src/scores.js",
-    "GUIDE": "src/guide.js",
+    "DETAIL": "src/detail.js",
+    "DEMO": "src/demo.js",
     "CHART": "vendor/echarts.min.js",
 }
 

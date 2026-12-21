@@ -10,7 +10,7 @@ allow_http = true
 control_key_file = ".runtime/remote-v6.key"
 harnesses = "all"
 workloads = "all"
-model = "fixture"
+model = "real"
 order = "serial"
 
 # 模拟模型配置
@@ -72,7 +72,7 @@ spool = "runs/spool"
 [deployment.server]
 workload_root = "../workloads"
 shader_cache = ".runtime/mesa"
-output_root = "runs/server-smoke-all"
+output_root = "runs/server-smoke-real"
 bind_address = "127.0.0.1"
 control_port = 17400
 model_port = 17500

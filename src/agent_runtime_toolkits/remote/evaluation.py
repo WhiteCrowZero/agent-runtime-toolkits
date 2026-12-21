@@ -4,17 +4,15 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 import fcntl
 import json
-import os
 import re
 import subprocess
 import time
 from uuid import uuid4
 
 from ..config import ConfigError
-from ..edge.model import _dotenv
 from ..workloads import REGISTRY
 from ..workloads.base import outcome, read
-from .plan import verify_plan
+from .plan import model_env, resolve_provider, verify_plan
 from .scenes import offline
 
 INVALID = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError)
@@ -125,6 +123,9 @@ def attach(path, folder, record, group):
         return
     if selected:
         record.update(evaluation_id=selected["evaluation_id"], native_metrics=selected["native_metrics"])
+        judge = selected["evaluator"].get("judge")
+        if judge:
+            record["judge"] = judge
     elif not reports:
         try:
             index, _ = inputs(path, record)
@@ -218,9 +219,10 @@ def publish(folder, src, evaluator, execute, *, paid=False, scope="episode"):
 
 def evaluator_info(plan, row, index, judge, current=None):
     catalog = plan["catalogs"][row["workload"]]
+    self_judge = row["workload"] == "assetopsbench" and bool(judge)
     return dict(
-        type="native",
-        entry=catalog["entry"],
+        type="fixture" if judge and judge["simulated"] else "self_judged" if self_judge else "native",
+        entry="evaluation.scorers.llm_judge.LLMJudgeScorer" if self_judge else catalog["entry"],
         mode=index["mode"],
         task_set=catalog["task_set"],
         judge=judge,
@@ -248,17 +250,25 @@ def runtime_info(adapter, root, cache):
     return cache[adapter]
 
 
-def judge_settings(adapter, data, values):
-    models = [m.strip() for m in values.get("ART_JUDGE_MODELS", "").split(",") if m.strip()]
-    base = values.get("ART_JUDGE_BASE_URL", "https://api.openai.com/v1")
-    if not base.startswith("https://") or any(c in base for c in "@?#"):
-        raise ConfigError("Require HTTPS Judge base without credentials or query")
-    settings = adapter.judge_config(data, models)
-    settings["base_url"] = base
-    return settings
+def judge_settings(plan):
+    if plan["mode"] == "fixed_sse":
+        return dict(mode="fixed_sse", model="fixture", simulated=True)
+    if plan["mode"] != "live":
+        raise ConfigError("Unknown batch model mode")
+    return dict(mode="live", model=plan["model"], simulated=False, self_judging=True)
 
 
-def evaluate_one(args, plan, path, scores, row, values, cache):
+def judge_env(plan, env_file, cache):
+    if "provider" not in cache:
+        model, key = resolve_provider(plan.get("provider_env", {}), env_file)
+        if (model.name != plan["model"] or model.base_url != plan.get("provider_url", model.base_url)
+                or model.protocol != plan.get("provider_protocol", model.protocol)):
+            raise ConfigError("Judge must use the batch Agent model and endpoint")
+        cache["provider"] = model_env(model, key)
+    return cache["provider"]
+
+
+def evaluate_one(args, plan, path, scores, row, cache):
     from .evidence import check_run
 
     if not check_run(path, plan, row)["archive_ok"]:
@@ -281,7 +291,9 @@ def evaluate_one(args, plan, path, scores, row, values, cache):
     adapter = REGISTRY[name]
     root = args.workload_root.resolve()
     online = index["mode"] == "online"
-    judge = judge_settings(adapter, data, values) if index["judge"] else None
+    judge = judge_settings(plan) if index["judge"] else None
+    paid = bool(judge and not judge["simulated"])
+    env = {}
     current, unavailable = None, None
     if not online:
         try:
@@ -294,27 +306,16 @@ def evaluate_one(args, plan, path, scores, row, values, cache):
     reason = index["error"] or unavailable
     if not reason and online and not data.get("online"):
         reason = "Missing live result"
-    if not reason and judge:
-        if plan.get("mode") != "live":
-            reason = "Model judging requires a live batch"
-        elif not values.get("ART_JUDGE_API_KEY") or not judge["ready"]:
-            reason = "Missing ART_JUDGE_API_KEY or incorrect ART_JUDGE_MODELS"
 
     def execute():
         if reason:
             return outcome({}, error=reason) | {"status": "blocked"}
         if online:
             return data["online"]
-        env = {}
-        if judge:
-            env = dict(
-                OPENAI_API_KEY=values["ART_JUDGE_API_KEY"],
-                OPENAI_BASE_URL=judge["base_url"],
-                OPENAI_API_BASE=judge["base_url"],
-            )
         return offline(root / adapter.ROOT, name, dict(op="evaluate", data=data, options=judge or {}), env)
 
     def decide():
+        nonlocal reason, env
         reports, invalid = history(folder, src)
         if invalid:
             return dict(status="blocked", error="Invalid report or source mismatch")
@@ -337,6 +338,11 @@ def evaluate_one(args, plan, path, scores, row, values, cache):
             return dict(status="reused", evaluation_ids=[r["evaluation_id"] for r in valid])
         if args.retry_failed and (not reports or reports[-1]["status"] not in ("failed", "blocked")):
             return dict(status="skipped")
+        if paid and not reason:
+            try:
+                env = judge_env(plan, args.env_file, cache)
+            except ConfigError as exc:
+                reason = str(exc)
         if reports and not args.retry_failed and not args.reevaluate:
             if reports[-1]["status"] != "blocked" or reason:
                 return dict(
@@ -353,7 +359,7 @@ def evaluate_one(args, plan, path, scores, row, values, cache):
                 mode=index["mode"],
                 estimated_usd=None,
             )
-        report = publish(folder, src, info, execute, paid=bool(judge and not reason))
+        report = publish(folder, src, info, execute, paid=paid and not reason)
         return dict(
             status=report["status"],
             evaluation_id=report["evaluation_id"],
@@ -374,9 +380,6 @@ def evaluate(args):
     plan = read(path / "plan.json")
     verify_plan(plan)
     scores = score_folder(path, plan, args.scores_root)
-    values = {}
-    if plan.get("mode") == "live":
-        values = (_dotenv(args.env_file) if args.env_file else {}) | os.environ
     rows = lines(path / "batch.jsonl")
     cache, results = {}, []
     requested = set(args.run_id or [])
@@ -386,7 +389,7 @@ def evaluate(args):
         if requested and row["run_id"] not in requested:
             continue
         try:
-            result = evaluate_one(args, plan, path, scores, row, values, cache)
+            result = evaluate_one(args, plan, path, scores, row, cache)
         except (*INVALID, subprocess.SubprocessError, ConfigError) as exc:
             result = dict(status="blocked", error=str(exc)[:256])
         results.append(
@@ -395,6 +398,7 @@ def evaluate(args):
                 case=row["case"],
                 workload=row["workload"],
                 task_id=row["task_id"],
+                requires_llm_judge=plan["scenes"][row["workload"] + "/" + row["task_id"]]["judge"],
                 **result,
             )
         )
@@ -444,9 +448,13 @@ def build_aggregates(args, plan, path, rows, scores, cache):
             uid = selected["evaluation_id"]
             protocol = selected["evaluator"].copy()
             judge = protocol.pop("judge", None)
-            protocols.add(group_label(protocol))
             if judge:
                 judges.add(group_label(judge))
+                # One split can contain both rule-only and model-graded tasks.
+                # Compare the shared native workload separately from its Judge.
+                if "simulated" in judge:
+                    protocol.update(type="native", entry=adapter.ENTRY)
+            protocols.add(group_label(protocol))
             identities.append(
                 dict(
                     run_id=row["run_id"],
@@ -474,6 +482,12 @@ def build_aggregates(args, plan, path, rows, scores, cache):
             output.append(dict(desc, status="blocked", error=str(exc)))
             continue
         info = dict(type="native", entry=adapter.AGGREGATE_ENTRY, installed=installed, mode="batch")
+        if judges:
+            info["judge"] = json.loads(next(iter(judges)))
+            if info["judge"].get("simulated"):
+                info["type"] = "fixture"
+            elif info["judge"].get("self_judging") and w == "assetopsbench":
+                info["type"] = "self_judged"
         folder = scores / "_aggregate"
         src = dict(desc, members=identities)
         with locked(folder):

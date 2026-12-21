@@ -227,9 +227,10 @@ def run(args, argv):
         preview = request(url + "/v1/batches", "POST", body, cfg["control_key"])
         print(f"Harnesses: {preview['harnesses']}  Total: {preview['count']}  "
               f"Ready: {preview['executable']}  Blocked: {preview['blocked']}")
-        print(f"{'Workload':<22} {'Total':>6} {'Ready':>6} {'Blocked':>8}")
+        print(f"{'Workload':<22} {'Total':>6} {'Ready':>6} {'Blocked':>8} {'LLM judge tasks':>16}")
         for name, stats in preview["workloads"].items():
-            print(f"{name:<22} {stats['total']:>6} {stats['ready']:>6} {stats['blocked']:>8}")
+            print(f"{name:<22} {stats['total']:>6} {stats['ready']:>6} {stats['blocked']:>8} "
+                  f"{stats.get('llm_judge_tasks', '-'):>16}")
             for reason in stats["reasons"]:
                 print("  " + reason)
         return 0

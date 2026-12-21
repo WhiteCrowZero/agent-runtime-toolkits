@@ -46,7 +46,7 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 | Workload | task_set | 运行要求 |
 |---|---|---|
 | SimuHome | `snapshot` | 加载 `data/benchmark/*.json`。每题独立启动本地模拟器，使用上游工具。未配置付费向量检索，工具列表不含 get_cluster_doc |
-| τ²-Bench | `three_domain_test`、`text_nontrain` | 英文半双工。后者含三域 test、telecom 非训练扩展、banking_knowledge 和 intake scaffolded。B 需另开用户模型 |
+| τ²-Bench | `three_domain_test`、`text_nontrain` | 英文半双工。后者含三域 test、telecom 非训练扩展、banking_knowledge 和 intake scaffolded。用户模拟器跟随 Agent 的模型配置 |
 | ALFWorld Visual | `visual_eval` | valid_seen、valid_unseen 视觉筛选。六个 Harness 均已接入视觉输入，需要支持图片的模型、X11 及本地 Unity。真实模型确认支持图片后，两端均设 `models.real.vision = true` |
 | AssetOpsBench | `suite_all`、`suite_open` | B 需 Docker 和本机已有的 `couchdb:3.5`。每题临时创建独立数据库，使用上游加载器、只读工单、IoT 和部分 TSFM 工具。完整包另行提供，公开三题只用于接入验证 |
 
@@ -62,16 +62,29 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 .venv/bin/art edge-report runs/run-all/one --require-plan --details
 ```
 
-`art edge --plan-only` 仅显示总数、各 Workload 的可执行数和阻塞数，每组最多列出五种原因及代表任务。指定任务 ID 时仅构建所选场景，共享索引仍按需读取。只有选择完整题集时才统计全部候选题，按 ID 选题不满足 `--require-all`。
+`art edge --plan-only` 显示总数、各 Workload 的可执行数和阻塞数，另列去重后的 LLM 判分题数，每组最多列出五种原因及代表任务。指定任务 ID 时仅构建所选场景，共享索引仍按需读取。只有选择完整题集时才统计全部候选题，按 ID 选题不满足 `--require-all`。
 
 未指定 `--output` 时使用 A 当地时间，格式为 `YYYYMMDD-HHMMSS`。同名批次不会覆盖。固定模式可用同一选题和 `--output one --resume` 复核冻结计划并重跑缺项、执行失败或归档损坏项。单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认选 SimuHome 和 ALFWorld Visual 各一道题，六个 Harness 单轮共 12 项。详见[配置手册](remote-config.md)。
 
 ## 费用和失败处理
 
-- Agent 模型在 B 参照 [.env.example](../.env.example) 配置。使用真实模型时 B 在 `serve` 后追加 `--model real --live --env-file .env`，A 在 `edge` 后追加 `--model real --live`。使用新输出标签。401、403、404 或首次成功前的 400 会暂停派发。真实模式不自动续跑。上传中断可在同一服务存活时用原配置及 `--upload-only runs/spool/对应目录` 补传。
-- 固定 SSE 下 τ² 用户由本地固定回复模拟，无需密钥。此时依赖模型的 Judge 评分标记为 blocked。τ² 用户模拟器跟随 Agent 模式，真实批次从 B 端环境或同一份环境文件读取 `ART_USER_API_KEY` 和可选的 `ART_USER_MODEL`、`ART_USER_BASE_URL`，缺省模型由上游按域选择。真实用户模型可能计费。
-- B 端 `evaluate` 继承已保存的批次模式，仅真实批次可调用付费 Judge。如需从文件加载凭据，追加 `--env-file .env`。读取 `ART_JUDGE_API_KEY` 和可选的 `ART_JUDGE_BASE_URL`。SimuHome 另需 `ART_JUDGE_MODELS` 提供三个逗号分隔的模型名。AssetOpsBench 若原生选择 llm_judge 则提供一个且遵守上游自评限制。τ² 沿用原生语义和断言 Judge 配置。分别用不同文件或 `--run-id` 选中相应运行。用量缺失时费用未知。
-- A 可设 `--timeout` 限制单题执行时间。B 默认租约 1800 秒，上游读取超时 120 秒，控制连接超时 180 秒。服务重启后在途会话无法继续。不要将这些限制解释为上游任务规则。
+- Agent 模型在 B 参照 [.env.example](../.env.example) 配置。使用真实模型时 B 在 `serve` 后追加 `--model real --live`，A 在 `edge` 后追加 `--model real --live`。使用新输出标签。401、403、404 或首次成功前的 400 会暂停派发。真实模式不自动续跑。上传中断可在同一服务存活时用原配置及 `--upload-only runs/spool/对应目录` 补传。
+- Agent、τ² 用户模拟器和 Judge 共用模型设置。固定 SSE 批次的用户和 Judge 均在本地返回固定结果。真实批次使用同一模型、地址和凭据，按各角色实际发出的请求计费。规则评分保持原样。
+- B 端 `evaluate` 从批次计划读取模式。真实批次需要模型评分时，与 `serve` 一样默认读取项目根目录的 `.env`，系统环境变量优先。可用 `--env-file 路径` 指定其他文件。新批次会核对模型名、协议和上游地址。旧批次缺少路由信息时只能核对模型名。请保留同一份凭据，归档不保存密钥。
+- SimuHome 保留三票机制，同一模型调用三次。τ² 只在需要语义判定或自然语言断言时使用 Judge。AssetOpsBench 原生入口拒绝同模型自评，工具集直接调用其评分器并标为 `self_judged`，不可当作官方独立评审结果。模拟 Judge 标为 `fixture`，仅验证流程。
+
+## 单独查看 LLM 判分题
+
+B 端可在评分前后查看清单。下例从一个已有批次中抽查 10 条真实判定。将批次目录换成实际路径。
+
+```bash
+.venv/bin/art edge-report runs/run-all/one --judge-only
+.venv/bin/art edge-report runs/run-all/one --judge-only --sample 10 --seed 42
+```
+
+- `--judge-only` 列出评分规则涉及 LLM 的全部计划项，含未执行、未评分、模拟和提前结束的项。每个 Harness、题目和 trial 各一行。加 `--json --details` 可查看题面、最终回答和已有评分。批次校验与退出码仍按整个批次计算。
+- `--sample N` 仅抽取已完成、归档有效且能从已选评分中确认真实 Judge 判定的运行，不放回，数量不足时全部返回。默认随机，指定 `--seed` 可在同一批次、同一评分选择下复现。抽样时加 `--json` 可查看完整详情，`episode_file` 可查看完整动作和反馈，`score_file` 可查看评分结果，`input_file` 指向本地受限的原生评分输入。多组评分先用 `--evaluation-group` 选择。
+- 不重新评分，不修改归档，不调用模型。仅使用用户模拟器的题目不计入 Judge 清单。
 
 ## 评分和复核
 
@@ -79,5 +92,5 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 
 - `--plan-only` 只列预期动作及 Judge 需求。默认执行策略与 `--missing-only` 相同，沿用已完成报告。缺凭据或模式不支持的任务标记 blocked，补齐条件后可再次补缺。
 - `--retry-failed` 处理失败或受阻项。若 Judge 是否扣费不明，先核对供应商账单。确认需要再次请求才用 `--run-id ID --reevaluate`。每次重评创建新 ID。在线专用题只能重新发布已保存结果。
-- `--aggregate` 按计划成员生成独立原生汇总，缺题、缺 trial 或配置不一致时不给汇总。若有多组有效结果，用 `--evaluation-group HASH` 指定 `--details` 列出的 group。
-- `edge-report` 只读。默认每个计划位置取最后一次运行，保留原始尝试数。`--require-grid` 要求清单内所有组合，`--require-all` 还要求完整题集，`--require-cgroup` 要求控制组可验证。命令退出成功不代表题目成功或达到测量开销门槛。
+- `--aggregate` 按计划成员生成独立原生汇总，缺题、缺 trial 或配置不一致时不给汇总。若有多组有效结果，用 `--evaluation-group GROUP` 指定 `--json --details` 列出的 group。
+- `edge-report` 只读。默认读取计划，每个计划位置取最后一次运行，保留原始尝试数。`--require-plan` 是兼容参数。默认仅显示批次汇总。`--details` 每页显示 10 项，异常优先，`--page 2` 查看第二页。Judge 列表和抽样也分页，抽样翻页请固定 `--seed`。长字段会截断。`--json` 恢复原 JSON 输出，搭配 `--details` 获取全部记录，不分页。`--require-grid` 要求清单内所有组合，`--require-all` 还要求完整题集，`--require-cgroup` 要求控制组可验证。命令退出成功不代表题目成功或达到测量开销门槛。

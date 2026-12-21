@@ -1,45 +1,25 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; worker-src blob:; connect-src 'none'; font-src data:">
-<title>Runtime Viewer · 实验分析器</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">
+<title>Runtime Viewer · 运行分析</title>
 <style>/*STYLE*/</style>
-</head>
 <body>
-<header>
-  <div class="brand"><svg width="33" height="34" viewBox="0 0 34 34" fill="none" aria-hidden="true">
-    <path d="M2 23 17 15 32 23 17 31Z" fill="#b6afff"/>
-    <path d="M2 17 17 9 32 17 17 25Z" fill="#8879f7"/>
-    <path d="M2 11 17 3 32 11 17 19Z" fill="#5846e5"/>
-    <path d="m9 11 5 0 2-3 3 6 2-3h4" stroke="white" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-  </svg>Runtime Viewer</div>
-  <nav id="nav"></nav>
-  <span class="fill"></span>
-  <span class="local"><i></i>本地离线</span>
-  <button id="help" class="ghost">使用说明</button>
-  <button id="export" hidden>导出摘要</button>
-  <div id="importControls">
-    <button id="add" class="primary">选择目录</button>
-    <select id="importMode" aria-label="导入范围" title="导入范围">
-      <option value="auto">自动识别</option><option value="runs">只读运行</option><option value="scores">只读评分</option>
-    </select>
-  </div>
-  <button id="clear" class="ghost" title="清空工作区" aria-label="清空工作区" hidden></button>
-  <input type="file" multiple webkitdirectory hidden id="pick">
-</header>
-<aside hidden>
-  <div class="flex"><b>运行记录</b><span id="count"></span><span class="fill"></span><button id="back" class="link">全部运行</button></div>
-  <label id="search"><input id="find" type="search" placeholder="搜索任务、运行或错误" aria-label="搜索运行"><kbd>/</kbd></label>
-  <div id="list"></div>
-</aside>
-<main><div id="view"></div></main>
-<dialog aria-labelledby="dt"><div class="flex dialogHead"><h2 id="dt"></h2><span class="fill"></span><button class="ghost" aria-label="关闭" onclick="this.closest('dialog').close()">✕</button></div><div id="db"></div></dialog>
-<div id="toast" role="status" hidden></div><div id="drop" hidden>松开以导入运行或评分目录</div>
+<header><div class="wrap row"><strong class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#5be1bd"/><path d="M5 17h5l3-9 5 16 3-10 2 3h4" stroke="#13283a" stroke-width="2.4" fill="none" stroke-linejoin="round"/></svg> Runtime Viewer</strong>
+<nav id="nav"></nav><div class="push row"><button id="help" title="查看帮助">?</button><button id="add">追加目录</button><button id="open">打开目录</button></div></div></header>
+<input id="picker" type="file" webkitdirectory multiple hidden>
+<main class="wrap" id="main"></main>
+<dialog><div class="row"><h2></h2><button class="push" id="close">关闭 ×</button></div><article></article></dialog>
+<div id="loading" hidden role="status"></div>
 <script type="application/json" id="archive"><!--ARCHIVE--></script>
-<script type="text/plain" id="worker">/*WORKER*/</script>
 <script>/*CHART*/</script>
-<script>/*APP*/</script>
+<script>
+'use strict';
+/*DATA*/
+/*APP*/
+/*DETAIL*/
+/*DEMO*/
+start()
+</script></body></html>
 <!--NOTICE-->
-</body></html>

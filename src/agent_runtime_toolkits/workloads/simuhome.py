@@ -146,17 +146,19 @@ def evaluate(data, options, client=None):
 
     payload = data["payload"]
     module = module_for(payload)
-    judges = [
-        OpenAIChatProvider(
-            model=model,
-            api_key=os.environ["OPENAI_API_KEY"],
-            api_base=os.environ["OPENAI_BASE_URL"],
-            max_retries=0,
-        )
-        for model in options.get("models", [])
-    ]
-    for judge in judges:
-        judge._client.max_retries = 0
+    judges = []
+    if options.get("simulated"):
+        judges = [SimpleNamespace(generate=lambda messages: "B") for _ in range(3)]
+    elif options:
+        for _ in range(3):
+            judge = OpenAIChatProvider(
+                model=options["model"],
+                api_key=os.environ["OPENAI_API_KEY"],
+                api_base=os.environ["OPENAI_BASE_URL"],
+                max_retries=0,
+            )
+            judge._client.max_retries = 0
+            judges.append(judge)
     result = import_module(module).evaluate(dict(payload, client=client), judges)
     error = (result.get("error_type") or "infra") if _is_infra_error(result, result["score"]) else None
     return outcome(result, raw={"module": module, "evaluation_result": result}, error=error)
@@ -178,7 +180,3 @@ def aggregate(members):
             )
             (Path(tmp) / f"{index}.json").write_text(json.dumps(row))
         return outcome(aggregate_results_for_dir(tmp))
-
-
-def judge_config(data, models):
-    return dict(models=models, ready=len(models) == 3)

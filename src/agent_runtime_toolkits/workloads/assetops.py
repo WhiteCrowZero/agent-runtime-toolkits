@@ -230,19 +230,18 @@ def evaluate(data, options):
 
     scenario = Scenario.model_validate(data["scenario"])
     traj = PersistedTrajectory.model_validate(data["trajectory"])
-    judge = None
-    if scenario.scoring_method == "llm_judge":
-        from evaluation.scorers.llm_judge import install
-        from llm import make_backend
-
-        (judge,) = options["models"]
-        install(make_backend(judge))
-    with tempfile.TemporaryDirectory() as tmp:
-        source = Path(tmp) / "scenario.jsonl"
-        source.write_text(scenario.model_dump_json() + "\n")
-        target = Path(tmp) / "trajectory.json"
-        target.write_text(traj.model_dump_json())
-        report = Evaluator(judge_model=judge).evaluate(trajectories_path=target, scenarios_paths=[source])
+    judge = scenario.scoring_method == "llm_judge"
+    if judge:
+        if scenario.id != traj.scenario_id or (not options["simulated"] and traj.model != options["model"]):
+            raise ValueError("Self-judging requires the original scenario and Agent model")
+        report = self_judge_report(scenario, traj, options)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "scenario.jsonl"
+            source.write_text(scenario.model_dump_json() + "\n", encoding="utf-8")
+            target = Path(tmp) / "trajectory.json"
+            target.write_text(traj.model_dump_json(), encoding="utf-8")
+            report = Evaluator().evaluate(trajectories_path=target, scenarios_paths=[source])
     (row,) = report.results
     if (row.scenario_id, row.run_id) != (scenario.id, traj.run_id) or row.scenario_id != traj.scenario_id:
         raise ValueError("Scenario/trajectory mismatch")
@@ -264,5 +263,33 @@ def aggregate(members):
     return outcome(build_report(rows).model_dump(mode="json"))
 
 
-def judge_config(data, models):
-    return dict(models=models, ready=len(models) == 1)
+def self_judge_report(scenario, traj, options):
+    """The official Evaluator requires a different judge. Label our same-model rubric separately."""
+    from evaluation.evaluator import _strip_think_blocks, _trajectory_to_text
+    from evaluation.metrics import metrics_from_trajectory
+    from evaluation.models import ScenarioResult
+    from evaluation.report import build_report
+    from evaluation.scorers.llm_judge import LLMJudgeScorer
+
+    class Backend:
+        def generate(self, prompt):
+            if options["simulated"]:
+                return json.dumps(dict(task_completion=False, data_retrieval_accuracy=False,
+                                       generalized_result_verification=False, agent_sequence_correct=False,
+                                       clarity_and_justification=False, hallucinations=False, suggestions="fixture"))
+            from openai import OpenAI
+
+            with OpenAI(max_retries=0) as client:
+                response = client.chat.completions.create(
+                    model=options["model"], messages=[dict(role="user", content=prompt)]
+                )
+                return response.choices[0].message.content
+
+    answer = _strip_think_blocks(traj.answer)
+    scorer = LLMJudgeScorer(Backend(), name="fixture" if options["simulated"] else "self_judge")
+    score = scorer(scenario, answer, _trajectory_to_text(traj))
+    row = ScenarioResult(
+        scenario_id=scenario.id, scenario_type=scenario.type, run_id=traj.run_id, runner=traj.runner,
+        model=traj.model, question=traj.question, answer=answer, score=score, ops=metrics_from_trajectory(traj),
+    )
+    return build_report([row])

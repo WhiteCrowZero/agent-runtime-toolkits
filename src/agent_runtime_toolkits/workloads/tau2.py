@@ -1,7 +1,6 @@
 """Half-duplex text. Only the agent turn is external to the native orchestrator."""
 
 import json
-import os
 import time
 from uuid import uuid4
 
@@ -14,11 +13,11 @@ AGGREGATE_ENTRY = "tau2.metrics.agent_metrics.compute_metrics"
 REQUIRES = {"user_simulator"}
 
 
-def needs_judge(criteria):
+def needs_judge(criteria, semantic=True):
     basis = criteria.get("reward_basis", ["DB", "COMMUNICATE"]) or []
     return bool(
         ("NL_ASSERTION" in basis and criteria.get("nl_assertions"))
-        or ("COMMUNICATE" in basis and criteria.get("communicate_info"))
+        or (semantic and "COMMUNICATE" in basis and criteria.get("communicate_info"))
     )
 
 
@@ -73,12 +72,6 @@ def catalog(root, task_set, excluded, wanted=None):
             yield item
 
 
-def requirements(root, env):
-    if env.get("ART_USER_FIXTURE") == "1":
-        return []
-    return [] if env.get("OPENAI_API_KEY") else ["live user simulator requires ART_USER_API_KEY"]
-
-
 def visible(message):
     if hasattr(message, "tool_messages"):
         return [visible(m) for m in message.tool_messages]
@@ -97,11 +90,12 @@ class Session(Base):
         domain = self.scene["domain"]
         split = {"test": "test", "extension": "full", "base": "base"}[self.scene["split"]]
         options = {"elicitation": {"strategy": "scaffolded"}} if domain == "intake" else {}
-        fixture_user = os.getenv("ART_USER_FIXTURE") == "1"
-        if fixture_user:
-            options["llm_user"] = "fixture"
-        elif os.getenv("ART_USER_MODEL"):
-            options["llm_user"] = os.environ["ART_USER_MODEL"]
+        fixture_user = self.ctx["model_mode"] == "fixed_sse"
+        # LiteLLM strips the provider prefix and sends the Agent's exact model ID.
+        options["llm_user"] = "fixture" if fixture_user else "openai/" + self.ctx["model"]
+        options["communicate_scoring"] = dict(
+            scorer="semantic", judge=dict(model=options["llm_user"], model_args={})
+        )
         cfg = self.config = TextRunConfig(
             domain=domain,
             task_split_name=split,
@@ -180,7 +174,6 @@ class Session(Base):
         return self.advance()
 
     def finalize(self, trace):
-        from tau2.config import DEFAULT_LLM_NL_ASSERTIONS
         from tau2.data_model.simulation import TerminationReason
         from tau2.runner.elicitation import sample_run_complication
 
@@ -210,10 +203,10 @@ class Session(Base):
             reward_basis=criteria.get("reward_basis"),
             judge=(
                 result.termination_reason in (TerminationReason.USER_STOP, TerminationReason.AGENT_STOP)
-                and needs_judge(criteria)
+                and needs_judge(criteria, cfg.communicate_scoring.scorer == "semantic")
             ),
             communicate_scoring=cfg.communicate_scoring.model_dump(mode="json"),
-            nl_model=DEFAULT_LLM_NL_ASSERTIONS,
+            nl_model=cfg.llm_user,
         )
 
 
@@ -230,6 +223,8 @@ def evaluate(data, options):
     simulation = SimulationRun.model_validate(data["simulation"])
     if simulation.task_id != task.id or data["domain"] != cfg.domain:
         raise ValueError("Simulation identity mismatch")
+    if options:
+        configure_judges(cfg, task, options)
     context = task_context(cfg, task, context=simulation.language_context)
     reward = evaluate_simulation(
         simulation,
@@ -246,13 +241,34 @@ def evaluate(data, options):
     return outcome(reward.model_dump(mode="json"))
 
 
-def judge_config(data, models):
-    return dict(
-        ready=True,
-        models=[],
-        communicate_scoring=data.get("communicate_scoring"),
-        nl_model=data.get("nl_model"),
-    )
+def configure_judges(cfg, task, options):
+    """Each offline evaluation runs in a fresh worker, including replays of older inputs."""
+    from tau2.evaluator import evaluator_communicate as comm
+    from tau2.evaluator import evaluator_nl_assertions as nl
+
+    model = "fixture" if options["simulated"] else "openai/" + options["model"]
+    if cfg.communicate_scoring.judge is not None:
+        cfg.communicate_scoring.judge.model = model
+        cfg.communicate_scoring.judge.model_args = {}
+    # The native NL evaluator reads module constants rather than the run configuration.
+    nl.DEFAULT_LLM_NL_ASSERTIONS = model
+    nl.DEFAULT_LLM_NL_ASSERTIONS_ARGS = {}
+    if options["simulated"]:
+        from types import SimpleNamespace
+
+        def fixture_reply(*, call_name, **kwargs):
+            if call_name == "communicate_info_eval":
+                reply = dict(met=False, reasoning="fixture")
+            elif call_name == "nl_assertions_eval":
+                reply = dict(results=[
+                    dict(expectedOutcome=item, metExpectation=False, reasoning="fixture")
+                    for item in task.evaluation_criteria.nl_assertions
+                ])
+            else:
+                raise ValueError("Unexpected fixture judge call")
+            return SimpleNamespace(content=json.dumps(reply))
+
+        comm.generate = nl.generate = fixture_reply
 
 
 def aggregate(members):

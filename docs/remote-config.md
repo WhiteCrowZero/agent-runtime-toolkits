@@ -77,16 +77,12 @@ seed = 42
 
 | 两端启动参数 | Agent | τ² 用户模拟器 | 需要模型的 Judge |
 |---|---|---|---|
-| 默认配置，无额外参数 | 固定 SSE | 本地固定回复 | 评分标记为 `blocked`，不调用真实模型 |
-| `--model real --live` | 真实推理 | 真实用户模型 | 运行 `evaluate` 时使用真实 Judge |
+| 默认配置，无额外参数 | 固定 SSE | 本地固定回复 | 本地固定判定，仅用于检查流程 |
+| `--model real --live` | 真实推理 | 复用 Agent 的模型、地址和凭据 | 运行 `evaluate` 时复用同一配置 |
 
 `serve` 和 `edge` 同时切换。独立评分从归档计划继承模式，无需再次传模型开关。真实批次的三个角色均可能产生费用，缺少必要凭据的任务或评分会被阻止。固定响应只验证交互链路，无法证明模型能看懂图片或完成任务。
 
-真实模式下，宿主机从环境变量或 `--env-file .env` 加载凭据。各角色可使用不同的服务。
-
-- Agent 使用下方示例中的变量。
-- τ² 用户模拟器需要 `ART_USER_API_KEY`，可选 `ART_USER_MODEL`、`ART_USER_BASE_URL`。
-- 需要模型评分时，给 `evaluate` 提供 `ART_JUDGE_API_KEY`，可选 `ART_JUDGE_BASE_URL`。SimuHome 的 `ART_JUDGE_MODELS` 填三个逗号分隔的模型名，AssetOpsBench 的 llm_judge 填一个。详见[费用和失败处理](edge-matrix.md#费用和失败处理)。
+真实模式下，宿主机的 `serve` 和 `evaluate` 默认读取源码项目根目录的 `.env`。可用 `--env-file 路径` 替换默认文件。系统环境变量优先，也可以只用环境变量。Agent、τ² 用户模拟器和 Judge 共用一份配置。运行 `evaluate` 时使用同一份环境文件，不需要单独设置 Judge。SimuHome 的三票使用同一模型，AssetOpsBench 的模型自评单独标识。详见[费用和失败处理](edge-matrix.md#费用和失败处理)。
 
 ### 宿主机的 DeepSeek 配置示例
 
@@ -98,7 +94,7 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 # DEEPSEEK_API_KEY 沿用宿主机已有的密钥变量
 ```
 
-确认选择的变量存在且非空。密钥只保留在宿主机，不复制到 TOML、虚拟机或报告中。网关地址仍指向宿主机。真实运行时，宿主机 serve 增加 `--model real --live --env-file .env`，虚拟机 edge 增加 `--model real --live`。真实推理会产生费用，单题可多轮请求，`--timeout 300` 限制单题执行窗口为 300 秒，不限制费用。真实批次不支持 `--resume`，请换新输出名。
+确认选择的变量存在且非空。密钥只保留在宿主机，不复制到 TOML、虚拟机或报告中。网关地址仍指向宿主机。真实运行时，宿主机 serve 增加 `--model real --live`，虚拟机 edge 增加 `--model real --live`。真实推理会产生费用，单题可多轮请求，`--timeout 300` 限制单题执行窗口为 300 秒，不限制费用。真实批次不支持 `--resume`，请换新输出名。
 
 ## 4. 资源采集与模型追踪
 
