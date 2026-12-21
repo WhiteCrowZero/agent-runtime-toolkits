@@ -1,7 +1,6 @@
 """Edge preparation and spooling. No Python supervisor remains during the measured window."""
 
 import base64
-import hashlib
 import json
 import os
 import shlex
@@ -18,7 +17,7 @@ from ..edge.delegation import delegate, parent_for
 from ..edge.gateway import encode
 from ..edge.runner import HERE, environment, harness
 from .calibration import configure
-from .plan import digest, node, request, settings, validate_url
+from .plan import node, request, settings, validate_url
 
 
 def script(path, cwd, env, command, stdin="/dev/null"):
@@ -54,38 +53,7 @@ def launch(state, item):
     state["node"] = node()
     state["harness"] = name
     artifact = Path(cmd[0]) if Path(cmd[0]).is_absolute() else Path(shutil.which(cmd[0]))
-    stat = artifact.stat()
-    cache_key = f"{artifact}-{stat.st_size}-{stat.st_mtime_ns}"
-    cache = state.setdefault("artifacts", {})
-    if cache_key not in cache:
-        with artifact.open("rb") as binary:
-            cache[cache_key] = hashlib.file_digest(binary, "sha256").hexdigest()
-    state["runtime"] = {"path": str(artifact), "sha256": cache[cache_key]}
-    revision = subprocess.run(
-        ["git", "-C", sdk, "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-    )
-    state["runtime"]["revision"] = revision.stdout.strip() or None
-    entry = {
-        "dsh": "apps/cli/lib/bin.js",
-        "pi": "packages/coding-agent/src/index.ts",
-        "oh-my-pi": "packages/coding-agent/src/index.ts",
-        "openhands": "openhands-sdk/openhands/sdk/llm/llm.py",
-    }.get(name)
-    if entry and (sdk / entry).is_file():
-        state["runtime"].update(entry=entry, entry_sha256=digest((sdk / entry).read_bytes()))
-    state["runtime"]["bridge_sha256"] = digest(
-        (
-            HERE
-            / {
-                "dsh": "dsh.mjs",
-                "pi": "bridge.mjs",
-                "oh-my-pi": "bridge.mjs",
-                "openhands": "bridge.py",
-                "zeroclaw": "native.py",
-                "picoclaw": "pico.mjs",
-            }[name]
-        ).read_bytes()
-    )
+    state["runtime"] = {"path": str(artifact)}
     coll = state["collection"]
     parent = state["parent"]
     scope = ResourceScope({"parent": parent} if parent else None)
@@ -165,7 +133,6 @@ def upload(state, evidence):
                 "PUT",
                 payload,
                 state["key"],
-                {"X-Content-SHA256": digest(payload)},
             )
             if result["run_id"] != state["id"]:
                 raise ConfigError("Invalid server acknowledgment")
@@ -268,7 +235,7 @@ def run(args, argv):
     spool = Path(deployment["spool"]).resolve()
     spool.mkdir(mode=0o700, parents=True, exist_ok=True)
     source = Path(__file__).with_name("meter.c")
-    meter = spool / ("meter-" + digest(source.read_bytes())[:16])
+    meter = spool / f"meter-{source.stat().st_mtime_ns}"
     if not meter.exists():
         subprocess.run(["cc", "-O2", "-pthread", source, "-o", meter], check=True)
     for role, address in cfg["base"]["routes"].items():

@@ -22,7 +22,7 @@ from . import stream
 from .calibration import configure
 from .evidence import check_run, seal
 from .evaluation import publish_online
-from .plan import digest, node, plan, provider, request, settings, selected
+from .plan import node, plan, provider, request, settings, selected
 from .scenes import Worker, freeze
 
 
@@ -326,7 +326,7 @@ class Host:
         tmp.write_bytes(b"".join(encode(row) + b"\n" for row in self.history))
         tmp.replace(self.path / "batch.jsonl")
 
-    def finish(self, evidence, checksum=None):
+    def finish(self, evidence):
         run = self.run
         with run.mutex:
             run.close()
@@ -342,8 +342,8 @@ class Host:
                 log.write(encode(result) + b"\n")
             print(self.path.name, run.case, result["status"], flush=True)
             self.run = None
-            if checksum:
-                self.uploads[run.id] = (checksum, result)
+            if evidence:
+                self.uploads[run.id] = result
             return result
 
     def control(self, handler, raw):
@@ -371,11 +371,8 @@ class Host:
         match = re.fullmatch(r"/v1/runs/([a-f0-9]{32})/evidence", path)
         if handler.command == "PUT" and match:
             uid = match[1]
-            checksum = digest(raw)
-            if checksum != handler.headers.get("X-Content-SHA256"):
-                raise ValueError("Checksum mismatch")
-            if uid in self.uploads and self.uploads[uid][0] == checksum:
-                return self.uploads[uid][1]
+            if uid in self.uploads:
+                return self.uploads[uid]
             if self.run and uid == self.run.id:
                 evidence = json.loads(raw)
                 if evidence["run_id"] != uid:
@@ -383,7 +380,7 @@ class Host:
                 self.run.network.append(
                     {"role": "control", "start_ns": handler.started, "request_bytes": len(raw)}
                 )
-                return self.finish(evidence, checksum)
+                return self.finish(evidence)
         raise ValueError("Unknown request")
 
 

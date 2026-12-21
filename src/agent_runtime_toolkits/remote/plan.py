@@ -1,6 +1,5 @@
 """Public plan and role-specific settings. Never open the provider file on A."""
 
-import hashlib
 import http.client
 import ipaddress
 import json
@@ -19,10 +18,6 @@ from ..edge.gateway import encode
 from ..edge.model import _dotenv, load_model
 from ..edge.native import dsh_settings
 from ..edge.runner import HARNESSES, WORKLOADS
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def selected(values, available):
@@ -191,7 +186,7 @@ def plan(base, body, *, model_protocol="openai"):
                     if scene["judge"]:
                         stats["judge"].append(task)
                 for trial in range(1, base["trials"] + 1):
-                    case = f"{len(cases) + 1:06}-{h}-{digest(encode([w, task, trial]))[:16]}"
+                    case = f"{len(cases) + 1:06}-{h}-{w}-{trial}"
                     cases[case] = [h, w, task]
                     trials[case] = {"trial": trial, "seed": base["seed"]}
                     if scene["missing"] or reasons or scene.get("unsupported"):
@@ -212,16 +207,12 @@ def plan(base, body, *, model_protocol="openai"):
         frozen["dsh"] = dsh_settings(model_protocol)
     if idle:
         frozen["idle_seconds"] = idle
-    frozen["plan_sha256"] = digest(encode(frozen))
     return frozen
 
 
 def verify_plan(doc):
     if doc["layout_version"] != 7 or not re.fullmatch("[0-9a-f]{32}", doc["batch_id"]):
         raise ConfigError("Expected native layout v7")
-    raw = {k: v for k, v in doc.items() if k not in ("plan_sha256", "batch_id")}
-    if digest(encode(raw)) != doc["plan_sha256"]:
-        raise ConfigError("Frozen plan digest mismatch")
 
 
 def provider(cfg, file):

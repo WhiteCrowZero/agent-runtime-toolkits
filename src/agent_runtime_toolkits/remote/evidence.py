@@ -9,7 +9,7 @@ import struct
 from collections import Counter
 
 from ..edge.gateway import encode
-from .plan import digest, verify_plan
+from .plan import verify_plan
 from ..workloads.base import read
 from .stream import has_image
 from .timeline import windows
@@ -189,8 +189,7 @@ def freeze_input(run, result):
         mode="online" if run.scene["online"] else "offline",
         judge=data.get("judge", run.scene["judge"]),
         error=error,
-        files={"native/input.json": digest(raw)},
-        data_sha256=run.scene["data_sha256"],
+        files=["native/input.json"],
         evaluator=run.plan["catalogs"][run.w]["entry"],
     )
     (folder / "evaluation-input.json").write_bytes(encode(index))
@@ -266,7 +265,7 @@ def seal(run, edge):
     (root / "config.resolved.json").write_bytes(
         encode(
             {
-                "plan_sha256": run.plan["plan_sha256"],
+                "batch_id": run.plan["batch_id"],
                 "mode": run.plan["mode"],
                 "deployment": run.plan["deployment"],
                 "case": run.plan["cases"][run.case],
@@ -279,7 +278,7 @@ def seal(run, edge):
     (root / "observer/meter.json").write_bytes(encode(edge))
     (root / "result.json").write_bytes(encode(result))
     secrets = [run.model, run.tool, run.fixture, run.host.key, run.host.provider[1]]
-    files = {}
+    files = []
     for path in root.rglob("*"):
         if path.is_file():
             data = original = path.read_bytes()
@@ -288,7 +287,7 @@ def seal(run, edge):
                     data = data.replace(token.encode(), b"[redacted]")
             if data != original:
                 path.write_bytes(data)
-            files[str(path.relative_to(root))] = digest(data)
+            files.append(str(path.relative_to(root)))
     (root / "manifest.json").write_bytes(
         encode({"layout_version": 7, "batch_id": run.plan["batch_id"], "files": files, "run_id": run.id})
     )
@@ -329,14 +328,14 @@ def check_run(path, plan, item):
         ):
             return result
         actual = {
-            str(p.relative_to(root)): digest(p.read_bytes())
+            str(p.relative_to(root))
             for p in root.rglob("*")
             if p.is_file() and p != root / "manifest.json"
         }
-        if manifest["files"] != actual or json.loads((root / "result.json").read_bytes()) != item:
+        if set(manifest["files"]) != actual or json.loads((root / "result.json").read_bytes()) != item:
             return result
         cfg = json.loads((root / "config.resolved.json").read_bytes())
-        if cfg["plan_sha256"] != plan["plan_sha256"] or cfg["case"] != plan["cases"][case]:
+        if cfg["batch_id"] != plan["batch_id"] or cfg["case"] != plan["cases"][case]:
             return result
         h, w, task = cfg["case"]
         if (

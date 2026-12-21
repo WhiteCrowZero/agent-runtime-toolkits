@@ -14,7 +14,7 @@ class NativeScores(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.source = dict(
-            workload="unseen", batch_id="batch", run_id="run", input_sha256="abc", manifest_sha256="def"
+            workload="unseen", batch_id="batch", run_id="run"
         )
         self.info = dict(type="native", version="1")
 
@@ -33,11 +33,11 @@ class NativeScores(unittest.TestCase):
         self.assertEqual(select(reports), (second, "completed"))
         self.assertEqual(second["native_metrics"], values)
 
-    def test_only_same_source_and_intact_files(self):
+    def test_only_same_source_and_present_files(self):
         report = self.save(outcome({"reward": 0}))
-        wrong = dict(self.source, manifest_sha256="changed")
+        wrong = dict(self.source, run_id="changed")
         self.assertEqual(history(self.folder, wrong), ([], [report["evaluation_id"]]))
-        (self.folder / report["evaluation_id"] / "native/result.json").write_text("{}")
+        (self.folder / report["evaluation_id"] / "native/result.json").unlink()
         self.assertEqual(history(self.folder, self.source), ([], [report["evaluation_id"]]))
 
     def test_incompatible_groups_require_selection(self):

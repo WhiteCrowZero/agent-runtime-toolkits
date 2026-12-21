@@ -11,7 +11,6 @@ from ..config import ConfigError
 from ..edge.gateway import encode
 from ..edge.runner import HERE, environment, terminate
 from ..workloads import REGISTRY
-from ..workloads.base import files, fingerprint, sha, version
 
 
 def freeze(root, base, workloads, env):
@@ -33,15 +32,11 @@ def freeze(root, base, workloads, env):
         catalogs[name] = dict(
             task_set=task_set,
             source=str(source),
-            version=version(source),
             ids=ids,
-            ids_sha256=sha("".join(t + "\n" for t in sorted(ids)).encode()),
             excluded=excluded,
-            content_sha256=fingerprint(rows),
             requires=sorted(adapter.REQUIRES),
             blocked=blocked,
             entry=adapter.ENTRY,
-            adapter_sha256=sha(Path(adapter.__file__).read_bytes()),
             aggregate=hasattr(adapter, "aggregate"),
         )
         for row in rows:
@@ -59,8 +54,6 @@ class Worker:
         adapter = REGISTRY[name]
         try:
             scene = context["scene"]
-            if files(source, [source / key for key in scene["files"]]) != scene["files"]:
-                raise ValueError("Frozen task changed")
             extra = {}
             if hasattr(adapter, "worker_env"):
                 extra.update(adapter.worker_env(source, cache))

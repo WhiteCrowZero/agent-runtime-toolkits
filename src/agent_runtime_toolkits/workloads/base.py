@@ -1,40 +1,14 @@
-import hashlib
 import json
 import os
-import subprocess
 import time
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def fingerprint(value):
-    return sha(json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode())
 
 
 def read(path):
     return json.loads(path.read_bytes())
 
 
-def version(source):
-    def git(*args):
-        return subprocess.run(["git", "-C", source, *args], capture_output=True, check=True).stdout
-
-    locks = {
-        p.name: sha(p.read_bytes())
-        for p in sorted(source.glob("*"))
-        if p.name in ("pyproject.toml", "uv.lock", "requirements.txt", "setup.py")
-    }
-    return {
-        "commit": git("rev-parse", "HEAD").decode().strip(),
-        "diff_sha256": sha(git("diff", "--no-ext-diff", "HEAD", "--", ".")),
-        "dependencies": locks,
-    }
-
-
 def files(root, paths):
-    return {os.path.relpath(p, root): sha(p.read_bytes()) if p.is_file() else None for p in sorted(paths)}
+    return {os.path.relpath(p, root): p.is_file() for p in sorted(paths)}
 
 
 def scene(task, split, inputs, *, online=False, judge=False, **meta):
@@ -42,8 +16,7 @@ def scene(task, split, inputs, *, online=False, judge=False, **meta):
         task=task,
         split=split,
         files=inputs,
-        data_sha256=fingerprint(inputs),
-        missing=[k for k, v in inputs.items() if v is None],
+        missing=[k for k, present in inputs.items() if not present],
         online=online,
         judge=judge,
         language="en",

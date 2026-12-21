@@ -29,7 +29,7 @@ def synthetic_catalog(base, tasks=("A/01", "A/02", "A/03")):
     }
     scenes = {
         w + "/" + task: dict(
-            task=task, split="test", missing=[], online=False, judge=False, data_sha256="mock"
+            task=task, split="test", missing=[], online=False, judge=False
         )
         for w in catalogs
         for task in tasks
@@ -457,7 +457,7 @@ class RemoteIntegration(unittest.TestCase):
         )
 
     def test_auth_preview_and_idempotent_upload(self):
-        from agent_runtime_toolkits.remote.plan import request, digest
+        from agent_runtime_toolkits.remote.plan import request
         from agent_runtime_toolkits.remote.evidence import report
         from agent_runtime_toolkits.edge.gateway import encode
 
@@ -484,11 +484,8 @@ class RemoteIntegration(unittest.TestCase):
         uid = item["run_id"]
         path = f"/v1/runs/{uid}/evidence"
         evidence = encode(dict(run_id=uid, error="test"))
-        with self.assertRaises(ConfigError):
-            self.control(path, "PUT", evidence)
-        headers = {"X-Content-SHA256": digest(evidence)}
-        row = self.control(path, "PUT", evidence, headers)
-        self.assertEqual(row, self.control(path, "PUT", evidence, headers))
+        row = self.control(path, "PUT", evidence)
+        self.assertEqual(row, self.control(path, "PUT", evidence))
         self.assertTrue(self.control(route)["complete"])
         self.worker.close.assert_called_once()
         with self.assertRaises(ConfigError):

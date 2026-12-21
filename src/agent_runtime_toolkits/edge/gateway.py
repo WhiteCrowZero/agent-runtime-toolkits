@@ -1,5 +1,4 @@
 """Loopback Chat Completions and tool boundary, shared by native agents."""
-import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -197,7 +196,7 @@ class Gateway(ThreadingHTTPServer):
             row = dict(turn=self.turns, attempt=attempt + 1, start_ns=start, stream=True,
                        context_bytes=len(messages), messages=len(request["messages"]),
                        tools_bytes=len(encode(request.get("tools", []))), feedback=observed,
-                       context_sha256=hashlib.sha256(messages).hexdigest(), chunks=0)
+                       chunks=0)
             try:
                 timeout = self.deadline - time.monotonic() if self.deadline else None
                 source = (upstream(self.model, self.key, request, timeout) if self.model

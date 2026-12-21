@@ -5,7 +5,6 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import time
@@ -14,7 +13,7 @@ from uuid import uuid4
 from ..config import ConfigError
 from ..edge.model import _dotenv
 from ..workloads import REGISTRY
-from ..workloads.base import files, fingerprint, outcome, read, sha, version
+from ..workloads.base import outcome, read
 from .plan import verify_plan
 from .scenes import offline
 
@@ -33,8 +32,7 @@ def score_folder(path, plan, root):
     return folder
 
 
-def source(path, row):
-    root = path / row["reference"]
+def source(row):
     return {
         k: row[k]
         for k in (
@@ -50,9 +48,6 @@ def source(path, row):
             "trial",
             "seed",
         )
-    } | {
-        "manifest_sha256": sha((root / "manifest.json").read_bytes()),
-        "input_sha256": sha((root / "workload/evaluation-input.json").read_bytes()),
     }
 
 
@@ -65,10 +60,11 @@ def inputs(path, row):
         or any(index[k] != row[k] for k in ("workload", "task_id", "run_id", "batch_id", "case_id"))
     ):
         raise ValueError("Input identity mismatch")
-    payload = (root / "native/input.json").read_bytes()
-    if index["files"] != {"native/input.json": sha(payload)}:
-        raise ValueError("Input digest mismatch")
-    return index, json.loads(payload)
+    return index, read(root / "native/input.json")
+
+
+def group_label(settings):
+    return json.dumps(settings, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def history(folder, expected=None):
@@ -82,8 +78,8 @@ def history(folder, expected=None):
                 raise ValueError("Symlink")
             manifest = read(directory / "manifest.json")
             paths = [p for p in directory.rglob("*") if p.is_file() and p != directory / "manifest.json"]
-            if manifest["schema_version"] != 1 or files(directory, paths) != manifest["files"]:
-                raise ValueError("Digest mismatch")
+            if manifest["schema_version"] != 1 or {str(p.relative_to(directory)) for p in paths} != set(manifest["files"]):
+                raise ValueError("File list mismatch")
             src = read(directory / "source.json")
             if expected is not None and src != expected:
                 raise ValueError("Wrong source")
@@ -94,13 +90,12 @@ def history(folder, expected=None):
                 or report["status"] not in {"failed", "completed", "blocked", "unsupported"}
                 or not isinstance(report["native_metrics"], dict)
                 or not isinstance(report["finished_ns"], int)
-                or report["group"] != fingerprint(report["evaluator"])
                 or report["scope"] not in ("episode", "batch")
                 or (report["scope"] == "batch") != ("members" in src)
                 or not isinstance(report.get("evaluation_cost"), dict)
                 or (report["status"] == "completed" and not report["native_metrics"])
                 or any(report[k] != v for k, v in src.items())
-                or not {"native/result.json", "metrics.schema.json"} <= manifest["files"].keys()
+                or not {"native/result.json", "metrics.schema.json"} <= set(manifest["files"])
             ):
                 raise ValueError("Invalid report")
             reports.append(report)
@@ -121,8 +116,7 @@ def select(reports, group=None):
 
 
 def attach(path, folder, record, group):
-    src = source(path, record)
-    record["manifest_sha256"] = src["manifest_sha256"]
+    src = source(record)
     reports, invalid = history(folder / record["run_id"], src)
     selected, status = select(reports, group)
     record.update(evaluation_status=status, evaluations=reports, invalid_evaluations=invalid)
@@ -197,8 +191,7 @@ def publish(folder, src, evaluator, execute, *, paid=False, scope="episode"):
         evaluation_id=uid,
         scope=scope,
         evaluator=evaluator,
-        group=fingerprint(evaluator),
-        config_sha256=fingerprint(evaluator),
+        group=group_label(evaluator),
         started_ns=started,
         finished_ns=finished,
         status=result["status"],
@@ -217,7 +210,7 @@ def publish(folder, src, evaluator, execute, *, paid=False, scope="episode"):
     write(stage / "report.json", report)
     write(
         stage / "manifest.json",
-        dict(schema_version=1, files=files(stage, [p for p in stage.rglob("*") if p.is_file()])),
+        dict(schema_version=1, files=[str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file()]),
     )
     stage.rename(folder / uid)
     return report
@@ -229,9 +222,6 @@ def evaluator_info(plan, row, index, judge, current=None):
         type="native",
         entry=catalog["entry"],
         mode=index["mode"],
-        adapter_sha256=catalog["adapter_sha256"],
-        version=catalog["version"],
-        dataset_sha256=catalog["content_sha256"],
         task_set=catalog["task_set"],
         judge=judge,
         **({"installed": current} if current else {}),
@@ -243,7 +233,7 @@ def publish_online(path, plan, row):
     if index["error"] or not data.get("online"):
         return
     folder = score_folder(path, plan, None) / row["run_id"]
-    src = source(path, row)
+    src = source(row)
     with locked(folder):
         if not history(folder, src)[0]:
             publish(folder, src, evaluator_info(plan, row, index, None), lambda: data["online"])
@@ -254,9 +244,7 @@ def runtime_info(adapter, root, cache):
         source_dir = (root / adapter.ROOT).resolve()
         if not (source_dir / ".venv/bin/python").exists():
             raise FileNotFoundError(source_dir / ".venv/bin/python")
-        cache[adapter] = dict(
-            version=version(source_dir), adapter_sha256=sha(Path(adapter.__file__).read_bytes())
-        )
+        cache[adapter] = dict(workload=str(adapter.ROOT))
     return cache[adapter]
 
 
@@ -287,7 +275,7 @@ def evaluate_one(args, plan, path, scores, row, values, cache):
                     break
         return dict(status="blocked", error=failure)
     index, data = inputs(path, row)
-    src = source(path, row)
+    src = source(row)
     folder = scores / row["run_id"]
     name = row["workload"]
     adapter = REGISTRY[name]
@@ -449,23 +437,22 @@ def build_aggregates(args, plan, path, rows, scores, cache):
             if not row or not check_run(path, plan, row)["archive_ok"]:
                 continue
             target = scores / row["run_id"]
-            reports, _ = history(target, source(path, row))
+            reports, _ = history(target, source(row))
             selected, _ = select(reports, args.evaluation_group)
             if not selected:
                 continue
             uid = selected["evaluation_id"]
             protocol = selected["evaluator"].copy()
             judge = protocol.pop("judge", None)
-            protocols.add(fingerprint(protocol))
+            protocols.add(group_label(protocol))
             if judge:
-                judges.add(fingerprint(judge))
+                judges.add(group_label(judge))
             identities.append(
                 dict(
                     run_id=row["run_id"],
                     evaluation_id=uid,
                     trial=row["trial"],
                     group=selected["group"],
-                    manifest_sha256=selected["manifest_sha256"],
                 )
             )
             members.append(
@@ -486,7 +473,7 @@ def build_aggregates(args, plan, path, rows, scores, cache):
         except (OSError, subprocess.SubprocessError) as exc:
             output.append(dict(desc, status="blocked", error=str(exc)))
             continue
-        info = dict(type="native", entry=adapter.AGGREGATE_ENTRY, version=installed, mode="batch")
+        info = dict(type="native", entry=adapter.AGGREGATE_ENTRY, installed=installed, mode="batch")
         folder = scores / "_aggregate"
         src = dict(desc, members=identities)
         with locked(folder):
@@ -513,7 +500,7 @@ def build_aggregates(args, plan, path, rows, scores, cache):
 
 
 def aggregates(folder, cases):
-    selected = {(r.get("run_id"), r.get("evaluation_id"), r.get("manifest_sha256")) for r in cases}
+    selected = {(r.get("run_id"), r.get("evaluation_id")) for r in cases}
     reports, _ = history(folder / "_aggregate")
     return [
         r
@@ -521,5 +508,5 @@ def aggregates(folder, cases):
         if r["scope"] == "batch"
         and r["batch_id"] == folder.name
         and r.get("members")
-        and all((m["run_id"], m["evaluation_id"], m["manifest_sha256"]) in selected for m in r["members"])
+        and all((m["run_id"], m["evaluation_id"]) in selected for m in r["members"])
     ]

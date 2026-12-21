@@ -12,7 +12,6 @@ from uuid import uuid4
 
 from ..config import ConfigError
 from ..edge.gateway import encode, fixed
-from .plan import digest
 
 
 class Events:
@@ -132,9 +131,8 @@ def relay(handler, run, raw, body):
     if getattr(run, "initial_image", None) and not run.requests:
         if not has_image(body["messages"]):
             raise ValueError("Initial visual observation was not transmitted")
-    fingerprint = digest(raw)
     previous = run.requests[-1] if run.requests else {}
-    retry = previous.get("fingerprint") == fingerprint and not previous.get("ok")
+    retry = getattr(run, "failed_payload", None) == raw
     attempt = previous["attempt"] + 1 if retry else 1
     if any(token.encode() in raw for token in (run.model, run.tool, run.fixture, run.host.key)):
         raise ValueError("Capability leaked into model context")
@@ -144,7 +142,6 @@ def relay(handler, run, raw, body):
         "role": "auxiliary" if plain else "agent",
         "request_id": uuid4().hex,
         "session_id": run.id,
-        "fingerprint": fingerprint,
         "turn_id": previous["turn_id"] if retry else len(run.requests) + 1,
         "attempt": attempt,
         "start_ns": handler.started,
@@ -157,6 +154,7 @@ def relay(handler, run, raw, body):
         "schema_bytes": len(encode(body.get("tools", []))),
         "messages": len(body["messages"]),
     }
+    run.failed_payload = None
     run.requests.append(row)
     capture = run.plan["model_trace"]["gateway_capture"]
     if capture:
@@ -250,6 +248,8 @@ def relay(handler, run, raw, body):
                 ))
             )
         )
+        if not row["ok"]:
+            run.failed_payload = raw
         run.host.any_success |= row["ok"]
         usage = row.get("usage") or {}
         row["usage_source"] = ("provider" if model else "fixture") if usage else "missing"
