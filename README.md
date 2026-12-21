@@ -20,7 +20,7 @@ xvfb-run -a .venv/bin/art serve --config configs/remote.toml
 .venv/bin/art edge --config configs/remote.toml --output fixed
 ```
 
-回到 B 复核批次。输出标签属于 B 的归档根目录。默认清单会运行全部 72 项。
+回到 B 复核批次。省略 `--output` 时，A 用本地时间（如 `20261221-153020`）命名新批次并打印名称。指定 `--output` 时沿用指定名称。批次保存在 B 的 `output_root` 下。默认清单会运行全部 72 项。
 
 ```bash
 .venv/bin/art edge-report runs/remote-v6/fixed --require-plan --require-all --require-cgroup --details

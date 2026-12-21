@@ -55,6 +55,8 @@ xvfb-run -a .venv/bin/art serve --config configs/remote.toml
 .venv/bin/art edge-report runs/remote-v6/fixed --require-plan --require-all --require-cgroup --details
 ```
 
+新批次可省略 `--output`，此时使用 Edge 本地时间 `YYYYMMDD-HHMMSS`。例如 `art edge --config configs/smoke.toml` 打印 `Output label: 20261221-153020`，若服务端配置 `output_root = "runs/server-smoke"`，则归档到 `runs/server-smoke/20261221-153020/`。显式指定的批次名优先。同秒重名不会覆盖已有目录，请换一个名称。`--resume` 必须用 `--output` 指定原批次名。
+
 默认清单下，以上三批分别是 8、24、72 项。每个标签只用一次。固定模式允许 `--resume` 复核同标签、同配置和相同顺序的计划并补跑失败或缺证据项。之前的索引和 run 目录保留。运行中断后先确认服务没有活动租约，必要时重启同配置的固定服务。不要将 v5 数据混入 v6。
 
 ## 费用和失败处理

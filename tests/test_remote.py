@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from agent_runtime_toolkits.config import ConfigError
+from agent_runtime_toolkits.remote.client import batch_label
 from agent_runtime_toolkits.remote.evidence import chain, decode_detail
 from agent_runtime_toolkits.remote.plan import plan, provider, selected, settings, validate_url
 from agent_runtime_toolkits.remote.server import Session
@@ -24,6 +25,13 @@ class RemotePlan(unittest.TestCase):
         config = root / "config.toml"
         config.write_text(Path("configs/remote.toml").read_text().replace(".runtime/remote-v6.key", str(key)))
         self.args = SimpleNamespace(model=None, live=False, config=config)
+
+    def test_batch_label(self):
+        self.assertRegex(batch_label(None, False), r"^[0-9]{8}-[0-9]{6}$")
+        for resume in (False, True):
+            self.assertEqual(batch_label(Path("pi-01"), resume), "pi-01")
+        with self.assertRaisesRegex(ConfigError, "--output"):
+            batch_label(None, True)
 
     def test_complete_unique_and_secret_free(self):
         cfg = settings(self.args, server=True)

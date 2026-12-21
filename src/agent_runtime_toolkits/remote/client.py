@@ -272,6 +272,14 @@ def advance(state):
             upload(state, {"run_id": state["id"], "error": "launch:" + type(exc).__name__})
 
 
+def batch_label(output, resume):
+    if output:
+        return str(output)
+    if resume:
+        raise ConfigError("--resume requires --output LABEL")
+    return time.strftime("%Y%m%d-%H%M%S")
+
+
 def run(args, argv):
     cfg = settings(args)
     exp = cfg["experiment"]
@@ -317,8 +325,7 @@ def run(args, argv):
         preview = request(url + "/v1/batches", "POST", body, cfg["control_key"])
         print(json.dumps(preview, indent=2))
         return 0
-    if not args.output:
-        raise ConfigError("Supply --output LABEL")
+    body["label"] = batch_label(args.output, args.resume)
     if not args.diagnostic_root_pid and not os.getenv("ART_CGROUP_PARENT"):
         return delegate(argv)
     parent = parent_for(args.diagnostic_root_pid, args.live)
@@ -340,6 +347,7 @@ def run(args, argv):
         response = request(address.removesuffix("/v1") + "/v1/capabilities")
         if response["role"] != role or response["version"] != 6 or response["mode"] != cfg["base"]["mode"]:
             raise ConfigError("Remote capability mismatch")
+    print("Output label:", body["label"], flush=True)
     start = request(url + "/v1/batches", "POST", body, cfg["control_key"])
     return advance(
         {

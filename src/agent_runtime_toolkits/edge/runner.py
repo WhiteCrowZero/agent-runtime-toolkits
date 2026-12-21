@@ -257,7 +257,7 @@ def add_cli(commands):
     parser.add_argument("--timeout", type=float, help="User wall clock protection per case, seconds")
     parser.add_argument("--budget", type=float, help=SUPPRESS)
     parser.add_argument("--profile", choices=("light", "standard"), default="standard", help=SUPPRESS)
-    parser.add_argument("--output", type=Path, help="New label under the host output root")
+    parser.add_argument("--output", type=Path, help="Remote batch label (default: edge local YYYYMMDD-HHMMSS, required for --resume)")
     parser.add_argument("--resume", action="store_true",
                         help="Recheck an existing fixed SSE batch and rerun only missing or failed cases")
 
