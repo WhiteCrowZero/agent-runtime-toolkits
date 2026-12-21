@@ -41,7 +41,7 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 
 ## 计划与运行
 
-两端配置都使用 `experiment.mode = "benchmark"`。默认 `trials = 1`，第一个 trial 使用 `seed`，后续逐次加一。SimuHome 初态使用原生 episode 内的 seed。每个任务的具体限制由原生协议及显式运行参数决定。
+两端配置都使用 `experiment.mode = "benchmark"`。默认 `trials = 1`，各轮复用指定的 `seed`，只有 trial 编号递增。SimuHome 初态使用原生 episode 内的 seed。每个任务的具体限制由原生协议及显式运行参数决定。
 
 | Workload | task_set | 运行要求 |
 |---|---|---|
@@ -62,20 +62,20 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 .venv/bin/art edge-report runs/run-all/one --require-plan --details
 ```
 
-未指定 `--output` 时使用 A 当地时间，格式为 `YYYYMMDD-HHMMSS`。同名批次不会覆盖。固定模式可用同一选题和 `--output one --resume` 复核冻结计划并重跑缺项、执行失败或归档损坏项。单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认只选 SimuHome 一道原生题，沿用同一评分契约。
+未指定 `--output` 时使用 A 当地时间，格式为 `YYYYMMDD-HHMMSS`。同名批次不会覆盖。固定模式可用同一选题和 `--output one --resume` 复核冻结计划并重跑缺项、执行失败或归档损坏项。单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认选 SimuHome 和 ALFWorld Visual 各一道题，六个 Harness 单轮共 12 项。详见[配置手册](remote-config.md)。
 
 ## 费用和失败处理
 
 - Agent 模型在 B 参照 [.env.example](../.env.example) 配置。使用真实模型时 B 在 `serve` 后追加 `--model real --live --env-file .env`，A 在 `edge` 后追加 `--model real --live`。使用新输出标签。401、403、404 或首次成功前的 400 会暂停派发。真实模式不自动续跑。上传中断可在同一服务存活时用原配置及 `--upload-only runs/spool/对应目录` 补传。
-- τ² 用户模拟器需 B 在 `serve` 后显式追加 `--allow-user-model --env-file .env`。读取 `ART_USER_API_KEY` 和可选的 `ART_USER_MODEL`、`ART_USER_BASE_URL`，缺省模型由上游按域选择。即便 Agent 使用固定 SSE，开启用户模拟器也可能计费。
-- Judge 只由 B 的 `evaluate --allow-judge --env-file .env` 授权，读取 `ART_JUDGE_API_KEY` 和可选的 `ART_JUDGE_BASE_URL`。SimuHome 另需 `ART_JUDGE_MODELS` 提供三个逗号分隔的模型名。AssetOpsBench 若原生选择 llm_judge 则提供一个且遵守上游自评限制。τ² 沿用原生语义和断言 Judge 配置。分别用不同文件或 `--run-id` 选中相应运行。用量缺失时费用未知。
+- 固定 SSE 下 τ² 用户由本地固定回复模拟，无需密钥。此时依赖模型的 Judge 评分标记为 blocked。τ² 用户模拟器跟随 Agent 模式，真实批次从 B 端环境或同一份环境文件读取 `ART_USER_API_KEY` 和可选的 `ART_USER_MODEL`、`ART_USER_BASE_URL`，缺省模型由上游按域选择。真实用户模型可能计费。
+- B 端 `evaluate` 继承已保存的批次模式，仅真实批次可调用付费 Judge。如需从文件加载凭据，追加 `--env-file .env`。读取 `ART_JUDGE_API_KEY` 和可选的 `ART_JUDGE_BASE_URL`。SimuHome 另需 `ART_JUDGE_MODELS` 提供三个逗号分隔的模型名。AssetOpsBench 若原生选择 llm_judge 则提供一个且遵守上游自评限制。τ² 沿用原生语义和断言 Judge 配置。分别用不同文件或 `--run-id` 选中相应运行。用量缺失时费用未知。
 - A 可设 `--timeout` 限制单题执行时间。B 默认租约 1800 秒，上游读取超时 120 秒，控制连接超时 180 秒。服务重启后在途会话无法继续。不要将这些限制解释为上游任务规则。
 
 ## 评分和复核
 
 默认评分目录为批次目录的同级 `scores/<batch_id>/`。若移到其他位置，给 `evaluate` 和 `edge-report` 同时传 `--scores-root DIR`。离线评分只在可信的上游目录运行，默认 `--workload-root ../workloads`。运行和评分原件含受限任务信息，不应直接公开。
 
-- `--plan-only` 只列预期动作及 Judge 需求。默认执行策略与 `--missing-only` 相同，沿用已完成报告。缺授权的任务标记 blocked，补齐条件后可再次补缺。
+- `--plan-only` 只列预期动作及 Judge 需求。默认执行策略与 `--missing-only` 相同，沿用已完成报告。缺凭据或模式不支持的任务标记 blocked，补齐条件后可再次补缺。
 - `--retry-failed` 处理失败或受阻项。若 Judge 是否扣费不明，先核对供应商账单。确认需要再次请求才用 `--run-id ID --reevaluate`。每次重评创建新 ID。在线专用题只能重新发布已保存结果。
 - `--aggregate` 按计划成员生成独立原生汇总，缺题、缺 trial 或配置不一致时不给汇总。若有多组有效结果，用 `--evaluation-group HASH` 指定 `--details` 列出的 group。
 - `edge-report` 只读。默认每个计划位置取最后一次运行，保留原始尝试数。`--require-grid` 要求清单内所有组合，`--require-all` 还要求完整题集，`--require-cgroup` 要求控制组可验证。命令退出成功不代表题目成功或达到测量开销门槛。

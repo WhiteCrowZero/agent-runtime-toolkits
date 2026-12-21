@@ -193,7 +193,7 @@ def plan(base, body, *, model_protocol="openai"):
                 for trial in range(1, base["trials"] + 1):
                     case = f"{len(cases) + 1:06}-{h}-{digest(encode([w, task, trial]))[:16]}"
                     cases[case] = [h, w, task]
-                    trials[case] = {"trial": trial, "seed": base["seed"] + trial - 1}
+                    trials[case] = {"trial": trial, "seed": base["seed"]}
                     if scene["missing"] or reasons or scene.get("unsupported"):
                         blocked += 1
     frozen = dict(

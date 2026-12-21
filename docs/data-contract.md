@@ -35,7 +35,7 @@
 | metrics.schema.json | 仅描述字段，source 是报告内的 JSON Pointer，aggregation 为 native_only |
 | manifest.json | 除清单本身外的文件路径与 SHA-256 |
 
-合法的 `false`、`0`、部分得分和空值原样保留。评分 completed 表示评测器返回可用结果。上游识别的错误哨兵保留在失败报告。缺授权、缺输入或无法核验来源标为 blocked，不填默认分。仅在同组内按完成时间和 evaluation_id 取最近有效报告，跨组需指定。汇总保存在 `_aggregate/<evaluation_id>`，以有序的运行、评分、清单摘要和 trial 关联，不复制到单题。
+合法的 `false`、`0`、部分得分和空值原样保留。评分 completed 表示评测器返回可用结果。上游识别的错误哨兵保留在失败报告。模式不支持、缺凭据、缺输入或无法核验来源标为 blocked，不填默认分。仅在同组内按完成时间和 evaluation_id 取最近有效报告，跨组需指定。汇总保存在 `_aggregate/<evaluation_id>`，以有序的运行、评分、清单摘要和 trial 关联，不复制到单题。
 
 ### 上游入口
 

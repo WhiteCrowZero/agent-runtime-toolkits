@@ -246,11 +246,13 @@ class Host:
             price_source=model.price_source if model else None,
         )
         self.user_env = {}
-        if args.allow_user_model:
+        if self.base["mode"] == "fixed_sse":
+            self.user_env = {"ART_USER_FIXTURE": "1"}
+            self.base["user_model"] = "fixture"
+        elif "tau2-bench" in self.base["workloads"]:
             values = (_dotenv(args.env_file) if args.env_file else {}) | os.environ
-            if not values.get("ART_USER_API_KEY"):
-                raise ConfigError("--allow-user-model requires ART_USER_API_KEY")
-            self.user_env = {"OPENAI_API_KEY": values["ART_USER_API_KEY"]}
+            if values.get("ART_USER_API_KEY"):
+                self.user_env["OPENAI_API_KEY"] = values["ART_USER_API_KEY"]
             if values.get("ART_USER_MODEL"):
                 self.user_env["ART_USER_MODEL"] = values["ART_USER_MODEL"]
             if values.get("ART_USER_BASE_URL"):

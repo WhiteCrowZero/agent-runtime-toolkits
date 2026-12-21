@@ -66,7 +66,9 @@ def catalog(root, task_set, excluded):
 
 
 def requirements(root, env):
-    return [] if env.get("OPENAI_API_KEY") else ["user simulator requires --allow-user-model and credentials"]
+    if env.get("ART_USER_FIXTURE") == "1":
+        return []
+    return [] if env.get("OPENAI_API_KEY") else ["live user simulator requires ART_USER_API_KEY"]
 
 
 def visible(message):
@@ -87,7 +89,10 @@ class Session(Base):
         domain = self.scene["domain"]
         split = {"test": "test", "extension": "full", "base": "base"}[self.scene["split"]]
         options = {"elicitation": {"strategy": "scaffolded"}} if domain == "intake" else {}
-        if os.getenv("ART_USER_MODEL"):
+        fixture_user = os.getenv("ART_USER_FIXTURE") == "1"
+        if fixture_user:
+            options["llm_user"] = "fixture"
+        elif os.getenv("ART_USER_MODEL"):
             options["llm_user"] = os.environ["ART_USER_MODEL"]
         cfg = self.config = TextRunConfig(
             domain=domain,
@@ -102,6 +107,8 @@ class Session(Base):
         orch = self.orch = build_text_orchestrator(cfg, task, simulation_id=self.ctx["run_id"])
         # No local agent generation, even when the customer or a tool responds multiple times.
         orch.agent.generate_next_message = self.agent_turn
+        if fixture_user:
+            orch.user.generate_next_message = self.fixture_user_turn
         self.pending = None
         orch._run_start_time = get_now()
         orch._run_start_perf = time.perf_counter()
@@ -122,6 +129,16 @@ class Session(Base):
     def cleanup(self):
         if not getattr(self, "finalized", False):
             self.orch._cleanup()
+
+    @staticmethod
+    def fixture_user_turn(message, state):
+        """Exercise the native dialogue without sending a customer request."""
+        from tau2.data_model.message import UserMessage
+
+        state.messages.extend(getattr(message, "tool_messages", [message]))
+        answer = UserMessage.text("Hello, I need help with my request.")
+        state.messages.append(answer)
+        return answer, state
 
     def agent_turn(self, message, state):
         if self.pending is None:

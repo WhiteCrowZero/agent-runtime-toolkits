@@ -428,7 +428,7 @@ class RemoteIntegration(unittest.TestCase):
             servers[name] = listener
             text = text.replace(f"192.168.136.1:{port}", f"127.0.0.1:{listener.server_port}")
         config.write_text(text)
-        args = SimpleNamespace(model=None, live=False, env_file=None, config=config, allow_user_model=False)
+        args = SimpleNamespace(model=None, live=False, env_file=None, config=config)
         self.enterContext(
             patch.object(server, "freeze", side_effect=lambda root, base, ws, env: synthetic_catalog(base))
         )

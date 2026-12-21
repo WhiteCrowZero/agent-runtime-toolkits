@@ -1,12 +1,14 @@
-# Edge v6 · remote.toml 配置手册
+# Edge v7 · remote.toml 与 smoke.toml 配置手册
 
-适用文件 [configs/remote.toml](../configs/remote.toml) · [两端启动指南](edge-matrix.md) · [采集数据字段](data-contract.md)
+[全量配置](../configs/remote.toml) · [Smoke 配置](../configs/smoke.toml) · [两端启动指南](edge-matrix.md) · [采集数据字段](data-contract.md)
+
+两端使用同一份实验配置。下表以 `remote.toml` 为主。当前 `smoke.toml` 选择六个 Harness，分别跑一道 SimuHome 文本题和一道 ALFWorld 视觉题，默认共 12 项。直接运行见第 6 节。
 
 **只换本次实验的对象或题号，直接用命令行。** 长期改变实验范围、采样频率或网络拓扑时，再改 TOML。更换供应商、模型 ID 或密钥时，通常只改宿主机的 `.env`。
 
 | 想做什么 | 修改位置 | 生效方式 |
 |---|---|---|
-| 临时选 Pi、第一题 | 虚拟机 `--harness pi --task 1` | 仅本批，未指定的维度仍选全部 |
+| 临时选 Pi 的一道文本题 | 虚拟机 `--harness pi --workload simuhome --task qt3_feasible_seed_1` | 只筛选本批任务 |
 | 固定研究对象和题目 | `[experiment]`、各 `[workloads.*]` | 两端同步，重启 serve |
 | 调整采集频率 | `[collection]` | 两端同步，重启 serve，使用新批次 |
 | 换模型 | 宿主机 `.env` | 重启 serve，两端选择相同的模型配置 |
@@ -19,6 +21,9 @@
 
 | 字段 | 当前值 | 作用与可选值 |
 |---|---|---|
+| `mode` | `"benchmark"` | 当前唯一支持的实验模式。模拟和真实批次都用此值。 |
+| `trials` | `1` | 每个 Harness 对每道题重复执行的次数，取正整数。 |
+| `seed` | `42` | 整数。每轮复用相同的种子，只有轮次编号递增。 |
 | `deployment` | `"vm_host"` | 虚拟机与宿主机。另有 `"local_http"` 同机 HTTP、`"physical_remote"` 独立物理机。切换部署类型时还需配置实际服务地址。 |
 | `control_url` | `"http://192.168.136.1:18400"` | 虚拟机获取计划、提交结果的控制服务根地址。用可达的 HTTP(S) URL，不追加 API 路径。 |
 | `allow_http` | `true` | `true` 允许内部服务使用 HTTP，`false` 仅允许 HTTPS。改为 false 前先部署 HTTPS 并更新所有相关 URL。 |
@@ -28,39 +33,36 @@
 | `model` | `"fixture"` | 引用已定义的模型配置名。当前可选 `"fixture"`、`"real"`，可被 `--model` 覆盖。建议默认模拟。 |
 | `order` | `"serial"` | 仅支持串行。依次遍历 Harness → Workload → 题号，按选定列表的顺序执行。 |
 
-命令行只能在 TOML 指定的范围内筛选。名称即使只有一个也写成数组，如 `harnesses = ["pi"]`。全选可写 `"all"` 或 `["all"]`。如果保留四个 Workload，单独指定 `--harness pi --task 1` 会跑 **4 项**。
+例如 `trials = 3`、`seed = 42` 时，三轮计划中的种子分别为 `42、42、42`。同一题在不同 Harness 上也使用相同的计划种子。ALFWorld 使用它初始化 Python 和 NumPy 的随机数生成器，τ² 将它传给原生模拟配置。SimuHome 初态沿用题目自带的种子。固定种子不会锁定真实模型的回复。
 
 ## 2. 题目与环境 [workloads.<名称>]
 
-四个小节分别设置以下两个字段。各服务的地址与端口对照见第 5 节。
+每个环境的 `base_url` 是虚拟机访问的服务根地址，端口见第 5 节。`evaluation = "native"` 使用原生评测。先用 `task_set` 选择题集，再用 `tasks` 指定 `"all"` 或不重复的原生任务 ID 字符串数组。数字形式的 ID 也要加引号，如 `["1"]`。
 
-| 字段 | 当前值 | 作用与可选值 |
-|---|---|---|
-| `base_url` | `http://192.168.136.1:18101` 至 `18104` | 各任务环境对虚拟机提供的 HTTP(S) 根地址，不加模型路径 `/v1`。 |
-| `tasks` | `"all"` | 每个环境独立选题。可写 `"all"` 或由整数 1、2、3 组成的非空、不重复数组，如 `[1, 3]`。不要写成字符串数组。 |
+| Workload | remote 题集 | smoke 题集 | smoke 预设任务 ID |
+|---|---|---|---|
+| SimuHome | `snapshot` | `snapshot` | `qt3_feasible_seed_1` |
+| τ²-Bench | `text_nontrain` | `three_domain_test` | `retail/5` |
+| ALFWorld Visual | `visual_eval` | `visual_eval` | `valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790` |
+| AssetOpsBench | `suite_all` | `suite_open` | `1` |
 
-### 示例：两个 Harness 共跑 8 项
-
-在原文件相应小节替换下列键，保留其他字段。未选中的环境配置可以留在文件中。
+`remote.toml` 对四个环境均选 `tasks = "all"`，总数由实际清单决定。`smoke.toml` 为每个环境预设一道题，只有列入 `[experiment].workloads` 的环境才会执行。
 
 ```toml
-[experiment]
-harnesses = ["pi", "openhands"]
-workloads = ["simuhome", "tau2-bench"]
-
-[workloads.simuhome]
-tasks = [1, 2, 3]
-
-[workloads.tau2-bench]
-tasks = [1]
+# 在 smoke.toml 的 [experiment] 中修改以下字段
+harnesses = "all"
+workloads = ["simuhome", "alfworld-visual"]
+trials = 1
+seed = 42
 ```
 
-预期为 2 × (3 + 1) = 8 项。此时不要加 `--task 2`，因为它会同时应用到两个环境，而 tau2-bench 只允许第 1 题。若只想跑第 2 题，需同时指定 `--workload simuhome`。
+在该配置中将 `workloads` 改为 `"all"` 可选中四个环境，单轮共 24 项。两端同步后重启服务。命令行只能缩小配置范围。`--task` 会同时应用到所选环境，按 ID 选单题时请一并指定 `--workload`。
 
 ## 3. 模型 [models.fixture] 与 [models.real]
 
 | 所属节 | 字段 | 当前值与修改规则 |
 |---|---|---|
+| 两者 | `vision` | fixture 在两份配置中均为 `true`。real 在 remote 中为 `false`，在 smoke 中为 `true`。视觉任务要求此项为 `true`，真实模型还需实际支持图片输入。 |
 | 两者 | `mode` | fixture 用 `"fixed_sse"`，返回预设流式响应。real 用 `"live"`，发起真实推理。模式必须与两端的 `--live` 一致。 |
 | 两者 | `gateway_url` | `"http://192.168.136.1:18500/v1"`。Harness 访问的网关地址，必须以 `/v1` 结尾。改网段时两节都改。 |
 | fixture | `fixture_url` | `"http://192.168.136.1:18501/v1"`。固定响应服务地址，直连校准时使用。保留 `/v1`。 |
@@ -71,7 +73,22 @@ tasks = [1]
 
 四个 `*_env` 字段都填**变量名**。除非希望更换变量命名，否则保留原值。宿主机进程已有的同名环境变量优先于 `.env`。
 
-### 示例：宿主机使用 DeepSeek
+### 统一切换模型模式
+
+| 两端启动参数 | Agent | τ² 用户模拟器 | 需要模型的 Judge |
+|---|---|---|---|
+| 默认配置，无额外参数 | 固定 SSE | 本地固定回复 | 评分标记为 `blocked`，不调用真实模型 |
+| `--model real --live` | 真实推理 | 真实用户模型 | 运行 `evaluate` 时使用真实 Judge |
+
+`serve` 和 `edge` 同时切换。独立评分从归档计划继承模式，无需再次传模型开关。真实批次的三个角色均可能产生费用，缺少必要凭据的任务或评分会被阻止。固定响应只验证交互链路，无法证明模型能看懂图片或完成任务。
+
+真实模式下，宿主机从环境变量或 `--env-file .env` 加载凭据。各角色可使用不同的服务。
+
+- Agent 使用下方示例中的变量。
+- τ² 用户模拟器需要 `ART_USER_API_KEY`，可选 `ART_USER_MODEL`、`ART_USER_BASE_URL`。
+- 需要模型评分时，给 `evaluate` 提供 `ART_JUDGE_API_KEY`，可选 `ART_JUDGE_BASE_URL`。SimuHome 的 `ART_JUDGE_MODELS` 填三个逗号分隔的模型名，AssetOpsBench 的 llm_judge 填一个。详见[费用和失败处理](edge-matrix.md#费用和失败处理)。
+
+### 宿主机的 DeepSeek 配置示例
 
 ```dotenv
 MODEL_PROTOCOL=deepseek
@@ -123,7 +140,7 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 | `[deployment.edge]` | `spool` | `"runs/spool"` | 虚拟机上传暂存目录。上传失败时保留对应批次以便补传。 |
 | `[deployment.server]` | `workload_root` | `"../workloads"` | 宿主机 Workload 源码及任务环境根目录。 |
 | `[deployment.server]` | `shader_cache` | `".runtime/mesa"` | Mesa 图形着色器缓存路径。省略此键则不指定该缓存目录。 |
-| `[deployment.server]` | `output_root` | `"runs/remote-v6"` | 宿主机归档根目录。新批次默认以 Edge 本地时间 `YYYYMMDD-HHMMSS` 命名。搭配 `--output pi-01` 得到 `runs/remote-v6/pi-01`。 |
+| `[deployment.server]` | `output_root` | `"runs/run-all"` | 宿主机归档根目录。smoke 使用 `runs/server-smoke`。新批次默认以 Edge 本地时间 `YYYYMMDD-HHMMSS` 命名。搭配 `--output pi-01` 得到 `runs/run-all/pi-01`。 |
 
 ### 监听地址与端口
 
@@ -145,42 +162,38 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 - **换网段**：更新表中所有外部 URL 的主机地址。转发命令的 `--bind` 填 Windows 面向虚拟机的地址，`--peer` 填虚拟机地址。只有虚拟机 IP 变化时，通常只需调整 peer。
 - **地址限制**：远程部署的外部 URL 不可指向回环、通配地址或虚拟机自身。服务 URL 不带用户信息、查询参数和片段。若取消转发，按实际直连端口填写 URL，不再额外加 1000。
 
-## 6. 改完如何验证
+## 6. 运行 Smoke 并核对结果
 
-1. 两端从各自项目根目录操作。可先分别执行 `cp -n configs/remote.toml configs/trial.toml`，在副本修改相同的公共配置。以下示例使用副本。若修改了端口，转发命令也要读取该副本。
-2. 在宿主机 WSL 启动模拟服务，确保 Windows 转发已启动。同端口已有旧服务时先停止旧服务。
+在项目根目录执行。先按[两端启动指南](edge-matrix.md)准备网络转发、控制密钥、虚拟机 cgroup 和 ALFWorld 视觉环境。下例使用固定响应。
 
-```bash
-xvfb-run -a .venv/bin/art serve --config configs/trial.toml
-```
-
-3. 在虚拟机预览。预览会联系控制服务，需要控制密钥和网络可用，不执行任务或模型推理。
+宿主机 WSL 启动服务。已有可用的 X11 显示时可去掉 `xvfb-run -a`。
 
 ```bash
-.venv/bin/art edge --config configs/trial.toml --plan-only
+xvfb-run -a .venv/bin/art serve --config configs/smoke.toml
 ```
 
-检查 `count` 与 `cases`。原配置应为 72 项，第 2 节示例应为 8 项。下列命令在这两种配置下都只选 1 项。
+虚拟机先预览计划。默认应看到 `count = 12`，确认 `blocked = 0` 再执行。每次使用新的输出名。
 
 ```bash
-.venv/bin/art edge --config configs/trial.toml \
-  --harness pi --workload simuhome --task 1 --plan-only
+.venv/bin/art edge --config configs/smoke.toml --plan-only
+.venv/bin/art edge --config configs/smoke.toml --output smoke-01
 ```
 
-4. 预览正确后，按[运行指南](edge-matrix.md)准备虚拟机 cgroup，将最后的 `--plan-only` 换为 `--output trial-pi-01`。完成后回宿主机检查实际归档。若改过 output_root，替换下面的目录。
+宿主机查看归档。
 
 ```bash
-.venv/bin/art edge-report runs/remote-v6/trial-pi-01 \
-  --require-plan --require-cgroup --details
+.venv/bin/art edge-report runs/server-smoke/smoke-01 --require-grid --require-cgroup --details
 ```
 
-仅完整 72 项验收才加 `--require-all`。预览成功仅说明控制服务能生成计划，真实模型兼容性和采集开销仍需独立验证。
+对照 `expected` 检查 `execution_completed`、`verified_archives` 和 `collection_complete`。视觉任务另看 `collection_issues` 中是否有 `visual_feedback`，它表示工具反馈中应有的图片未在对应模型请求中检出。评分状态见 `evaluation_statuses`。
+
+`--require-grid` 要求覆盖配置中的全部 Harness 与 Workload 组合。只跑部分组合时去掉它。`--require-all` 还要求覆盖完整候选题集，抽题 smoke 不加此参数。
 
 ### 常见问题
 
 | 现象 | 优先检查 |
 |---|---|
-| 选择项无效 | 名称拼写、重复项、题号是否为整数、每个选中环境是否都允许指定题号。 |
+| 选择项无效 | 名称拼写、重复项、任务 ID 是否为字符串、每个选中环境是否都包含该 ID。 |
 | 预览连接失败 | 转发器是否就绪、peer 是否为当前虚拟机、控制端口偏移是否正确、服务是否已启动。 |
 | 两端计划不一致 | 对照两端配置、命令行模型参数，确认宿主机已重启并加载新文件。 |
 | 真实模型拒绝启动 | 两端都选 real 并带 --live，检查采集组合、宿主机密钥变量名与上游 HTTPS 地址。 |

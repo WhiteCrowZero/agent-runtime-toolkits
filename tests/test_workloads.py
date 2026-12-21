@@ -58,6 +58,7 @@ class Workloads(unittest.TestCase):
         doc = plan(base, {})
         verify_plan(dict(doc, batch_id="a" * 32))
         self.assertEqual(doc["count"], 2004)
+        self.assertEqual({x["seed"] for x in doc["trials_by_case"].values()}, {7})
         self.assertEqual(doc["blocked"], 0)
         self.assertEqual(plan(dict(base, vision=False), {})["blocked"], 2004)
         self.assertEqual(len(set(doc["cases"])), 2004)

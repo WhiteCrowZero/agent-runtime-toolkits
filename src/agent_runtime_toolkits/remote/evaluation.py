@@ -307,8 +307,8 @@ def evaluate_one(args, plan, path, scores, row, values, cache):
     if not reason and online and not data.get("online"):
         reason = "Missing live result"
     if not reason and judge:
-        if not args.allow_judge:
-            reason = "Requires --allow-judge"
+        if plan.get("mode") != "live":
+            reason = "Model judging requires a live batch"
         elif not values.get("ART_JUDGE_API_KEY") or not judge["ready"]:
             reason = "Missing ART_JUDGE_API_KEY or incorrect ART_JUDGE_MODELS"
 
@@ -386,7 +386,9 @@ def evaluate(args):
     plan = read(path / "plan.json")
     verify_plan(plan)
     scores = score_folder(path, plan, args.scores_root)
-    values = (_dotenv(args.env_file) if args.env_file else {}) | os.environ
+    values = {}
+    if plan.get("mode") == "live":
+        values = (_dotenv(args.env_file) if args.env_file else {}) | os.environ
     rows = lines(path / "batch.jsonl")
     cache, results = {}, []
     requested = set(args.run_id or [])
