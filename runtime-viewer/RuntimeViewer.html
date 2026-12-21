@@ -4,90 +4,493 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">
 <title>Runtime Viewer · 运行分析</title>
-<style>*{box-sizing:border-box}
-:root{font:14px/1.55 "Segoe UI",Arial,"Microsoft YaHei",sans-serif;color:#192942;background:#f3f6fa;--muted:#66768e;--line:#dfe6ef;--blue:#315ede;font-variant-numeric:tabular-nums}
-body{margin:0;min-width:1100px}
-.wrap{width:95%;max-width:1800px;margin:auto}
-.row,nav,button,.brand,label{display:flex;align-items:center;gap:10px}
-.push{margin-left:auto}
-header{background:#122039;color:white}
-header>.row{height:66px;gap:3vw}
-.brand{font-size:19px;letter-spacing:-.5px;white-space:nowrap}
-button,select,input{color:inherit;font:inherit}
-button,select,label{border:1px solid #d7e0eb;border-radius:7px;background:white;padding:0 12px;height:35px;font-size:13px;white-space:nowrap;cursor:pointer;transition:background .15s}
-select{max-width:255px;padding:0 7px;text-overflow:ellipsis}
-button:hover,select:hover,label:focus-within{border-color:#8ea8ef;color:var(--blue);background:#f8faff}
-header button{background:transparent;color:#ced8e9;border-color:#47556e}
-header button:hover,nav button.active{color:white;background:#233653}
-nav{gap:4px;height:100%}
-nav button{border:0;height:100%;border-radius:0;position:relative;font-size:14px}
-nav .active:after{content:"";height:3px;position:absolute;inset:auto 12px 0;background:#60e0c3}
-#open{background:#5279ed;border-color:transparent;color:white;font-weight:600}
-#open:hover,.primary:hover{background:#244ccc;color:white}
-#help{width:29px;height:29px;border-radius:50%;justify-content:center}
-[hidden]{display:none!important}
-main{padding:22px 0 36px}
-h1,h2,h3,p{margin:0}
-h1{font-size:23px;letter-spacing:.3px}
-h2{font-size:16px;display:flex;gap:10px;align-items:center}
-h3{font-size:15px}
-.title,.filters{margin-bottom:16px}
-.title{gap:15px}
-.muted,small,footer,.hint,dt{color:var(--muted);font-size:13px;font-weight:400}
-.hint{margin:0 0 14px;line-height:1.7}
-label{width:310px;color:#8392a9;background:white}
-label input{border:0;outline:none;width:100%;background:transparent;color:#1a2a44}
-.filters b{color:#273e60}
-section{background:white;border:1px solid var(--line);box-shadow:0 2px 4px #192b4b04;border-radius:12px;margin-bottom:16px;min-width:0;padding:18px 20px}
-.heading{margin-bottom:15px;min-height:26px}
-.heading select,.heading button{height:31px;font-size:12px}
-.kpis,.pair{display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:16px}
-.kpis section{padding:15px 18px}
-.kpis .row{font-size:13px;color:#455774;font-weight:500}
-.kpis strong{font-size:clamp(22px,1.85vw,33px);letter-spacing:-.6px;line-height:1.55}
-.kpis i{display:grid;place-items:center;color:var(--tone);background:color-mix(in srgb,var(--tone) 10%,white);height:27px;width:27px;border-radius:7px}
-footer{font-size:12px;overflow-wrap:anywhere}
-.plot{width:100%}
-.badge{border-radius:5px;color:#60718a;background:#eef2f8;display:inline-block;white-space:nowrap;font-size:12px;padding:3px 8px;font-weight:500}
-.good{color:#087864;background:#ddf7ef}
-.bad{color:#b63452;background:#ffebef}
-.warn{color:#985916;background:#fff1d7}
-.scroll{overflow:auto;max-height:70vh;margin:0 -20px}
-table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;white-space:nowrap;text-align:left}
-td,th{border-bottom:1px solid #ebeff5;padding:12px 10px}
-th{position:sticky;top:0;z-index:1;background:#f6f8fc;color:#566780;font-size:12px;font-weight:500}
-td:first-child,th:first-child{padding-left:20px}
-td:last-child,th:last-child{padding-right:20px}
-button.sort{padding:0;height:auto;background:none;border:0;font-size:inherit}
-tr[data-act]{cursor:pointer}
-tr:hover td{background:#f3f7ff}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px}
-.clip{display:inline-block;max-width:clamp(105px,11vw,290px);text-overflow:ellipsis;overflow:hidden;vertical-align:middle}
-input[type=checkbox]{height:15px;width:15px;vertical-align:middle;accent-color:var(--blue);cursor:pointer}
-.bar{display:block;background:linear-gradient(to right,#e3ebff var(--w),transparent var(--w));padding:3px 6px;border-radius:3px}
-.primary{background:var(--blue);color:white;border:none}
-.pager{margin-top:14px;color:var(--muted);font-size:12px}
-.empty{color:var(--muted);padding:48px 0;text-align:center}
-.empty button{margin:16px auto}
-dialog{border:none;border-radius:14px;width:min(960px,85vw);padding:24px;color:inherit;box-shadow:0 18px 70px #1020392b}
-dialog::backdrop{background:#13223b77}
-article{margin-top:18px;max-height:72vh;overflow:auto}
-article p{margin:10px 0 22px}
-dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px 28px}
-dd{margin:3px 0;font-weight:500;overflow-wrap:anywhere}
-details{border-top:1px solid #e8edf4}
-summary{cursor:pointer;padding:12px 0;overflow-wrap:anywhere;color:#38547c}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f8fc;border-radius:7px;font:13px/1.7 Consolas,monospace;padding:14px;max-height:58vh;overflow:auto}
-#loading{position:fixed;inset:0;background:#152641cc;color:white;text-align:center;padding-top:42vh;font-size:18px;z-index:5}
-.sub{display:flex;gap:6px;border-bottom:1px solid #d2ddec;margin:8px 0 18px}
-.sub button{border:none;background:none;color:#536680;height:43px;border-radius:0;font-size:14px}
-.sub button.active{border-bottom:3px solid var(--blue);color:var(--blue);font-weight:600}
-.sub button:hover{background:#eaf0fd}
-button.link{display:inline-flex;color:var(--blue);border:none;background:none;padding:0;height:auto}
-.link:hover{text-decoration:underline}
-.long{overflow-wrap:anywhere;white-space:pre-wrap;max-height:250px;overflow:auto}
-img{max-width:100%;max-height:440px;border-radius:7px}
-@media(max-width:1280px){.wrap{width:97%}header>.row{gap:16px}nav button,.sub button{padding:0 8px;gap:6px;font-size:13px}.pair,.kpis{gap:10px}.heading .row{gap:5px}.kpis section{padding:12px}td,th{padding:10px 7px}}
+<style>* {
+  box-sizing: border-box;
+}
+:root {
+  font:
+    14px/1.55 'Segoe UI',
+    Arial,
+    'Microsoft YaHei',
+    sans-serif;
+  color: #192942;
+  background: #f3f6fa;
+  --muted: #66768e;
+  --line: #dfe6ef;
+  --blue: #315ede;
+  font-variant-numeric: tabular-nums;
+}
+body {
+  margin: 0;
+  min-width: 1100px;
+}
+.wrap {
+  width: 95%;
+  max-width: 1800px;
+  margin: auto;
+}
+.row,
+nav,
+button,
+.brand,
+label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.push {
+  margin-left: auto;
+}
+header {
+  background: #122039;
+  color: white;
+}
+header > .row {
+  height: 66px;
+  gap: 3vw;
+}
+.brand {
+  font-size: 19px;
+  letter-spacing: -0.5px;
+  white-space: nowrap;
+}
+button,
+select,
+input {
+  color: inherit;
+  font: inherit;
+}
+button,
+select,
+label {
+  border: 1px solid #d7e0eb;
+  border-radius: 7px;
+  background: white;
+  padding: 0 12px;
+  height: 35px;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+select {
+  max-width: 255px;
+  padding: 0 7px;
+  text-overflow: ellipsis;
+}
+button:hover,
+select:hover,
+label:focus-within {
+  border-color: #8ea8ef;
+  color: var(--blue);
+  background: #f8faff;
+}
+header button {
+  background: transparent;
+  color: #ced8e9;
+  border-color: #47556e;
+}
+header button:hover,
+nav button.active {
+  color: white;
+  background: #233653;
+}
+nav {
+  gap: 4px;
+  height: 100%;
+}
+nav button {
+  border: 0;
+  height: 100%;
+  border-radius: 0;
+  position: relative;
+  font-size: 14px;
+}
+nav .active:after {
+  content: '';
+  height: 3px;
+  position: absolute;
+  inset: auto 12px 0;
+  background: #60e0c3;
+}
+#open {
+  background: #5279ed;
+  border-color: transparent;
+  color: white;
+  font-weight: 600;
+}
+#open:hover,
+.primary:hover {
+  background: #244ccc;
+  color: white;
+}
+#help {
+  width: 29px;
+  height: 29px;
+  border-radius: 50%;
+  justify-content: center;
+}
+[hidden] {
+  display: none !important;
+}
+main {
+  padding: 22px 0 36px;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 23px;
+  letter-spacing: 0.3px;
+}
+h2 {
+  font-size: 16px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+h3 {
+  font-size: 15px;
+}
+.title,
+.filters {
+  margin-bottom: 16px;
+}
+.title {
+  gap: 15px;
+}
+.muted,
+small,
+footer,
+.hint,
+dt {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.hint {
+  margin: 0 0 14px;
+  line-height: 1.7;
+}
+label {
+  width: 310px;
+  color: #8392a9;
+  background: white;
+}
+label input {
+  border: 0;
+  outline: none;
+  width: 100%;
+  background: transparent;
+  color: #1a2a44;
+}
+.filters b {
+  color: #273e60;
+}
+section {
+  background: white;
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 4px #192b4b04;
+  border-radius: 12px;
+  margin-bottom: 16px;
+  min-width: 0;
+  padding: 18px 20px;
+}
+.heading {
+  margin-bottom: 15px;
+  min-height: 26px;
+}
+.heading select,
+.heading button {
+  height: 31px;
+  font-size: 12px;
+}
+.kpis,
+.pair {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 16px;
+}
+.kpis section {
+  padding: 15px 18px;
+}
+.kpis .row {
+  font-size: 13px;
+  color: #455774;
+  font-weight: 500;
+}
+.kpis strong {
+  font-size: clamp(22px, 1.85vw, 33px);
+  letter-spacing: -0.6px;
+  line-height: 1.55;
+}
+.kpis i {
+  display: grid;
+  place-items: center;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 10%, white);
+  height: 27px;
+  width: 27px;
+  border-radius: 7px;
+}
+footer {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.plot {
+  width: 100%;
+}
+.badge {
+  border-radius: 5px;
+  color: #60718a;
+  background: #eef2f8;
+  display: inline-block;
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 3px 8px;
+  font-weight: 500;
+}
+.good {
+  color: #087864;
+  background: #ddf7ef;
+}
+.bad {
+  color: #b63452;
+  background: #ffebef;
+}
+.warn {
+  color: #985916;
+  background: #fff1d7;
+}
+.scroll {
+  overflow: auto;
+  max-height: 70vh;
+  margin: 0 -20px;
+}
+table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  font-size: 13px;
+  white-space: nowrap;
+  text-align: left;
+}
+td,
+th {
+  border-bottom: 1px solid #ebeff5;
+  padding: 12px 10px;
+}
+th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f6f8fc;
+  color: #566780;
+  font-size: 12px;
+  font-weight: 500;
+}
+td:first-child,
+th:first-child {
+  padding-left: 20px;
+}
+td:last-child,
+th:last-child {
+  padding-right: 20px;
+}
+button.sort {
+  padding: 0;
+  height: auto;
+  background: none;
+  border: 0;
+  font-size: inherit;
+}
+tr[data-act] {
+  cursor: pointer;
+}
+tr:hover td {
+  background: #f3f7ff;
+}
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 8px;
+}
+.clip {
+  display: inline-block;
+  max-width: clamp(105px, 11vw, 290px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  vertical-align: middle;
+}
+input[type='checkbox'] {
+  height: 15px;
+  width: 15px;
+  vertical-align: middle;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+.bar {
+  display: block;
+  background: linear-gradient(to right, #e3ebff var(--w), transparent var(--w));
+  padding: 3px 6px;
+  border-radius: 3px;
+}
+.primary {
+  background: var(--blue);
+  color: white;
+  border: none;
+}
+.pager {
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.empty {
+  color: var(--muted);
+  padding: 48px 0;
+  text-align: center;
+}
+.empty button {
+  margin: 16px auto;
+}
+dialog {
+  border: none;
+  border-radius: 14px;
+  width: min(960px, 85vw);
+  padding: 24px;
+  color: inherit;
+  box-shadow: 0 18px 70px #1020392b;
+}
+dialog::backdrop {
+  background: #13223b77;
+}
+article {
+  margin-top: 18px;
+  max-height: 72vh;
+  overflow: auto;
+}
+article p {
+  margin: 10px 0 22px;
+}
+dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 15px 28px;
+}
+dd {
+  margin: 3px 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+details {
+  border-top: 1px solid #e8edf4;
+}
+summary {
+  cursor: pointer;
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+  color: #38547c;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f5f8fc;
+  border-radius: 7px;
+  font:
+    13px/1.7 Consolas,
+    monospace;
+  padding: 14px;
+  max-height: 58vh;
+  overflow: auto;
+}
+#loading {
+  position: fixed;
+  inset: 0;
+  background: #152641cc;
+  color: white;
+  text-align: center;
+  padding-top: 42vh;
+  font-size: 18px;
+  z-index: 5;
+}
+.sub {
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid #d2ddec;
+  margin: 8px 0 18px;
+}
+.sub button {
+  border: none;
+  background: none;
+  color: #536680;
+  height: 43px;
+  border-radius: 0;
+  font-size: 14px;
+}
+.sub button.active {
+  border-bottom: 3px solid var(--blue);
+  color: var(--blue);
+  font-weight: 600;
+}
+.sub button:hover {
+  background: #eaf0fd;
+}
+button.link {
+  display: inline-flex;
+  color: var(--blue);
+  border: none;
+  background: none;
+  padding: 0;
+  height: auto;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.long {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 250px;
+  overflow: auto;
+}
+img {
+  max-width: 100%;
+  max-height: 440px;
+  border-radius: 7px;
+}
+@media (max-width: 1280px) {
+  .wrap {
+    width: 97%;
+  }
+  header > .row {
+    gap: 16px;
+  }
+  nav button,
+  .sub button {
+    padding: 0 8px;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .pair,
+  .kpis {
+    gap: 10px;
+  }
+  .heading .row {
+    gap: 5px;
+  }
+  .kpis section {
+    padding: 12px;
+  }
+  td,
+  th {
+    padding: 10px 7px;
+  }
+}
 </style>
 <body>
 <header><div class="wrap row"><strong class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#5be1bd"/><path d="M5 17h5l3-9 5 16 3-10 2 3h4" stroke="#13283a" stroke-width="2.4" fill="none" stroke-linejoin="round"/></svg> Runtime Viewer</strong>
@@ -146,670 +549,2378 @@ var Fr={},Gr={};var Wr,Hr=function(){function t(t,e,n){var i=this;this._sleepAft
 <script>
 'use strict';
 // Directory paths are keys in the user's selection. Never fetch a path from a record.
-const num=Number.isFinite, uniq=a=>[...new Set(a)], sum=a=>a.reduce((x,y)=>x+y,0)
-function stats(a,kind='mean'){
- const v=a.filter(num)
- if(!v.length)return null
- if(kind==='sum')return sum(v)
- if(kind==='mean')return sum(v)/v.length
- if(kind==='max')return v.reduce((x,y)=>Math.max(x,y))
- v.sort((x,y)=>x-y)
- const i=(v.length-1)*(kind==='p95'?.95:.5)
- return v[Math.floor(i)]+(v[Math.ceil(i)]-v[Math.floor(i)])*(i%1)
+const num = Number.isFinite,
+  uniq = (a) => [...new Set(a)],
+  sum = (a) => a.reduce((x, y) => x + y, 0)
+function stats(a, kind = 'mean') {
+  const v = a.filter(num)
+  if (!v.length) return null
+  if (kind === 'sum') return sum(v)
+  if (kind === 'mean') return sum(v) / v.length
+  if (kind === 'max') return v.reduce((x, y) => Math.max(x, y))
+  v.sort((x, y) => x - y)
+  const i = (v.length - 1) * (kind === 'p95' ? 0.95 : 0.5)
+  return v[Math.floor(i)] + (v[Math.ceil(i)] - v[Math.floor(i)]) * (i % 1)
 }
-const div=(x,y)=>num(x)&&y>0?x/y:null, delta=(b,a)=>num(a)&&num(b)?b-a:null
-const ms=(b,a)=>div(delta(b,a),1e6), duration=x=>ms(x.end_ns,x.start_ns)
-const MiB=1048576
-function summarize(r,{meter={},scope={},observer={}},seconds,req,tools,net){
- const end=scope.end||{},cpu=end['cpu.stat']||{},covered=sum(seconds.map(x=>x.covered_ns))
- const rx=net?.filter(x=>x.role==='tool')
- const total=(rows,key)=>rows?.length===0?0:stats((rows||[]).map(x=>x[key]),'sum')
- const bytes=rows=>rows?stats(rows.flatMap(x=>[x.request_bytes,x.response_bytes]),'sum'):null
- const first=(req||[]).map(x=>ms(x.first_content_ns,x.start_ns))
- const wall=div(duration(meter),1000), cpuTime=div(cpu.usage_usec,1e6)
- const usage=(req||[]).map(x=>x.usage||{})
- Object.assign(r,{wall,cpu:cpuTime,cores:div(cpuTime,wall),peak:div(end['memory.peak'],MiB),
- mem:div(sum(seconds.map(x=>x.memory_byte_ns)),covered*MiB),covered:covered/1e9,
- sampled:div(stats(seconds.map(x=>x.sampled_peak_bytes),'max'),MiB),
- requests:req?.length,rounds:req?uniq(req.map(x=>x.turn_id).filter(v=>v!=null)).length:null,
- tools:tools?.length,feedback:tools?.filter(x=>x.feedback_request).length,
- tokens:req?total(usage,'total_tokens'):null,missing:req?.filter(x=>!num(x.usage?.total_tokens)).length,
- known:total(req,'estimated_usd'),cost:req?.every(x=>num(x.estimated_usd))?total(req,'estimated_usd'):null,
- first:stats(first),p95:stats(first,'p95'),modelBytes:bytes(req),toolBytes:bytes(rx),
- observer:div(observer.end?.['cpu.stat']?.usage_usec,1000),samples:meter.samples,
- missed:meter.missed,dropped:meter.dropped,verified:scope.verified,exit:meter.exit_code})
+const div = (x, y) => (num(x) && y > 0 ? x / y : null),
+  delta = (b, a) => (num(a) && num(b) ? b - a : null)
+const ms = (b, a) => div(delta(b, a), 1e6),
+  duration = (x) => ms(x.end_ns, x.start_ns)
+const MiB = 1048576
+function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, tools, net) {
+  const end = scope.end || {},
+    cpu = end['cpu.stat'] || {},
+    covered = sum(seconds.map((x) => x.covered_ns))
+  const rx = net?.filter((x) => x.role === 'tool')
+  const total = (rows, key) =>
+    rows?.length === 0
+      ? 0
+      : stats(
+          (rows || []).map((x) => x[key]),
+          'sum',
+        )
+  const bytes = (rows) =>
+    rows
+      ? stats(
+          rows.flatMap((x) => [x.request_bytes, x.response_bytes]),
+          'sum',
+        )
+      : null
+  const first = (req || []).map((x) => ms(x.first_content_ns, x.start_ns))
+  const wall = div(duration(meter), 1000),
+    cpuTime = div(cpu.usage_usec, 1e6)
+  const usage = (req || []).map((x) => x.usage || {})
+  Object.assign(r, {
+    wall,
+    cpu: cpuTime,
+    cores: div(cpuTime, wall),
+    peak: div(end['memory.peak'], MiB),
+    mem: div(sum(seconds.map((x) => x.memory_byte_ns)), covered * MiB),
+    covered: seconds.length ? covered / 1e9 : null,
+    sampled: div(
+      stats(
+        seconds.map((x) => x.sampled_peak_bytes),
+        'max',
+      ),
+      MiB,
+    ),
+    requests: req?.length,
+    rounds: req ? uniq(req.map((x) => x.turn_id).filter((v) => v != null)).length : null,
+    tools: tools?.length,
+    feedback: tools?.filter((x) => x.feedback_request).length,
+    tokens: req ? total(usage, 'total_tokens') : null,
+    missing: req?.filter((x) => !num(x.usage?.total_tokens)).length,
+    known: total(req, 'estimated_usd'),
+    cost: req?.every((x) => num(x.estimated_usd)) ? total(req, 'estimated_usd') : null,
+    first: stats(first),
+    p95: stats(first, 'p95'),
+    modelBytes: bytes(req),
+    toolBytes: bytes(rx),
+    observer: div(observer.end?.['cpu.stat']?.usage_usec, 1000),
+    samples: meter.samples,
+    missed: meter.missed,
+    dropped: meter.dropped,
+    verified: scope.verified,
+    exit: meter.exit_code,
+  })
 }
-function score(r,group){
- const valid=r.reports.filter(x=>x.status==='completed'&&(!group||group===x.group))
- const choose=uniq(valid.map(x=>x.group)).length>1
- const selected=choose?null:valid.at(-1)
- const m=selected?.native_metrics
- r.evaluation=choose?'selection_required':selected?.status||r.reports.at(-1)?.status||(r.invalid?'invalid':'pending')
- r.selected=selected
- r.value=m?.reward??m?.average_points??m?.score?.score??m?.score
+function score(r, group) {
+  const valid = r.reports.filter((x) => x.status === 'completed' && (!group || group === x.group))
+  const choose = uniq(valid.map((x) => x.group)).length > 1
+  const selected = choose ? null : valid.at(-1)
+  const m = selected?.native_metrics
+  r.evaluation = choose
+    ? 'selection_required'
+    : selected?.status ||
+      r.reports.at(-1)?.status ||
+      (r.invalid ? 'invalid' : r.blocked ? 'blocked' : 'pending')
+  r.selected = selected
+  r.value = m?.reward ?? m?.average_points ?? m?.score?.score ?? m?.score
 }
-function sameSource(r,s){
- return ['batch_id','case_id','run_id','reference','workload','task_id','harness','task_set','split','trial','seed'].every(k=>s[k]===r[k])
+function sameSource(r, s) {
+  return [
+    'batch_id',
+    'case_id',
+    'run_id',
+    'reference',
+    'workload',
+    'task_id',
+    'harness',
+    'task_set',
+    'split',
+    'trial',
+    'seed',
+  ].every((k) => s[k] === r[k])
 }
-const base=p=>p.slice(0,p.lastIndexOf('/')+1)
-async function pool(items,fn){
- let i=0
- await Promise.all(Array.from({length:6},async()=>{while(i<items.length)await fn(items[i++])}))
+const base = (p) => p.slice(0, p.lastIndexOf('/') + 1)
+async function pool(items, fn) {
+  let i = 0
+  await Promise.all(
+    Array.from({ length: 6 }, async () => {
+      while (i < items.length) await fn(items[i++])
+    }),
+  )
 }
-async function read(file,issues=[],name=''){
- if(!file)return
- try{
- const s=await file.text()
- if(!name.endsWith('.jsonl'))return JSON.parse(s)
- const out=[]
- for(const [i,line] of s.split('\n').entries())if(line.trim()){
- try{const o=JSON.parse(line);if(!o||typeof o!=='object')throw Error();out.push(o)}
- catch{issues.push(name+' 第 '+(i+1)+' 行无法解析')}
- }
- return out
- }catch{issues.push(name+' 读取失败')}
+async function read(file, issues = [], name = '') {
+  if (!file) return
+  try {
+    const s = await file.text()
+    if (!name.endsWith('.jsonl')) return JSON.parse(s)
+    const out = []
+    for (const [i, line] of s.split('\n').entries())
+      if (line.trim()) {
+        try {
+          const o = JSON.parse(line)
+          if (!o || typeof o !== 'object') throw Error()
+          out.push(o)
+        } catch {
+          issues.push(name + ' 第 ' + (i + 1) + ' 行无法解析')
+        }
+      }
+    return out
+  } catch {
+    issues.push(name + ' 读取失败')
+  }
 }
-const from=(r,name)=>read(r.files.get(name),r.issues,name)
-const resources=(r,name)=>from(r,'instances/'+r.harness+'/resources/'+name+'.jsonl')
-async function indexFiles(files,progress){
- const batches=new Map(),issues=[],folders=new Map(),runs=new Map(),scores=[],paths=[...files.keys()]
- function batch(id){
- if(!batches.has(id))batches.set(id,{id,name:id,plan:{},rows:[],aggregates:[],index:[]})
- return batches.get(id)
- }
- const roots=new Set(paths.filter(p=>/\/(result|report)\.json$/.test(p)&&!p.endsWith('/native/result.json')).map(base))
- for(const p of paths){
- let dir=base(p)
- while(dir&&!roots.has(dir))dir=base(dir.slice(0,-1))
- if(dir){
- if(!folders.has(dir))folders.set(dir,new Map())
- folders.get(dir).set(p.slice(dir.length),files.get(p))
- }
- }
- await pool(paths.filter(p=>p.endsWith('/plan.json')),async p=>{
- const plan=await read(files.get(p),issues,p)
- if(plan?.layout_version!==7||!plan.batch_id)return
- Object.assign(batch(plan.batch_id),{plan,name:base(p).split('/').at(-2),index:await read(files.get(base(p)+'batch.jsonl'),issues,'batch.jsonl')||[]})
- })
- let n=0
- await pool([...folders],async ([path,map])=>{
- const name=map.has('report.json')?'report.json':'result.json'
- const raw=await read(map.get(name),issues,path+name)
- if(!raw?.batch_id)return
- if(name==='report.json'){
- if(raw.schema_version!==1||raw.evaluation_id!==path.split('/').at(-2))return
- const source=await read(map.get('source.json'),issues,path+'source.json')
- if(source)scores.push({raw,source,map})
- return
- }
- if(raw.layout_version!==7||!raw.run_id)return
- const r={...raw,files:map,issues:[],reports:[],invalid:0}
- const manifest=await from(r,'manifest.json')
- if(!manifest||manifest.run_id!==r.run_id||manifest.batch_id!==r.batch_id)r.issues.push('清单缺失或身份不符')
- for(const f of manifest?.files||[])if(!map.has(f))r.issues.push('缺少 '+f)
- try{
- summarize(r,await from(r,'observer/meter.json')||{},await resources(r,'seconds')||[],await from(r,'requests.jsonl'),await from(r,'tools.jsonl'),await from(r,'remote/network.jsonl'))
- }catch{r.issues.push('指标格式异常')}
- runs.set(r.batch_id+'/'+r.run_id,r)
- if(++n%10===0)progress('已读取 '+n+' 条运行…')
- })
- for(const r of runs.values())batch(r.batch_id).rows.push(r)
- for(const {raw,source,map} of scores){
- const b=batches.get(raw.batch_id)
- if(!b)continue
- if(raw.scope==='batch'){b.aggregates.push(raw);continue}
- const r=runs.get(raw.batch_id+'/'+raw.run_id)
- if(!r)continue
- if(!sameSource(r,raw)||!sameSource(r,source)||raw.scope!=='episode'){r.invalid++;continue}
- r.reports.push(raw)
- for(const [k,v] of map)r.files.set('scores/'+raw.evaluation_id+'/'+k,v)
- }
- for(const b of batches.values()){
- const rows=b.rows, byId=new Map(rows.map(r=>[r.run_id,r])),active=new Map(b.index.map(x=>[x.case_id,x]))
- const planned=Object.entries(b.plan.cases||{})
- if(planned.length){
- b.rows=planned.map(([case_id,[harness,workload,task_id]])=>{
- const rec=active.get(case_id),found=rec?byId.get(rec.run_id):null
- if(found?.case_id===case_id&&found.harness===harness&&found.workload===workload&&found.task_id===task_id)return found
- return {case_id,harness,workload,task_id,...b.plan.trials_by_case?.[case_id],execution_status:rec?'unavailable':'missing',issues:rec?['活动索引对应的运行缺失或身份不符']:[],reports:[],files:new Map()}
- })
- b.unused=rows.length-b.rows.filter(r=>r.run_id).length
- }else rows.sort((a,b)=>a.case_id.localeCompare(b.case_id))
- b.rows.forEach((r,i)=>{
- r.id=i
- r.reports.sort((a,b)=>a.finished_ns-b.finished_ns||a.evaluation_id.localeCompare(b.evaluation_id))
- score(r)
- })
- }
- return {batches:[...batches.values()].sort((a,b)=>a.name.localeCompare(b.name)),issues}
+const from = (r, name) => read(r.files.get(name), r.issues, name)
+const resources = (r, name) => from(r, 'instances/' + r.harness + '/resources/' + name + '.jsonl')
+async function indexFiles(files, progress) {
+  const batches = new Map(),
+    issues = [],
+    folders = new Map(),
+    runs = new Map(),
+    scores = [],
+    paths = [...files.keys()]
+  function batch(id) {
+    if (!batches.has(id)) batches.set(id, { id, name: id, plan: {}, rows: [], aggregates: [], index: [] })
+    return batches.get(id)
+  }
+  const roots = new Set(
+    paths.filter((p) => /\/(result|report)\.json$/.test(p) && !p.endsWith('/native/result.json')).map(base),
+  )
+  for (const p of paths) {
+    let dir = base(p)
+    while (dir && !roots.has(dir)) dir = base(dir.slice(0, -1))
+    if (dir) {
+      if (!folders.has(dir)) folders.set(dir, new Map())
+      folders.get(dir).set(p.slice(dir.length), files.get(p))
+    }
+  }
+  await pool(
+    paths.filter((p) => p.endsWith('/plan.json')),
+    async (p) => {
+      const plan = await read(files.get(p), issues, p)
+      if (plan?.layout_version !== 7 || !plan.batch_id) return
+      Object.assign(batch(plan.batch_id), {
+        plan,
+        name: base(p).split('/').at(-2),
+        index: (await read(files.get(base(p) + 'batch.jsonl'), issues, 'batch.jsonl')) || [],
+      })
+    },
+  )
+  let n = 0
+  await pool([...folders], async ([path, map]) => {
+    const name = map.has('report.json') ? 'report.json' : 'result.json'
+    const raw = await read(map.get(name), issues, path + name)
+    if (!raw?.batch_id) return
+    if (name === 'report.json') {
+      if (raw.schema_version !== 1 || raw.evaluation_id !== path.split('/').at(-2)) return
+      const source = await read(map.get('source.json'), issues, path + 'source.json')
+      scores.push({ raw, source, map })
+      return
+    }
+    if (raw.layout_version !== 7 || !raw.run_id) return
+    const r = { ...raw, files: map, issues: [], reports: [], invalid: 0 }
+    const evaluation = await from(r, 'workload/evaluation-input.json')
+    r.requires_llm_judge ??= evaluation?.judge
+    r.blocked = evaluation?.error
+    const manifest = await from(r, 'manifest.json')
+    if (!manifest || manifest.run_id !== r.run_id || manifest.batch_id !== r.batch_id)
+      r.issues.push('清单缺失或身份不符')
+    for (const f of manifest?.files || []) if (!map.has(f)) r.issues.push('缺少 ' + f)
+    try {
+      summarize(
+        r,
+        (await from(r, 'observer/meter.json')) || {},
+        (await resources(r, 'seconds')) || [],
+        await from(r, 'requests.jsonl'),
+        await from(r, 'tools.jsonl'),
+        await from(r, 'remote/network.jsonl'),
+      )
+    } catch {
+      r.issues.push('指标格式异常')
+    }
+    runs.set(r.batch_id + '/' + r.run_id, r)
+    if (++n % 10 === 0) progress('已读取 ' + n + ' 条运行…')
+  })
+  for (const r of runs.values()) batch(r.batch_id).rows.push(r)
+  for (const { raw, source, map } of scores) {
+    const b = batches.get(raw.batch_id)
+    if (!b) continue
+    if (raw.scope === 'batch') {
+      if (
+        source?.batch_id === b.id &&
+        Array.isArray(source.members) &&
+        JSON.stringify(source.members) === JSON.stringify(raw.members)
+      )
+        b.aggregates.push(raw)
+      else issues.push('批次汇总来源不符 ' + raw.evaluation_id)
+      continue
+    }
+    const r = runs.get(raw.batch_id + '/' + raw.run_id)
+    if (!r) continue
+    if (
+      !source ||
+      !raw.native_metrics ||
+      !num(raw.finished_ns) ||
+      !['completed', 'failed', 'blocked', 'unsupported'].includes(raw.status) ||
+      (raw.status === 'completed' && !Object.keys(raw.native_metrics).length) ||
+      !sameSource(r, raw) ||
+      !sameSource(r, source) ||
+      raw.scope !== 'episode'
+    ) {
+      r.invalid++
+      continue
+    }
+    r.reports.push(raw)
+    for (const [k, v] of map) r.files.set('scores/' + raw.evaluation_id + '/' + k, v)
+  }
+  for (const b of batches.values()) {
+    const rows = b.rows,
+      byId = new Map(rows.map((r) => [r.run_id, r])),
+      active = new Map(b.index.map((x) => [x.case_id, x]))
+    const planned = Object.entries(b.plan.cases || {})
+    if (planned.length) {
+      b.rows = planned.map(([case_id, [harness, workload, task_id]]) => {
+        const rec = active.get(case_id),
+          found = rec ? byId.get(rec.run_id) : null
+        if (
+          found?.case_id === case_id &&
+          found.harness === harness &&
+          found.workload === workload &&
+          found.task_id === task_id &&
+          sameSource(found, rec)
+        )
+          return found
+        return {
+          case_id,
+          harness,
+          workload,
+          task_id,
+          ...b.plan.trials_by_case?.[case_id],
+          execution_status: rec ? 'unavailable' : 'missing',
+          issues: rec ? ['活动索引对应的运行缺失或身份不符'] : [],
+          reports: [],
+          files: new Map(),
+        }
+      })
+      b.unused = rows.length - b.rows.filter((r) => r.run_id).length
+    } else rows.sort((a, b) => a.case_id.localeCompare(b.case_id))
+    b.rows.forEach((r, i) => {
+      r.id = i
+      r.reports.sort(
+        (a, b) => a.finished_ns - b.finished_ns || a.evaluation_id.localeCompare(b.evaluation_id),
+      )
+      score(r)
+    })
+  }
+  return { batches: [...batches.values()].sort((a, b) => a.name.localeCompare(b.name)), issues }
 }
 
-const $=s=>document.querySelector(s), main=$('#main'), dialog=$('dialog')
-const esc=x=>String(x??'—').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]))
-const fmt=(x,n=2)=>!num(x)?'—':x.toLocaleString('en-US',{maximumFractionDigits:n})
-const bytes=x=>!num(x)?'—':x>=MiB?fmt(x/MiB)+' MiB':x>=1024?fmt(x/1024)+' KiB':fmt(x)+' B'
-const pct=(n,d)=>d?fmt(100*n/d,1)+'%':'—'
-const colors=['#3867e8','#10aa91','#8c67de','#ed9541','#e46581','#389fce','#a5933d']
-const paths={
- grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
- list:'M4 5h16M4 12h16M4 19h16',award:'M7 13l-2 9 7-4 7 4-2-9 M19 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0',
- box:'M3 6l9-4 9 4v12l-9 4-9-4z M3 6l9 5 9-5M12 11v11',
- clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
- cpu:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
- mem:'M2 6h20v12H2z M6 10v4m4-4v4m4-4v4m4-4v4',
- chat:'M3 4h18v13H9l-6 4z M7 9h10m-10 4h6',
- check:'M21 12a9 9 0 1 1-9-9h3 M9 11l3 3 9-10',
- folder:'M2 19V5h7l3 3h10v11z',compare:'M4 20V9h5v11zM15 20V4h5v16z',
- search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6'
+const $ = (s) => document.querySelector(s),
+  main = $('#main'),
+  dialog = $('dialog')
+const esc = (x) =>
+  String(x ?? '—').replace(
+    /[<>&"']/g,
+    (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c],
+  )
+const fmt = (x, n = 2) => (!num(x) ? '—' : x.toLocaleString('en-US', { maximumFractionDigits: n }))
+const bytes = (x) =>
+  !num(x) ? '—' : x >= MiB ? fmt(x / MiB) + ' MiB' : x >= 1024 ? fmt(x / 1024) + ' KiB' : fmt(x) + ' B'
+const pct = (n, d) => (d ? fmt((100 * n) / d, 1) + '%' : '—')
+const colors = ['#3867e8', '#10aa91', '#8c67de', '#ed9541', '#e46581', '#389fce', '#a5933d']
+const paths = {
+  grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  list: 'M4 5h16M4 12h16M4 19h16',
+  award: 'M7 13l-2 9 7-4 7 4-2-9 M19 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0',
+  box: 'M3 6l9-4 9 4v12l-9 4-9-4z M3 6l9 5 9-5M12 11v11',
+  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
+  cpu: 'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+  mem: 'M2 6h20v12H2z M6 10v4m4-4v4m4-4v4m4-4v4',
+  chat: 'M3 4h18v13H9l-6 4z M7 9h10m-10 4h6',
+  check: 'M21 12a9 9 0 1 1-9-9h3 M9 11l3 3 9-10',
+  folder: 'M2 19V5h7l3 3h10v11z',
+  compare: 'M4 20V9h5v11zM15 20V4h5v16z',
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
 }
-const icon=k=>'<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'
-const tabs=['批次总览','运行列表','运行对比','原生评分','归档信息'],icons=['grid','list','compare','award','box']
-const names={completed:'已完成',failed:'失败',pending:'未评分',blocked:'阻塞',unsupported:'不支持',selection_required:'多组评分',missing:'未启动',unavailable:'未找到',invalid:'来源不符',complete:'完整',incomplete:'不完整',ok:'成功',timeout:'超时'}
-const badge=x=>'<span class="badge '+(['completed','complete','ok'].includes(x)?'good':['failed','timeout','incomplete','invalid'].includes(x)?'bad':'')+'">'+esc(Object.hasOwn(names,x)?names[x]:x)+'</span>'
-const metrics={wall:['运行耗时','s'],cpu:['CPU 时间','s'],cores:['平均核数','核'],peak:['内核峰值','MiB'],mem:['平均内存','MiB'],sampled:['采样峰值','MiB'],rounds:['模型轮次',''],requests:['请求',''],first:['首内容均值','ms'],p95:['首内容 P95','ms'],tokens:['已知 Token',''],cost:['估算费用','USD'],tools:['工具调用',''],feedback:['有反馈',''],modelBytes:['模型通信','B'],toolBytes:['工具通信','B'],observer:['观察组 CPU','ms'],samples:['采样点',''],missed:['漏采',''],dropped:['丢弃','']}
-const metric=(r,k)=>k.endsWith('Bytes')?bytes(r[k]):fmt(r[k],k==='cost'?6:2)
-const rowName=r=>r.harness+' · '+r.workload+' · '+r.case_id.split('-')[0]
-const tag=(s,cls='')=>'<span class="badge '+cls+'">'+esc(s)+'</span>'
-const btn=(t,action,value='',cls='')=>'<button class="'+cls+'" data-act="'+action+'" data-v="'+esc(value)+'">'+t+'</button>'
-const select=(key,options,current,label)=>'<select aria-label="'+esc(label||key)+'" data-key="'+key+'">'+options.map(([v,t])=>'<option value="'+esc(v)+'" '+(String(current)===String(v)?'selected':'')+'>'+esc(t)+'</option>').join('')+'</select>'
-const panel=(t,body,extra='',cls='')=>'<section class="'+cls+'"><div class="row heading"><h2>'+t+'</h2><div class="push row">'+extra+'</div></div>'+body+'</section>'
-const hint=t=>'<p class="hint">'+t+'</p>', empty=t=>'<div class="empty">'+t+'</div>'
-const kv=obj=>'<dl>'+Object.entries(obj).map(([k,v])=>'<div><dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'
-const pre=x=>'<pre>'+esc(typeof x==='string'?x:JSON.stringify(x,null,2))+'</pre>'
-const table=(head,rows,cls='')=>'<div class="scroll '+cls+'"><table><thead><tr>'+head.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table>'+(rows.length?'':empty('暂无匹配记录'))+'</div>'
-const tr=(cells,id)=>'<tr '+(id!=null?'tabindex="0" data-act="run" data-v="'+id+'"':'')+'>'+cells.map(x=>'<td>'+x+'</td>').join('')+'</tr>'
-const kpis=items=>'<div class="kpis">'+items.map(([title,val,unit,sub,key],i)=>'<section style="--tone:'+colors[[0,1,2,3,5][i%5]]+'"><div class="row"><i>'+icon(key)+'</i>'+title+'</div><strong>'+val+'</strong> <small>'+unit+'</small><footer>'+sub+'</footer></section>').join('')+'</div>'
-let batches=[],batch,files=new Map(),warnings=[],state,filtered=[],charts=[],plots=[],serial=0,detailData,expanded=[],rawFiles=[],compareData=new Map(),backY=0
-const initial=()=>({page:0,tab:0,h:'',w:'',q:'',status:'',sort:'case_id',desc:false,group:'harness',metric:'wall',agg:'mean',columns:0,offset:0,chosen:new Set(),raw:0})
-const hs=()=>uniq(batch.rows.map(r=>r.harness)), color=h=>colors[hs().indexOf(h)%colors.length]
-const dot=h=>'<span class="dot" style="background:'+color(h)+'"></span>'+esc(h)
-const good=r=>r.execution_status==='completed', complete=r=>r.collection_complete===true
-const statuses={done:['执行完成',good],fail:['执行异常',r=>r.run_id&&!good(r)],missing:['未启动 / 缺失',r=>!r.run_id],incomplete:['采集未完整',r=>r.run_id&&!complete(r)],issue:['读取异常',r=>r.issues.length||r.invalid],score:['已评分',r=>r.selected],pending:['无有效评分',r=>!r.selected]}
-function filter(){
- const s=state
- return batch.rows.filter(r=>(!s.h||r.harness===s.h)&&(!s.w||r.workload===s.w)&&(!s.status||statuses[s.status][1](r))&&[r.case_id,r.run_id,r.task_id,r.harness,r.workload].some(x=>String(x??'').toLowerCase().includes(s.q.trim().toLowerCase()))).sort((a,b)=>{
- const x=a[s.sort],y=b[s.sort]
- if(x==null||y==null)return (x==null)-(y==null)
- return (s.desc?-1:1)*(num(x)&&num(y)?x-y:String(x).localeCompare(String(y),'en',{numeric:true}))
- })
+const icon = (k) =>
+  '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+  paths[k] +
+  '"/></svg>'
+const tabs = ['批次总览', '运行列表', '运行对比', '原生评分', '归档信息'],
+  icons = ['grid', 'list', 'compare', 'award', 'box']
+const names = {
+  completed: '已完成',
+  failed: '失败',
+  pending: '未评分',
+  blocked: '阻塞',
+  unsupported: '不支持',
+  selection_required: '多组评分',
+  missing: '未启动',
+  unavailable: '未找到',
+  invalid: '来源不符',
+  complete: '完整',
+  incomplete: '不完整',
+  ok: '成功',
+  timeout: '超时',
 }
-function chart(option,click,height=246,link=false){
- const id='plot'+plots.length
- plots.push({id,option,click,link})
- return '<div class="plot" id="'+id+'" style="height:'+height+'px"></div>'
+const badge = (x) =>
+  '<span class="badge ' +
+  (['completed', 'complete', 'ok'].includes(x)
+    ? 'good'
+    : ['failed', 'timeout', 'incomplete', 'invalid'].includes(x)
+      ? 'bad'
+      : '') +
+  '">' +
+  esc(Object.hasOwn(names, x) ? names[x] : x) +
+  '</span>'
+const metrics = {
+  wall: ['运行耗时', 's'],
+  cpu: ['CPU 时间', 's'],
+  cores: ['平均核数', '核'],
+  peak: ['内核峰值', 'MiB'],
+  mem: ['平均内存', 'MiB'],
+  sampled: ['采样峰值', 'MiB'],
+  rounds: ['模型轮次', ''],
+  requests: ['请求', ''],
+  first: ['首内容均值', 'ms'],
+  p95: ['首内容 P95', 'ms'],
+  tokens: ['已知 Token', ''],
+  cost: ['估算费用', 'USD'],
+  tools: ['工具调用', ''],
+  feedback: ['有反馈', ''],
+  modelBytes: ['模型通信', 'B'],
+  toolBytes: ['工具通信', 'B'],
+  observer: ['观察组 CPU', 'ms'],
+  samples: ['采样点', ''],
+  missed: ['漏采', ''],
+  dropped: ['丢弃', ''],
 }
-const axis={axisLine:{show:false},axisTick:{show:false},axisLabel:{color:'#667890',fontSize:11},splitLine:{lineStyle:{color:'#e9eef5',type:'dashed'}}}
-function mount(html){
- charts.forEach(x=>x.dispose()); charts=[]
- main.innerHTML=html
- for(const {id,option,click,link} of plots){
- const el=$('#'+id)
- if(!el)continue
- const c=echarts.init(el)
- charts.push(c)
- if(link)c.group='time'
- c.setOption({animation:false,color:colors,textStyle:{fontFamily:'Segoe UI, Microsoft YaHei, sans-serif'},...option,tooltip:{renderMode:'richText',confine:true,...option.tooltip}})
- if(click)c.on('click',click)
- c.on('dblclick',()=>c.dispatchAction({type:'dataZoom',start:0,end:100}))
- }
- if(plots.some(p=>p.link))echarts.connect('time')
+const metric = (r, k) => (k.endsWith('Bytes') ? bytes(r[k]) : fmt(r[k], k === 'cost' ? 6 : 2))
+const rowName = (r) => r.harness + ' · ' + r.workload + ' · ' + r.case_id.split('-')[0]
+const tag = (s, cls = '') => '<span class="badge ' + cls + '">' + esc(s) + '</span>'
+const btn = (t, action, value = '', cls = '') =>
+  '<button class="' + cls + '" data-act="' + action + '" data-v="' + esc(value) + '">' + t + '</button>'
+const select = (key, options, current, label) =>
+  '<select aria-label="' +
+  esc(label || key) +
+  '" data-key="' +
+  key +
+  '">' +
+  options
+    .map(
+      ([v, t]) =>
+        '<option value="' +
+        esc(v) +
+        '" ' +
+        (String(current) === String(v) ? 'selected' : '') +
+        '>' +
+        esc(t) +
+        '</option>',
+    )
+    .join('') +
+  '</select>'
+const panel = (t, body, extra = '', cls = '') =>
+  '<section class="' +
+  cls +
+  '"><div class="row heading"><h2>' +
+  t +
+  '</h2><div class="push row">' +
+  extra +
+  '</div></div>' +
+  body +
+  '</section>'
+const hint = (t) => '<p class="hint">' + t + '</p>',
+  empty = (t) => '<div class="empty">' + t + '</div>'
+const kv = (obj) =>
+  '<dl>' +
+  Object.entries(obj)
+    .map(([k, v]) => '<div><dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd></div>')
+    .join('') +
+  '</dl>'
+const pre = (x) => '<pre>' + esc(typeof x === 'string' ? x : JSON.stringify(x, null, 2)) + '</pre>'
+const table = (head, rows, cls = '') =>
+  '<div class="scroll ' +
+  cls +
+  '"><table><thead><tr>' +
+  head.map((x) => '<th>' + x + '</th>').join('') +
+  '</tr></thead><tbody>' +
+  rows.join('') +
+  '</tbody></table>' +
+  (rows.length ? '' : empty('暂无匹配记录')) +
+  '</div>'
+const tr = (cells, id) =>
+  '<tr ' +
+  (id != null ? 'tabindex="0" data-act="run" data-v="' + id + '"' : '') +
+  '>' +
+  cells.map((x) => '<td>' + x + '</td>').join('') +
+  '</tr>'
+const kpis = (items) =>
+  '<div class="kpis">' +
+  items
+    .map(
+      ([title, val, unit, sub, key], i) =>
+        '<section style="--tone:' +
+        colors[[0, 1, 2, 3, 5][i % 5]] +
+        '"><div class="row"><i>' +
+        icon(key) +
+        '</i>' +
+        title +
+        '</div><strong>' +
+        val +
+        '</strong> <small>' +
+        unit +
+        '</small><footer>' +
+        sub +
+        '</footer></section>',
+    )
+    .join('') +
+  '</div>'
+let batches = [],
+  batch,
+  files = new Map(),
+  warnings = [],
+  state,
+  filtered = [],
+  charts = [],
+  plots = [],
+  serial = 0,
+  detailData,
+  expanded = [],
+  rawFiles = [],
+  compareData = new Map(),
+  backY = 0
+const initial = () => ({
+  page: 0,
+  tab: 0,
+  h: '',
+  w: '',
+  q: '',
+  status: '',
+  sort: 'case_id',
+  desc: false,
+  group: 'harness',
+  metric: 'wall',
+  agg: 'mean',
+  columns: 0,
+  offset: 0,
+  chosen: new Set(),
+  raw: 0,
+})
+const hs = () => uniq(batch.rows.map((r) => r.harness)),
+  color = (h) => colors[hs().indexOf(h) % colors.length]
+const dot = (h) => '<span class="dot" style="background:' + color(h) + '"></span>' + esc(h)
+const good = (r) => r.execution_status === 'completed',
+  complete = (r) => r.collection_complete === true
+const statuses = {
+  done: ['执行完成', good],
+  fail: ['执行异常', (r) => r.run_id && !good(r)],
+  missing: ['未启动 / 缺失', (r) => !r.run_id],
+  incomplete: ['采集未完整', (r) => r.run_id && !complete(r)],
+  issue: ['读取异常', (r) => r.issues.length || r.invalid],
+  score: ['已评分', (r) => r.selected],
+  pending: ['无有效评分', (r) => !r.selected],
 }
-window.onresize=()=>charts.forEach(x=>x.resize())
-function pageHeader(){
- const s=state,p=batch.plan,mode=p.mode==='fixed_sse'?'固定 SSE · 仅链路验证':p.mode||'未载入计划'
- const title='<div class="row title"><h1>'+tabs[s.page]+'</h1>'+tag(batch.demo?'演示 · 合成数据':mode,batch.demo||p.mode==='fixed_sse'?'warn':'')+'<span class="muted">'+esc(p.model||'')+'　'+hs().length+' Harness　'+uniq(batch.rows.map(r=>r.workload)).length+' Workload</span><div class="row push muted">批次 '+select('batch',batches.map((b,i)=>[i,b.name]),batches.indexOf(batch))+'</div></div>'
- if([2,4].includes(s.page))return title
- return title+'<div class="row filters"><label>'+icon('search')+'<input placeholder="搜索任务、运行 ID 或名称    /" value="'+esc(s.q)+'" id="query"></label>'+select('h',[['','全部 Harness'],...hs().map(h=>[h,h])],s.h)+select('w',[['','全部 Workload'],...uniq(batch.rows.map(r=>r.workload)).map(w=>[w,w])],s.w)+select('status',[['','全部状态'],...Object.entries(statuses).map(([k,[v]])=>[k,v])],s.status)+btn('重置','reset')+'<span class="push muted">已选范围　<b>'+filtered.length+'</b> / '+batch.rows.length+' 项</span></div>'
+function filter() {
+  const s = state
+  return batch.rows
+    .filter(
+      (r) =>
+        (!s.h || r.harness === s.h) &&
+        (!s.w || r.workload === s.w) &&
+        (!s.status || statuses[s.status][1](r)) &&
+        [r.case_id, r.run_id, r.task_id, r.harness, r.workload].some((x) =>
+          String(x ?? '')
+            .toLowerCase()
+            .includes(s.q.trim().toLowerCase()),
+        ),
+    )
+    .sort((a, b) => {
+      const x = a[s.sort],
+        y = b[s.sort]
+      if (x == null || y == null) return (x == null) - (y == null)
+      return (
+        (s.desc ? -1 : 1) *
+        (num(x) && num(y) ? x - y : String(x).localeCompare(String(y), 'en', { numeric: true }))
+      )
+    })
 }
-function overview(){
- const rows=filtered,n=rows.length,count=f=>rows.filter(f).length,values=k=>rows.map(r=>r[k]),mean=k=>fmt(stats(values(k))),total=k=>fmt(stats(values(k),'sum'))
- const cards=kpis([
- ['执行完成',count(good),'/ '+n,'采集完整 '+count(complete)+'　已评分 '+count(r=>r.selected),'check'],
- ['平均运行耗时',mean('wall'),'s','P95　'+fmt(stats(values('wall'),'p95'))+' s','clock'],
- ['平均 CPU 时间',mean('cpu'),'s','平均占用　'+mean('cores')+' 核','cpu'],
- ['最大内存峰值',fmt(stats(values('peak'),'max')),'MiB','单题平均内存均值　'+mean('mem')+' MiB','mem'],
- ['模型请求',total('requests'),'次','工具 '+total('tools')+' 次　已知 '+total('tokens')+' Token','chat']])
- if(!n)return cards
- const {group,metric:k,agg}=state
- const grouped=Object.entries(Object.groupBy(rows,r=>r[group])).map(([key,rs])=>({key,n:rs.filter(r=>num(r[k])).length,v:stats(rs.map(r=>r[k]),agg)})).filter(g=>g.n).sort((a,b)=>b.v-a.v)
- const options=select('group',[['harness','Harness'],['workload','Workload']],group)+select('metric',Object.entries(metrics).map(([k,[t]])=>[k,t]),k)+select('agg',[['mean','均值'],['median','中位数'],['p95','P95'],['max','最大值']],agg)
- const bar=panel('分组对比',grouped.length?chart({
- grid:{left:8,right:90,top:10,bottom:22,containLabel:true},xAxis:{...axis,type:'value'},yAxis:{...axis,type:'category',inverse:true,data:grouped.map(g=>g.key),splitLine:{show:false},axisLabel:{color:'#3c4b64',fontSize:12}},
- tooltip:{formatter:p=>p.name+' · '+grouped[p.dataIndex].n+' 条有效值\n'+fmt(p.value,6)+' '+metrics[k][1]},
- series:[{type:'bar',barWidth:15,showBackground:true,backgroundStyle:{color:'#f2f5fa',borderRadius:4},label:{show:true,position:'right',distance:9,color:'#354560',formatter:p=>metric({[k]:p.value},k)+(k.endsWith('Bytes')?'':' '+metrics[k][1])},data:grouped.map((g,i)=>({value:g.v,itemStyle:{color:group==='harness'?color(g.key):colors[i%colors.length],borderRadius:4}}))}]
- },p=>change(group==='harness'?'h':'w',p.name),Math.max(233,grouped.length*31)):empty('缺少有效数值'),options)
- const xy=rows.filter(r=>num(r.wall)&&num(r.peak))
- const scatter=panel('耗时与内存分布',xy.length?chart({
- legend:{bottom:0,itemWidth:9,itemHeight:9,icon:'circle',textStyle:{color:'#64748b'}},grid:{left:55,top:34,right:54,bottom:55},
- xAxis:{...axis,type:'value',name:'耗时 s'},yAxis:{...axis,type:'value',name:'峰值 MiB'},
- tooltip:{formatter:p=>rowName(batch.rows[p.value[2]])+'\n'+fmt(p.value[0])+' s    '+fmt(p.value[1])+' MiB'},
- series:uniq(xy.map(r=>r.harness)).map(h=>({type:'scatter',name:h,symbolSize:12,itemStyle:{color:color(h),opacity:.85,borderColor:'white',borderWidth:1},data:xy.filter(r=>r.harness===h).map(r=>[r.wall,r.peak,r.id])}))
- },p=>run(p.value[2]),233):empty('没有同时具备耗时和内核峰值的记录'),'<small>点击散点查看运行</small>')
- return cards+'<div class="pair">'+bar+scatter+'</div>'+hint('统计包含筛选范围内有记录的失败项，缺失值不参与计算。点击条形可筛选分组。'+(count(r=>r.missing)?' 部分请求缺少 Token 用量。':''))
+function chart(option, click, height = 246, link = false) {
+  const id = 'plot' + plots.length
+  plots.push({ id, option, click, link })
+  return '<div class="plot" id="' + id + '" style="height:' + height + 'px"></div>'
 }
-const views=[['核心指标','wall','cpu','peak','requests','tools'],['计算与内存','wall','cpu','cores','peak','sampled','mem'],['模型与工具','rounds','requests','first','p95','tokens','cost','tools','feedback'],['通信与采集','modelBytes','toolBytes','samples','missed','dropped','observer']]
-function list(scores=false){
- const s=state,rows=filtered,columns=scores?[]:views[s.columns].slice(1)
- const sort=(k,t)=>btn(t+(s.sort===k?s.desc?' ↓':' ↑':' ↕'),'sort',k,'sort')
- const head=['',sort('harness','Harness'),sort('workload','Workload'),sort('task_id','任务 ID'),sort('trial','Trial'),sort('execution_status','执行'),'采集',...columns.map(k=>sort(k,metrics[k].filter(Boolean).join(' / '))),sort('evaluation','评分'),...(scores?[sort('value','原生值'),'报告数']:[]),'']
- const page=rows.slice(s.offset,s.offset+50)
- const max=stats(rows.map(r=>r.wall),'max')
- return panel((scores?'评分记录':'运行明细')+' <small>'+rows.length+'</small>',table(head,page.map(r=>tr([
- r.run_id?'<input type="checkbox" aria-label="加入对比" data-check="'+r.id+'" '+(s.chosen.has(r.id)?'checked':'')+'>':'',
- dot(r.harness),esc(r.workload),'<span class="clip" title="'+esc(r.task_id)+'">'+esc(r.task_id)+'</span>',esc(r.trial),
- badge(r.execution_status),badge(r.collection_status)+(r.issues.length||r.invalid?' ⚠':''),
- ...columns.map(k=>k==='wall'?'<span class="bar" style="--w:'+((div(r.wall,max)||0)*100)+'%">'+metric(r,k)+'</span>':metric(r,k)), badge(r.evaluation),...(scores?[esc(typeof r.value==='object'?null:r.value),r.reports.length]:[]),'›'],r.id)))+
- '<div class="row pager"><small>勾选运行加入对比 · 点击行打开详情</small><div class="push row">'+(s.offset?btn('上一页','offset',-50):'')+fmt(s.offset+(rows.length?1:0))+' – '+Math.min(rows.length,s.offset+50)+' / '+rows.length+(s.offset+50<rows.length?btn('下一页','offset',50):'')+'</div></div>',
- (scores?'':select('columns',views.map(([t],i)=>[i,t]),s.columns))+btn('运行对比 ('+s.chosen.size+')','page',2,'primary'))
+const axis = {
+  axisLine: { show: false },
+  axisTick: { show: false },
+  axisLabel: { color: '#667890', fontSize: 11 },
+  splitLine: { lineStyle: { color: '#e9eef5', type: 'dashed' } },
 }
-function info(){
- const p=batch.plan
- return panel('实验配置',kv({'批次 ID':batch.id,'部署':p.deployment,'模式':p.mode,'模型':p.model,'采样器':p.sampler,'采集档':p.collection?.edge_profile,'核心间隔 ms':p.collection?.harness_interval_ms,'明细间隔 ms':p.collection?.detail_interval_ms,'B 端间隔 ms':p.collection?.server_metrics?p.collection.server_interval_ms:null,'采集开销目标 %':p.collection?.overhead_limit_pct,'计划项':p.count,'未计入的历史尝试':batch.unused,'开销已验证':batch.rows.filter(r=>r.overhead_verified).length,'标记可正式测量':batch.rows.filter(r=>r.measurement_eligible).length})+fold('批次计划',p)+fold('活动索引',batch.index))+
- panel('读取诊断',hint('这里显示文件读取、清单和来源检查结果。正式归档复核与测量资格请以 edge-report 为准。')+pre([...warnings,...batch.rows.flatMap(r=>[...r.issues,...(r.invalid?['评分来源不符 × '+r.invalid]:[])].map(t=>r.case_id+' · '+t))].join('\n')||'未发现读取异常'))
+function mount(html) {
+  charts.forEach((x) => x.dispose())
+  charts = []
+  main.innerHTML = html
+  for (const { id, option, click, link } of plots) {
+    const el = $('#' + id)
+    if (!el) continue
+    const c = echarts.init(el)
+    charts.push(c)
+    if (link) c.group = 'time'
+    c.setOption({
+      animation: false,
+      color: colors,
+      textStyle: { fontFamily: 'Segoe UI, Microsoft YaHei, sans-serif' },
+      ...option,
+      tooltip: { renderMode: 'richText', confine: true, ...option.tooltip },
+    })
+    if (click) c.on('click', click)
+    c.on('dblclick', () => c.dispatchAction({ type: 'dataZoom', start: 0, end: 100 }))
+  }
+  if (plots.some((p) => p.link)) echarts.connect('time')
 }
-function scoring(){
- const reports=filtered.filter(r=>r.selected)
- return panel('评分覆盖',kv({'有效评分':reports.length,'有多组评分':filtered.filter(r=>r.evaluation==='selection_required').length,'需要模型判定':filtered.filter(r=>r.requires_llm_judge).length,'来源不符':sum(filtered.map(r=>r.invalid||0))})+hint('完成表示评测器返回了结果。原生值依次取 reward、average_points 或 score，不跨任务合并。多组评分可进入单题选择。'))+list(true)+panel('批次原生汇总',hint('以下报告保留上游汇总的原始范围，不随本页筛选变化。')+(batch.aggregates.map(a=>fold([a.harness,a.workload,a.split,a.status].join(' · '),a)).join('')||empty('未载入批次汇总')))
+window.onresize = () => charts.forEach((x) => x.resize())
+function pageHeader() {
+  const s = state,
+    p = batch.plan,
+    mode = p.mode === 'fixed_sse' ? '固定 SSE · 仅链路验证' : p.mode || '未载入计划'
+  const title =
+    '<div class="row title"><h1>' +
+    tabs[s.page] +
+    '</h1>' +
+    tag(batch.demo ? '演示 · 合成数据' : mode, batch.demo || p.mode === 'fixed_sse' ? 'warn' : '') +
+    '<span class="muted">' +
+    esc(p.model || '') +
+    '　' +
+    hs().length +
+    ' Harness　' +
+    uniq(batch.rows.map((r) => r.workload)).length +
+    ' Workload</span><div class="row push muted">批次 ' +
+    select(
+      'batch',
+      batches.map((b, i) => [i, b.name]),
+      batches.indexOf(batch),
+    ) +
+    '</div></div>'
+  if ([2, 4].includes(s.page)) return title
+  return (
+    title +
+    '<div class="row filters"><label>' +
+    icon('search') +
+    '<input placeholder="搜索任务、运行 ID 或名称    /" value="' +
+    esc(s.q) +
+    '" id="query"></label>' +
+    select('h', [['', '全部 Harness'], ...hs().map((h) => [h, h])], s.h) +
+    select('w', [['', '全部 Workload'], ...uniq(batch.rows.map((r) => r.workload)).map((w) => [w, w])], s.w) +
+    select('status', [['', '全部状态'], ...Object.entries(statuses).map(([k, [v]]) => [k, v])], s.status) +
+    btn('重置', 'reset') +
+    '<span class="push muted">已选范围　<b>' +
+    filtered.length +
+    '</b> / ' +
+    batch.rows.length +
+    ' 项</span></div>'
+  )
 }
-function render(){
- serial++;plots=[];expanded=[]
- filtered=filter()
- $('#nav').innerHTML=tabs.map((t,i)=>btn(icon(icons[i])+t+(i===2&&state.chosen.size?' ('+state.chosen.size+')':''),'page',i,state.page===i?'active':'')).join('')
- $('#add').hidden=!!batch.demo
- if(state.run!=null){drawDetail();return}
- const content=[()=>overview()+list(),()=>list(),comparison,scoring,info]
- mount(pageHeader()+content[state.page]())
+function overview() {
+  const rows = filtered,
+    n = rows.length,
+    count = (f) => rows.filter(f).length,
+    values = (k) => rows.map((r) => r[k]),
+    mean = (k) => fmt(stats(values(k))),
+    total = (k) => fmt(stats(values(k), 'sum'))
+  const cards = kpis([
+    [
+      '执行完成',
+      count(good),
+      '/ ' + n,
+      '采集完整 ' + count(complete) + '　已评分 ' + count((r) => r.selected),
+      'check',
+    ],
+    ['平均运行耗时', mean('wall'), 's', 'P95　' + fmt(stats(values('wall'), 'p95')) + ' s', 'clock'],
+    ['平均 CPU 时间', mean('cpu'), 's', '平均占用　' + mean('cores') + ' 核', 'cpu'],
+    ['最大内存峰值', fmt(stats(values('peak'), 'max')), 'MiB', '平均内存　' + mean('mem') + ' MiB', 'mem'],
+    [
+      '模型请求',
+      total('requests'),
+      '次',
+      '工具 ' + total('tools') + ' 次　已知 ' + total('tokens') + ' Token',
+      'chat',
+    ],
+  ])
+  if (!n) return cards
+  const { group, metric: k, agg } = state
+  const grouped = Object.entries(Object.groupBy(rows, (r) => r[group]))
+    .map(([key, rs]) => ({
+      key,
+      n: rs.filter((r) => num(r[k])).length,
+      v: stats(
+        rs.map((r) => r[k]),
+        agg,
+      ),
+    }))
+    .filter((g) => g.n)
+    .sort((a, b) => b.v - a.v)
+  const options =
+    select(
+      'group',
+      [
+        ['harness', 'Harness'],
+        ['workload', 'Workload'],
+      ],
+      group,
+    ) +
+    select(
+      'metric',
+      Object.entries(metrics).map(([k, [t]]) => [k, t]),
+      k,
+    ) +
+    select(
+      'agg',
+      [
+        ['mean', '均值'],
+        ['median', '中位数'],
+        ['p95', 'P95'],
+        ['max', '最大值'],
+      ],
+      agg,
+    )
+  const bar = panel(
+    '分组对比',
+    grouped.length
+      ? chart(
+          {
+            grid: { left: 8, right: 90, top: 10, bottom: 22, containLabel: true },
+            xAxis: { ...axis, type: 'value' },
+            yAxis: {
+              ...axis,
+              type: 'category',
+              inverse: true,
+              data: grouped.map((g) => g.key),
+              splitLine: { show: false },
+              axisLabel: { color: '#3c4b64', fontSize: 12 },
+            },
+            tooltip: {
+              formatter: (p) =>
+                p.name +
+                ' · ' +
+                grouped[p.dataIndex].n +
+                ' 条有效值\n' +
+                fmt(p.value, 6) +
+                ' ' +
+                metrics[k][1],
+            },
+            series: [
+              {
+                type: 'bar',
+                barWidth: 15,
+                showBackground: true,
+                backgroundStyle: { color: '#f2f5fa', borderRadius: 4 },
+                label: {
+                  show: true,
+                  position: 'right',
+                  distance: 9,
+                  color: '#354560',
+                  formatter: (p) =>
+                    metric({ [k]: p.value }, k) + (k.endsWith('Bytes') ? '' : ' ' + metrics[k][1]),
+                },
+                data: grouped.map((g, i) => ({
+                  value: g.v,
+                  itemStyle: {
+                    color: group === 'harness' ? color(g.key) : colors[i % colors.length],
+                    borderRadius: 4,
+                  },
+                })),
+              },
+            ],
+          },
+          (p) => change(group === 'harness' ? 'h' : 'w', p.name),
+          Math.max(233, grouped.length * 31),
+        )
+      : empty('缺少有效数值'),
+    options,
+  )
+  const xy = rows.filter((r) => num(r.wall) && num(r.peak))
+  const scatter = panel(
+    '耗时与内存分布',
+    xy.length
+      ? chart(
+          {
+            legend: {
+              bottom: 0,
+              itemWidth: 9,
+              itemHeight: 9,
+              icon: 'circle',
+              textStyle: { color: '#64748b' },
+            },
+            grid: { left: 55, top: 34, right: 54, bottom: 55 },
+            xAxis: { ...axis, type: 'value', name: '耗时 s' },
+            yAxis: { ...axis, type: 'value', name: '峰值 MiB' },
+            tooltip: {
+              formatter: (p) =>
+                rowName(batch.rows[p.value[2]]) +
+                '\n' +
+                fmt(p.value[0]) +
+                ' s    ' +
+                fmt(p.value[1]) +
+                ' MiB',
+            },
+            series: uniq(xy.map((r) => r.harness)).map((h) => ({
+              type: 'scatter',
+              name: h,
+              symbolSize: 12,
+              itemStyle: { color: color(h), opacity: 0.85, borderColor: 'white', borderWidth: 1 },
+              data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r.peak, r.id]),
+            })),
+          },
+          (p) => run(p.value[2]),
+          233,
+        )
+      : empty('没有同时具备耗时和内核峰值的记录'),
+    '<small>点击散点查看运行</small>',
+  )
+  return (
+    cards +
+    '<div class="pair">' +
+    bar +
+    scatter +
+    '</div>' +
+    hint(
+      '统计包含筛选范围内有记录的失败项，缺失值不参与计算。点击条形可筛选分组。' +
+        (count((r) => r.missing) ? ' 部分请求缺少 Token 用量。' : ''),
+    )
+  )
 }
-function change(key,v){
- if(key==='batch'){batch=batches[+v];state=initial();compareData.clear()}
- else state[key]=v
- state.offset=0
- render()
+const views = [
+  ['核心指标', 'wall', 'cpu', 'peak', 'requests', 'tools'],
+  ['计算与内存', 'wall', 'cpu', 'cores', 'peak', 'sampled', 'mem'],
+  ['模型与工具', 'rounds', 'requests', 'first', 'p95', 'tokens', 'cost', 'tools', 'feedback'],
+  ['通信与采集', 'modelBytes', 'toolBytes', 'samples', 'missed', 'dropped', 'observer'],
+]
+function list(scores = false) {
+  const s = state,
+    rows = filtered,
+    columns = scores ? [] : views[s.columns].slice(1)
+  const sort = (k, t) => btn(t + (s.sort === k ? (s.desc ? ' ↓' : ' ↑') : ' ↕'), 'sort', k, 'sort')
+  const head = [
+    '',
+    sort('harness', 'Harness'),
+    sort('workload', 'Workload'),
+    sort('task_id', '任务 ID'),
+    sort('trial', 'Trial'),
+    sort('execution_status', '执行'),
+    '采集',
+    ...columns.map((k) => sort(k, metrics[k].filter(Boolean).join(' / '))),
+    sort('evaluation', '评分'),
+    ...(scores ? [sort('value', '原生值'), '报告数'] : []),
+    '',
+  ]
+  const page = rows.slice(s.offset, s.offset + 50)
+  const max = stats(
+    rows.map((r) => r.wall),
+    'max',
+  )
+  return panel(
+    (scores ? '评分记录' : '运行明细') + ' <small>' + rows.length + '</small>',
+    table(
+      head,
+      page.map((r) =>
+        tr(
+          [
+            r.run_id
+              ? '<input type="checkbox" aria-label="加入对比" data-check="' +
+                r.id +
+                '" ' +
+                (s.chosen.has(r.id) ? 'checked' : '') +
+                '>'
+              : '',
+            dot(r.harness),
+            esc(r.workload),
+            '<span class="clip" title="' + esc(r.task_id) + '">' + esc(r.task_id) + '</span>',
+            esc(r.trial),
+            badge(r.execution_status),
+            badge(r.collection_status) + (r.issues.length || r.invalid ? ' ⚠' : ''),
+            ...columns.map((k) =>
+              k === 'wall'
+                ? '<span class="bar" style="--w:' +
+                  (div(r.wall, max) || 0) * 100 +
+                  '%">' +
+                  metric(r, k) +
+                  '</span>'
+                : metric(r, k),
+            ),
+            badge(r.evaluation),
+            ...(scores ? [esc(typeof r.value === 'object' ? null : r.value), r.reports.length] : []),
+            '›',
+          ],
+          r.id,
+        ),
+      ),
+    ) +
+      '<div class="row pager"><small>勾选运行加入对比 · 点击行打开详情</small><div class="push row">' +
+      (s.offset ? btn('上一页', 'offset', -50) : '') +
+      fmt(s.offset + (rows.length ? 1 : 0)) +
+      ' – ' +
+      Math.min(rows.length, s.offset + 50) +
+      ' / ' +
+      rows.length +
+      (s.offset + 50 < rows.length ? btn('下一页', 'offset', 50) : '') +
+      '</div></div>',
+    (scores
+      ? ''
+      : select(
+          'columns',
+          views.map(([t], i) => [i, t]),
+          s.columns,
+        )) + btn('运行对比 (' + s.chosen.size + ')', 'page', 2, 'primary'),
+  )
 }
-function modal(t,html){
- $('dialog h2').textContent=t
- $('article').innerHTML=html
- dialog.showModal()
- $('article').scrollTop=0
+function matrix() {
+  const { metric: k, agg } = state
+  const ws = uniq(filtered.map((r) => r.workload))
+  const groups = Object.groupBy(filtered, (r) => JSON.stringify([r.harness, r.workload]))
+  const values = Object.values(groups).map((rs) =>
+    stats(
+      rs.map((r) => r[k]),
+      agg,
+    ),
+  )
+  const max = stats(values, 'max')
+  return panel(
+    'Harness × Workload',
+    hint('点击单元格查看对应运行。底色越深表示数值越大，括号内为有效记录数。') +
+      table(
+        ['Harness', ...ws.map(esc)],
+        uniq(filtered.map((r) => r.harness)).map((h) =>
+          tr([
+            dot(h),
+            ...ws.map((w) => {
+              const rs = groups[JSON.stringify([h, w])]
+              if (!rs) return '—'
+              const v = rs.map((r) => r[k]).filter(num),
+                value = stats(v, agg)
+              return (
+                '<div style="background:rgba(56,103,232,' +
+                (0.04 + 0.24 * (div(value, max) || 0)) +
+                ');padding:8px;border-radius:5px">' +
+                btn(metric({ [k]: value }, k) + ' (' + v.length + ')', 'cell', rs[0].id, 'link') +
+                '</div>'
+              )
+            }),
+          ]),
+        ),
+      ),
+    select(
+      'metric',
+      Object.entries(metrics).map(([k, [t, u]]) => [k, t + ' ' + u]),
+      k,
+    ) +
+      select(
+        'agg',
+        [
+          ['mean', '均值'],
+          ['median', '中位数'],
+          ['p95', 'P95'],
+          ['max', '最大值'],
+        ],
+        agg,
+      ),
+  )
 }
-function busy(msg){$('#loading').hidden=!msg;$('#loading').textContent=msg}
-async function loadArchive(entries,append){
- busy('正在识别 Edge v7 归档…')
- try{
- const next=new Map(append?files:[])
- for(const [path,f] of entries)if(/\.jsonl?$/.test(path)&&!path.split('/').some(s=>s.startsWith('.')))next.set(path,f)
- const result=await indexFiles(next,busy)
- if(!result.batches.length)throw Error('没有找到 v7 计划或运行。请选择包含 plan.json 的批次，或运行和 scores 的共同父目录。')
- const id=append?batch?.id:null
- batches=result.batches;warnings=result.issues;files=next
- batch=batches.find(b=>b.id===id)||batches[0]
- state=initial();compareData.clear();detailData=null;render();scrollTo(0,0)
- }catch(e){modal('无法打开目录',pre(e.message))}
- finally{busy('')}
+function info() {
+  const p = batch.plan
+  return (
+    panel(
+      '实验配置',
+      kv({
+        '批次 ID': batch.id,
+        部署: p.deployment,
+        模式: p.mode,
+        模型: p.model,
+        采样器: p.sampler,
+        采集档: p.collection?.edge_profile,
+        '核心间隔 ms': p.collection?.harness_interval_ms,
+        '明细间隔 ms': p.collection?.detail_interval_ms,
+        'B 端间隔 ms': p.collection?.server_metrics ? p.collection.server_interval_ms : null,
+        '采集开销目标 %': p.collection?.overhead_limit_pct,
+        计划项: p.count,
+        未计入的历史尝试: batch.unused,
+        开销已验证: batch.rows.filter((r) => r.overhead_verified).length,
+        标记可正式测量: batch.rows.filter((r) => r.measurement_eligible).length,
+      }) +
+        fold('批次计划', p) +
+        fold('活动索引', batch.index),
+    ) +
+    panel(
+      '读取诊断',
+      hint('这里显示文件读取、清单和来源检查结果。正式归档复核与测量资格请以 edge-report 为准。') +
+        pre(
+          [
+            ...warnings,
+            ...batch.rows.flatMap((r) =>
+              [...r.issues, ...(r.invalid ? ['评分来源不符 × ' + r.invalid] : [])].map(
+                (t) => r.case_id + ' · ' + t,
+              ),
+            ),
+          ].join('\n') || '未发现读取异常',
+        ),
+    )
+  )
 }
-async function walk(entry,items){
- if(entry.isFile){const file=await new Promise((y,n)=>entry.file(y,n));items.push([entry.fullPath.slice(1),file]);return}
- const reader=entry.createReader()
- for(;;){
- const list=await new Promise((y,n)=>reader.readEntries(y,n))
- if(!list.length)return
- for(const e of list)await walk(e,items)
- }
+function scoring() {
+  const reports = filtered.filter((r) => r.selected)
+  return (
+    panel(
+      '评分覆盖',
+      kv({
+        有效评分: reports.length,
+        有多组评分: filtered.filter((r) => r.evaluation === 'selection_required').length,
+        需要模型判定: filtered.filter((r) => r.requires_llm_judge).length,
+        来源不符: sum(filtered.map((r) => r.invalid || 0)),
+      }) +
+        hint(
+          '完成表示评测器返回了结果。原生值依次取 reward、average_points 或 score，不跨任务合并。多组评分可进入单题选择。',
+        ),
+    ) +
+    list(true) +
+    panel(
+      '批次原生汇总',
+      hint('以下报告保留上游汇总的原始范围，不随本页筛选变化。') +
+        (batch.aggregates
+          .map((a) => fold([a.harness, a.workload, a.split, a.status].join(' · '), a))
+          .join('') || empty('未载入批次汇总')),
+    )
+  )
 }
-function start(){
- $('#open').innerHTML=icon('folder')+'打开目录'
- $('#help').onclick=()=>modal('使用指南',`<h3>01　打开本地数据</h3><p>选择批次与 scores 的共同父目录，或先打开批次，再追加评分目录。支持直接拖入多个目录。打开目录会替换当前工作区。所有数据只在本页读取。</p>
+function render() {
+  serial++
+  plots = []
+  expanded = []
+  filtered = filter()
+  $('#nav').innerHTML = tabs
+    .map((t, i) =>
+      btn(
+        icon(icons[i]) + t + (i === 2 && state.chosen.size ? ' (' + state.chosen.size + ')' : ''),
+        'page',
+        i,
+        state.page === i ? 'active' : '',
+      ),
+    )
+    .join('')
+  $('#add').hidden = !!batch.demo
+  if (state.run != null) {
+    drawDetail()
+    return
+  }
+  const content = [() => overview() + list() + matrix(), () => list(), comparison, scoring, info]
+  mount(pageHeader() + content[state.page]())
+}
+function change(key, v) {
+  if (key === 'batch') {
+    batch = batches[+v]
+    state = initial()
+    compareData.clear()
+  } else state[key] = v
+  state.offset = 0
+  render()
+}
+function modal(t, html) {
+  $('dialog h2').textContent = t
+  $('article').innerHTML = typeof html === 'function' ? html() : html
+  dialog.showModal()
+  $('article').scrollTop = 0
+}
+function busy(msg) {
+  $('#loading').hidden = !msg
+  $('#loading').textContent = msg
+}
+async function loadArchive(entries, append) {
+  busy('正在识别 Edge v7 归档…')
+  try {
+    const next = new Map(append ? files : [])
+    for (const [path, f] of entries)
+      if (/\.jsonl?$/.test(path) && !path.split('/').some((s) => s.startsWith('.'))) next.set(path, f)
+    const result = await indexFiles(next, busy)
+    if (!result.batches.length)
+      throw Error('没有找到 v7 计划或运行。请选择包含 plan.json 的批次，或运行和 scores 的共同父目录。')
+    const id = append ? batch?.id : null
+    batches = result.batches
+    warnings = result.issues
+    files = next
+    batch = batches.find((b) => b.id === id) || batches[0]
+    state = initial()
+    compareData.clear()
+    detailData = null
+    render()
+    scrollTo(0, 0)
+  } catch (e) {
+    modal('无法打开目录', pre(e.message))
+  } finally {
+    busy('')
+  }
+}
+async function walk(entry, items) {
+  if (entry.isFile) {
+    const file = await new Promise((y, n) => entry.file(y, n))
+    items.push([entry.fullPath.slice(1), file])
+    return
+  }
+  const reader = entry.createReader()
+  for (;;) {
+    const list = await new Promise((y, n) => reader.readEntries(y, n))
+    if (!list.length) return
+    for (const e of list) await walk(e, items)
+  }
+}
+function start() {
+  $('#open').innerHTML = icon('folder') + '打开目录'
+  $('#help').onclick = () =>
+    modal(
+      '使用指南',
+      `<h3>01　打开本地数据</h3><p>选择批次与 scores 的共同父目录，或先打开批次，再追加评分目录。支持直接拖入多个目录。打开目录会替换当前工作区。所有数据只在本页读取。</p>
  <h3>02　从总体到单题</h3><p>按 / 搜索，点击对比条形筛选，点击散点或表格行打开运行。勾选多条运行后进入对比。详情中可用 ← → 切换，Esc 返回。拖动图表底部滑块缩放，双击重置。</p>
- <h3>03　理解数据</h3><p>每次只汇总一个批次。缺失显示 —，有效零值保留。平均内存按有效覆盖时长加权，CPU 核数由 CPU 时间除以运行耗时得到。时间曲线以各端本地时钟为准。模型首内容包含正文或工具增量。固定 SSE 只用于链路验证。</p>`+btn('打开演示数据','demo'))
- $('#close').onclick=()=>dialog.close()
- let append=false
- for(const id of ['open','add'])$('#'+id).onclick=()=>{append=id==='add';$('#picker').click()}
- $('#picker').onchange=e=>{loadArchive([...e.target.files].map(f=>[f.webkitRelativePath,f]),append);e.target.value=''}
- document.ondragover=e=>e.preventDefault()
- document.ondrop=async e=>{
- e.preventDefault();if(!$('#loading').hidden)return
- busy('正在扫描目录…')
- const items=[]
- try{for(const entry of [...e.dataTransfer.items].map(i=>i.webkitGetAsEntry()).filter(Boolean))await walk(entry,items)
- await loadArchive(items,false)}catch(e){busy('');modal('目录读取失败',pre(e.message))}
- }
- document.onchange=e=>{
- const t=e.target,k=t.dataset.key
- if(k==='scoreGroup'){score(batch.rows[state.run],t.value);render()}
- else if(k)change(k,t.value)
- if(t.dataset.check!=null){
- const id=+t.dataset.check
- if(t.checked)state.chosen.add(id);else state.chosen.delete(id)
- render()
- }
- }
- document.oninput=e=>{
- if(e.target.id==='query'&&!e.isComposing){
- const pos=e.target.selectionStart
- change('q',e.target.value);$('#query').focus();$('#query').setSelectionRange(pos,pos)
- }
- }
- document.onclick=e=>{
- const t=e.target.closest('[data-act]')
- if(!t||e.target.closest('input,select'))return
- const {act,v}=t.dataset
- switch(act){
- case 'demo':dialog.close();demo();break
- case 'run':run(+v);break
- case 'page':state.run=null;state.page=+v;state.offset=0;render();scrollTo(0,0);break
- case 'reset':Object.assign(state,{q:'',h:'',w:'',status:'',offset:0});render();break
- case 'sort':state.desc=state.sort===v?!state.desc:v in metrics;change('sort',v);break
- case 'offset':state.offset+=+v;render();$('.scroll')?.parentElement.scrollIntoView();break
- case 'back':back();break
- case 'tab':state.tab=+v;render();scrollTo(0,0);break
- case 'remove':state.chosen.delete(+v);render();break
- case 'clear':state.chosen.clear();render();break
- case 'file':showFile(+v);break
- case 'event':modal(...expanded[+v]);break
- }
- }
- document.onkeydown=e=>{
- if(dialog.open||!$('#loading').hidden||e.target.matches('input,select,textarea'))return
- if(e.key==='Enter'&&e.target.tagName==='TR')e.target.click()
- if(e.key==='/'&&$('#query')){e.preventDefault();$('#query').focus()}
- if(state.run==null)return
- if(e.key==='Escape')back()
- if(e.key==='ArrowLeft'||e.key==='ArrowRight')move(e.key==='ArrowLeft'?-1:1)
- }
- const payload=$('#archive').textContent.trim()
- if(payload.startsWith('['))loadArchive(JSON.parse(payload).map(([p,b])=>[p,{text:async()=>new TextDecoder().decode(Uint8Array.from(atob(b),c=>c.charCodeAt(0)))}]))
- else demo()
+ <h3>03　理解数据</h3><p>每次只汇总一个批次。缺失显示 —，有效零值保留。平均内存按有效覆盖时长加权，CPU 核数由 CPU 时间除以运行耗时得到。时间曲线以各端本地时钟为准。模型首内容包含正文或工具增量。固定 SSE 只用于链路验证。</p>` +
+        btn('打开演示数据', 'demo'),
+    )
+  $('#close').onclick = () => dialog.close()
+  let append = false
+  for (const id of ['open', 'add'])
+    $('#' + id).onclick = () => {
+      append = id === 'add'
+      $('#picker').click()
+    }
+  $('#picker').onchange = (e) => {
+    loadArchive(
+      [...e.target.files].map((f) => [f.webkitRelativePath, f]),
+      append,
+    )
+    e.target.value = ''
+  }
+  document.ondragover = (e) => e.preventDefault()
+  document.ondrop = async (e) => {
+    e.preventDefault()
+    if (!$('#loading').hidden) return
+    busy('正在扫描目录…')
+    const items = []
+    try {
+      for (const entry of [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean))
+        await walk(entry, items)
+      await loadArchive(items, false)
+    } catch (e) {
+      busy('')
+      modal('目录读取失败', pre(e.message))
+    }
+  }
+  document.onchange = (e) => {
+    const t = e.target,
+      k = t.dataset.key
+    if (k === 'scoreGroup') {
+      score(batch.rows[state.run], t.value)
+      render()
+    } else if (k) change(k, t.value)
+    if (t.dataset.check != null) {
+      const id = +t.dataset.check
+      if (t.checked) state.chosen.add(id)
+      else state.chosen.delete(id)
+      const scroller = t.closest('.scroll'),
+        { scrollLeft, scrollTop } = scroller
+      render()
+      const next = $('.scroll')
+      if (next) {
+        next.scrollTop = scrollTop
+        next.scrollLeft = scrollLeft
+      }
+    }
+  }
+  document.oninput = (e) => {
+    if (e.target.id === 'query' && !e.isComposing) {
+      const pos = e.target.selectionStart
+      change('q', e.target.value)
+      $('#query').focus()
+      $('#query').setSelectionRange(pos, pos)
+    }
+  }
+  document.onclick = (e) => {
+    const t = e.target.closest('[data-act]')
+    if (!t || e.target.closest('input,select')) return
+    const { act, v } = t.dataset
+    switch (act) {
+      case 'demo':
+        dialog.close()
+        demo()
+        break
+      case 'run':
+        run(+v)
+        break
+      case 'page':
+        detailData = null
+        state.run = null
+        state.page = +v
+        state.offset = 0
+        render()
+        scrollTo(0, 0)
+        break
+      case 'reset':
+        Object.assign(state, { q: '', h: '', w: '', status: '', offset: 0 })
+        render()
+        break
+      case 'cell': {
+        const row = batch.rows[+v]
+        Object.assign(state, { page: 1, h: row.harness, w: row.workload, offset: 0 })
+        render()
+        scrollTo(0, 0)
+        break
+      }
+      case 'sort':
+        state.desc = state.sort === v ? !state.desc : v in metrics
+        change('sort', v)
+        break
+      case 'offset':
+        state.offset += +v
+        render()
+        $('.scroll')?.parentElement.scrollIntoView()
+        break
+      case 'back':
+        back()
+        break
+      case 'tab':
+        state.tab = +v
+        render()
+        scrollTo(0, 0)
+        break
+      case 'remove':
+        state.chosen.delete(+v)
+        render()
+        break
+      case 'clear':
+        state.chosen.clear()
+        render()
+        break
+      case 'file':
+        showFile(+v)
+        break
+      case 'event':
+        modal(...expanded[+v])
+        break
+    }
+  }
+  document.onkeydown = (e) => {
+    if (dialog.open || !$('#loading').hidden || e.target.matches('input,select,textarea')) return
+    if (e.key === 'Enter' && e.target.tagName === 'TR') e.target.click()
+    if (e.key === '/' && $('#query')) {
+      e.preventDefault()
+      $('#query').focus()
+    }
+    if (state.run == null) return
+    if (e.key === 'Escape') back()
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') move(e.key === 'ArrowLeft' ? -1 : 1)
+  }
+  const payload = $('#archive').textContent.trim()
+  if (payload.startsWith('['))
+    loadArchive(
+      JSON.parse(payload).map(([p, b]) => [
+        p,
+        {
+          size: (b.length * 3) / 4 - (b.endsWith('==') ? 2 : b.endsWith('=') ? 1 : 0),
+          text: async () => new TextDecoder().decode(Uint8Array.from(atob(b), (c) => c.charCodeAt(0))),
+        },
+      ]),
+    )
+  else demo()
 }
 
-const detailTabs=['运行概览','CPU 与内存','进程与 I/O','模型请求','工具与轨迹','系统环境','采集质量','任务与评分','原始文件']
-const fold=(t,x)=>'<details><summary>'+esc(t)+'</summary>'+pre(x)+'</details>'
-function eventLink(t,body,label='详情'){
- return btn(esc(label),'event',expanded.push([t,body])-1,'link')
+const detailTabs = [
+  '运行概览',
+  'CPU 与内存',
+  '进程与 I/O',
+  '模型请求',
+  '工具与轨迹',
+  '系统环境',
+  '采集质量',
+  '任务与评分',
+  '原始文件',
+]
+const fold = (t, x) => '<details><summary>' + esc(t) + '</summary>' + pre(x) + '</details>'
+function eventLink(t, body, label = '详情') {
+  return btn(esc(label), 'event', expanded.push([t, body]) - 1, 'link')
 }
-const fileNames=['observer/meter.json','requests.jsonl','tools.jsonl','remote/network.jsonl','system.jsonl','remote/system.jsonl','workload/task.json','workload/episode.json','environment.json','workload/requests.jsonl','workload/evaluation-input.json']
-async function run(id){
- if(state.run==null){backY=scrollY;state.tab=state.page===3?7:0}
- const r=batch.rows[id]
- if(!r)return
- const tick=++serial
- busy('正在读取运行明细…')
- try{
- const [m,q,t,n,a,b,task,ep,env,user,evaluation,fast,slow,sec,links]=await Promise.all([
- ...fileNames.map(k=>from(r,k)),...['light','processes','seconds'].map(k=>resources(r,k)),from(r,'instances/'+r.harness+'/trace/links.jsonl')])
- if(tick!==serial)return
- r.issues=uniq(r.issues)
- detailData={m:m||{},q:q||[],t:t||[],n:n||[],a:a||[],b:b||[],task:task||{},ep:ep||{},env:env||{},user:user||[],evaluation,fast:fast||[],slow:slow||[],sec:sec||[],links:links||[]}
- state.run=id;render();scrollTo(0,0)
- }finally{busy('')}
+const fileNames = [
+  'observer/meter.json',
+  'requests.jsonl',
+  'tools.jsonl',
+  'remote/network.jsonl',
+  'system.jsonl',
+  'remote/system.jsonl',
+  'workload/task.json',
+  'workload/episode.json',
+  'environment.json',
+  'workload/requests.jsonl',
+  'workload/evaluation-input.json',
+]
+async function run(id) {
+  if (state.run == null) {
+    backY = scrollY
+    state.tab = state.page === 3 ? 7 : 0
+  }
+  const r = batch.rows[id]
+  if (!r) return
+  const tick = ++serial
+  busy('正在读取运行明细…')
+  try {
+    const [m, q, t, n, a, b, task, ep, env, user, evaluation, fast, slow, sec, links] = await Promise.all([
+      ...fileNames.map((k) => from(r, k)),
+      ...['light', 'processes', 'seconds'].map((k) => resources(r, k)),
+      from(r, 'instances/' + r.harness + '/trace/links.jsonl'),
+    ])
+    if (tick !== serial) return
+    r.issues = uniq(r.issues)
+    detailData = {
+      m: m || {},
+      q: q || [],
+      t: t || [],
+      n: n || [],
+      a: a || [],
+      b: b || [],
+      task: task || {},
+      ep: ep || {},
+      env: env || {},
+      user: user || [],
+      evaluation,
+      fast: fast || [],
+      slow: slow || [],
+      sec: sec || [],
+      links: links || [],
+    }
+    state.run = id
+    render()
+    scrollTo(0, 0)
+  } finally {
+    busy('')
+  }
 }
-function back(){
- state.run=null;detailData=null;render();scrollTo(0,backY)
+function back() {
+  state.run = null
+  detailData = null
+  render()
+  scrollTo(0, backY)
 }
-function neighbors(){
- const rows=state.page===2?[...state.chosen].map(i=>batch.rows[i]):filtered
- const i=rows.findIndex(r=>r.id===state.run)
- return [rows[i-1],rows[i+1]]
+function neighbors() {
+  const rows = state.page === 2 ? [...state.chosen].map((i) => batch.rows[i]) : filtered
+  const i = rows.findIndex((r) => r.id === state.run)
+  return [rows[i - 1], rows[i + 1]]
 }
-function move(dir){
- const r=neighbors()[dir<0?0:1]
- if(r)run(r.id)
+function move(dir) {
+  const r = neighbors()[dir < 0 ? 0 : 1]
+  if (r) run(r.id)
 }
-function drawDetail(){
- const r=batch.rows[state.run],d=detailData,[prev,next]=neighbors()
- const head='<div class="row title">'+btn('← 返回','back')+'<h1>'+dot(r.harness)+'　/　'+esc(r.workload)+'</h1>'+badge(r.execution_status)+badge(r.collection_status)+tag(batch.demo?'合成演示':batch.plan.mode||'未载入计划','warn')+'<div class="push row">'+(prev?btn('← 上一条','run',prev.id):'')+(next?btn('下一条 →','run',next.id):'')+'</div></div><div class="long muted">'+esc(r.task_id)+'　 ·　Trial '+esc(r.trial)+'　 ·　Seed '+esc(r.seed)+'　 ·　'+esc(r.run_id)+'</div><div class="sub">'+detailTabs.map((t,i)=>btn(t,'tab',i,state.tab===i?'active':'')).join('')+'</div>'
- const pages=[summary,resource,processes,models,trajectory,systems,quality,taskScore,raw]
- let body=''
- try{body=r.run_id?pages[state.tab](r,d):empty(r.issues.length?esc(r.issues.join(' · ')):'该计划项没有活动运行')}
- catch(e){body=panel('部分字段无法解析',pre(e.message)+btn('检查原始文件','tab',8))}
- mount(head+(r.issues.length?hint('⚠ '+esc(r.issues.slice(0,3).join(' · '))):'')+body)
+function drawDetail() {
+  const r = batch.rows[state.run],
+    d = detailData,
+    [prev, next] = neighbors()
+  const head =
+    '<div class="row title">' +
+    btn('← 返回', 'back') +
+    '<h1>' +
+    dot(r.harness) +
+    '　/　' +
+    esc(r.workload) +
+    '</h1>' +
+    badge(r.execution_status) +
+    badge(r.collection_status) +
+    tag(
+      batch.demo
+        ? '合成演示'
+        : batch.plan.mode === 'fixed_sse'
+          ? '固定 SSE · 仅链路验证'
+          : batch.plan.mode || '未载入计划',
+      'warn',
+    ) +
+    '<div class="push row">' +
+    (prev ? btn('← 上一条', 'run', prev.id) : '') +
+    (next ? btn('下一条 →', 'run', next.id) : '') +
+    '</div></div><div class="long muted">' +
+    esc(r.task_id) +
+    '　 ·　Trial ' +
+    esc(r.trial) +
+    '　 ·　Seed ' +
+    esc(r.seed) +
+    '　 ·　' +
+    esc(r.run_id) +
+    '</div><div class="sub">' +
+    detailTabs.map((t, i) => btn(t, 'tab', i, state.tab === i ? 'active' : '')).join('') +
+    '</div>'
+  const pages = [summary, resource, processes, models, trajectory, systems, quality, taskScore, raw]
+  let body = ''
+  try {
+    body = r.run_id
+      ? pages[state.tab](r, d)
+      : empty(r.issues.length ? esc(r.issues.join(' · ')) : '该计划项没有活动运行')
+  } catch (e) {
+    body = panel('部分字段无法解析', pre(e.message) + btn('检查原始文件', 'tab', 8))
+  }
+  mount(head + (r.issues.length ? hint('⚠ ' + esc(r.issues.slice(0, 3).join(' · '))) : '') + body)
 }
-function lines(series,unit,link=false,h=240,label='秒'){
- const items=series.filter(s=>s.data.some(p=>num(p[1])))
- if(!items.length)return empty('未记录该指标')
- return chart({
- legend:{type:'scroll',top:0,right:0,icon:'roundRect',itemWidth:13,itemHeight:7,textStyle:{color:'#52647d'}},
- grid:{left:64,right:47,top:44,bottom:58},tooltip:{trigger:'axis',valueFormatter:x=>fmt(x,3)+' '+unit},
- xAxis:{...axis,type:'value',name:label,min:0,axisLabel:{formatter:x=>fmt(x,3)}},yAxis:{...axis,type:'value',name:unit},
- dataZoom:[{type:'slider',height:16,bottom:5,brushSelect:false,borderColor:'#e4ebf5',backgroundColor:'#f6f8fe',showDetail:false}],
- series:items.map((s,i)=>({type:'line',showSymbol:s.data.length<=16,symbol:'circle',symbolSize:6,lineStyle:{width:2},areaStyle:items.length===1?{opacity:.09}:undefined,itemStyle:{color:colors[i%colors.length]},...s}))
- },null,h,link)
+function lines(series, unit, link = false, h = 240, label = '秒') {
+  const items = series.filter((s) => s.data.some((p) => num(p[1])))
+  if (!items.length) return empty('未记录该指标')
+  return chart(
+    {
+      legend: {
+        type: 'scroll',
+        top: 0,
+        right: 0,
+        icon: 'roundRect',
+        itemWidth: 13,
+        itemHeight: 7,
+        textStyle: { color: '#52647d' },
+      },
+      grid: { left: 64, right: 47, top: 44, bottom: 58 },
+      tooltip: { trigger: 'axis', valueFormatter: (x) => fmt(x, 3) + ' ' + unit },
+      xAxis: { ...axis, type: 'value', name: label, min: 0, axisLabel: { formatter: (x) => fmt(x, 3) } },
+      yAxis: { ...axis, type: 'value', name: unit },
+      dataZoom: [
+        {
+          type: 'slider',
+          height: 16,
+          bottom: 5,
+          brushSelect: false,
+          borderColor: '#e4ebf5',
+          backgroundColor: '#f6f8fe',
+          showDetail: false,
+        },
+      ],
+      series: items.map((s, i) => ({
+        type: 'line',
+        showSymbol: s.data.length <= 16,
+        symbol: 'circle',
+        symbolSize: 6,
+        lineStyle: { width: 2 },
+        areaStyle: items.length === 1 ? { opacity: 0.09 } : undefined,
+        itemStyle: { color: colors[i % colors.length] },
+        ...s,
+      })),
+    },
+    null,
+    h,
+    link,
+  )
 }
-function trend(rows,fields,unit,link=true,start=rows[0]?.t_mono_ns){
- return lines(Object.entries(fields).map(([name,fn])=>({name,data:rows.map((x,i)=>[div(x.t_mono_ns-start,1e9),fn(x,rows[i-1])??null])})),unit,link)
+function trend(rows, fields, unit, link = true, start = rows[0]?.t_mono_ns) {
+  return lines(
+    Object.entries(fields).map(([name, fn]) => ({
+      name,
+      data: rows.map((x, i) => [div(x.t_mono_ns - start, 1e9), fn(x, rows[i - 1]) ?? null]),
+    })),
+    unit,
+    link,
+  )
 }
-const pair=(a,b)=>'<div class="pair">'+a+b+'</div>'
-function coreCharts(d){
- const rate=k=>(x,y)=>div(delta(x[k],y?.[k])*1000,delta(x.t_mono_ns,y?.t_mono_ns))
- return pair(panel('CPU 占用',trend(d.fast,{'总计':rate('cpu_us'),'用户态':rate('user_us'),'内核态':rate('system_us')},'核'),btn('资源详情 ›','tab',1,'link')),
- panel('驻留与缓存等组内存',trend(d.fast,{'memory.current':x=>div(x.memory_bytes,MiB)},'MiB'),btn('进程明细 ›','tab',2,'link')))
+const pair = (a, b) => '<div class="pair">' + a + b + '</div>'
+function coreCharts(d) {
+  const rate = (k) => (x, y) => div(delta(x[k], y?.[k]) * 1000, delta(x.t_mono_ns, y?.t_mono_ns))
+  return pair(
+    panel(
+      'CPU 占用',
+      trend(d.fast, { 总计: rate('cpu_us'), 用户态: rate('user_us'), 内核态: rate('system_us') }, '核'),
+      btn('资源详情 ›', 'tab', 1, 'link'),
+    ),
+    panel(
+      'Harness 内存占用',
+      trend(d.fast, { 'memory.current': (x) => div(x.memory_bytes, MiB) }, 'MiB'),
+      btn('进程明细 ›', 'tab', 2, 'link'),
+    ),
+  )
 }
-function summary(r,d){
- return kpis([
- ['运行耗时',fmt(r.wall),'s','退出码　'+esc(r.exit),'clock'],
- ['CPU 时间',fmt(r.cpu),'s','平均 '+fmt(r.cores)+' 核','cpu'],
- ['内核峰值',fmt(r.peak),'MiB','平均 '+fmt(r.mem)+' MiB','mem'],
- ['模型请求',fmt(r.requests),'次','已知 '+fmt(r.tokens)+' Token','chat'],
- ['工具调用',fmt(r.tools),'次','有反馈 '+fmt(r.feedback)+' 次','box']])+coreCharts(d)+
- pair(panel('任务与回答',promptView(d)+fold('最终回答',d.ep.answer),btn('评分 '+badge(r.evaluation)+' ›','tab',7,'link')),
- panel('交互轨迹 · B 端',events(d,6),btn('全部轨迹 ›','tab',4,'link')))+
- panel('测量范围',kv({'运行主机':d.env.edge?.host,'服务主机':d.env.server?.host,'cgroup 验证':r.verified,'开销验证':r.overhead_verified,'正式测量资格':r.measurement_eligible,'模型首内容均值 ms':fmt(r.first),'模型通信':bytes(r.modelBytes),'工具通信':bytes(r.toolBytes)})+hint('A 端只覆盖 Harness 及原生后代。图表按各自主机的单调时钟显示，不能直接相减。'))
+function summary(r, d) {
+  return (
+    kpis([
+      ['运行耗时', fmt(r.wall), 's', '退出码　' + esc(r.exit), 'clock'],
+      ['CPU 时间', fmt(r.cpu), 's', '平均 ' + fmt(r.cores) + ' 核', 'cpu'],
+      ['内核峰值', fmt(r.peak), 'MiB', '平均 ' + fmt(r.mem) + ' MiB', 'mem'],
+      ['模型请求', fmt(r.requests), '次', '已知 ' + fmt(r.tokens) + ' Token', 'chat'],
+      ['工具调用', fmt(r.tools), '次', '有反馈 ' + fmt(r.feedback) + ' 次', 'box'],
+    ]) +
+    coreCharts(d) +
+    pair(
+      panel(
+        '任务与回答',
+        promptView(d) + fold('最终回答', d.ep.answer),
+        btn('评分 ' + badge(r.evaluation) + ' ›', 'tab', 7, 'link'),
+      ),
+      panel('交互轨迹 · B 端', events(d, 6), btn('全部轨迹 ›', 'tab', 4, 'link')),
+    ) +
+    panel(
+      '测量范围',
+      kv({
+        运行主机: d.env.edge?.host,
+        服务主机: d.env.server?.host,
+        'cgroup 验证': r.verified,
+        开销验证: r.overhead_verified,
+        正式测量资格: r.measurement_eligible,
+        '模型首内容均值 ms': fmt(r.first),
+        模型通信: bytes(r.modelBytes),
+        工具通信: bytes(r.toolBytes),
+      }) + hint('A 端只覆盖 Harness 及原生后代。图表按各自主机的单调时钟显示，不能直接相减。'),
+    )
+  )
 }
-function field(raw,key){
- if(raw&&typeof raw==='object')return raw[key]
- const v=String(raw??'').split('\n').find(l=>l.startsWith(key+' ')||l.startsWith(key+':'))?.split(/\s+/)[1]
- return v!=null?Number(v):null
+function field(raw, key) {
+  if (raw && typeof raw === 'object') return raw[key]
+  const v = String(raw ?? '')
+    .split('\n')
+    .find((l) => l.startsWith(key + ' ') || l.startsWith(key + ':'))
+    ?.split(/\s+/)[1]
+  return v != null ? Number(v) : null
 }
-function resource(r,d){
- const end=d.m.scope?.end||{},cpu=end['cpu.stat']||{},event=end['memory.events']||{}
- const start=d.fast[0]?.t_mono_ns??d.slow[0]?.t_mono_ns
- const memory=k=>x=>div(field(x['memory.stat'],k),MiB)
- return panel('Harness · cgroup v2',kv({'总 CPU s':fmt(r.cpu),'用户态 s':fmt(div(cpu.user_usec,1e6)),'内核态 s':fmt(div(cpu.system_usec,1e6)),'平均核数':fmt(r.cores),'调度周期':fmt(cpu.nr_periods),'限流次数':fmt(cpu.nr_throttled),'限流 ms':fmt(div(cpu.throttled_usec,1000)),'OOM / Kill':fmt(event.oom)+' / '+fmt(event.oom_kill),'内核峰值 MiB':fmt(r.peak),'采样峰值 MiB':fmt(stats(d.fast.map(x=>div(x.memory_bytes,MiB)),'max')),'时间加权均值 MiB':fmt(r.mem),'覆盖时长 s':fmt(r.covered)}))+coreCharts(d)+
- pair(panel('内存构成',trend(d.slow,{'匿名':memory('anon'),'文件':memory('file'),'内核':memory('kernel'),'共享':memory('shmem'),'Swap':x=>div(parseFloat(x['memory.swap.current']),MiB)},'MiB',true,start)),
- panel('资源压力 · some avg10',trend(d.slow,Object.fromEntries(['cpu','memory','io'].map(k=>[k,x=>parseFloat(x[k+'.pressure']?.match(/some avg10=([\d.]+)/)?.[1])])),'%',true,start)))+
- panel('秒级窗口',hint('CPU 为按覆盖时间分摊的估值。折线连接有效采样点，长空档期间没有实测值。可拖动滑块同步缩放。')+table(['窗口','点数','覆盖 ms','CPU ms','平均核数','平均内存','采样峰值'],d.sec.map((x,i)=>tr([i+1,fmt(x.samples),fmt(div(x.covered_ns,1e6)),fmt(div(x.cpu_us_estimate,1000)),fmt(x.mean_cores),bytes(x.memory_mean_bytes),bytes(x.sampled_peak_bytes)])))+fold('内核起止计数',d.m.scope))
+function resource(r, d) {
+  const end = d.m.scope?.end || {},
+    cpu = end['cpu.stat'] || {},
+    event = end['memory.events'] || {}
+  const start = d.fast[0]?.t_mono_ns ?? d.slow[0]?.t_mono_ns
+  const memory = (k) => (x) => div(field(x['memory.stat'], k), MiB)
+  return (
+    panel(
+      'Harness · cgroup v2',
+      kv({
+        '总 CPU s': fmt(r.cpu),
+        '用户态 s': fmt(div(cpu.user_usec, 1e6)),
+        '内核态 s': fmt(div(cpu.system_usec, 1e6)),
+        平均核数: fmt(r.cores),
+        调度周期: fmt(cpu.nr_periods),
+        限流次数: fmt(cpu.nr_throttled),
+        '限流 ms': fmt(div(cpu.throttled_usec, 1000)),
+        'OOM / Kill': fmt(event.oom) + ' / ' + fmt(event.oom_kill),
+        '内核峰值 MiB': fmt(r.peak),
+        '采样峰值 MiB': fmt(
+          stats(
+            d.fast.map((x) => div(x.memory_bytes, MiB)),
+            'max',
+          ),
+        ),
+        '时间加权均值 MiB': fmt(r.mem),
+        '覆盖时长 s': fmt(r.covered),
+      }),
+    ) +
+    coreCharts(d) +
+    pair(
+      panel(
+        '内存构成',
+        trend(
+          d.slow,
+          {
+            匿名: memory('anon'),
+            文件: memory('file'),
+            内核: memory('kernel'),
+            共享: memory('shmem'),
+            Swap: (x) => div(parseFloat(x['memory.swap.current']), MiB),
+          },
+          'MiB',
+          true,
+          start,
+        ),
+      ),
+      panel(
+        '资源压力 · some avg10',
+        trend(
+          d.slow,
+          Object.fromEntries(
+            ['cpu', 'memory', 'io'].map((k) => [
+              k,
+              (x) => parseFloat(x[k + '.pressure']?.match(/some avg10=([\d.]+)/)?.[1]),
+            ]),
+          ),
+          '%',
+          true,
+          start,
+        ),
+      ),
+    ) +
+    panel(
+      '内存事件与调度',
+      kv({
+        缺页: fmt(end['memory.stat']?.pgfault),
+        重大缺页: fmt(end['memory.stat']?.pgmajfault),
+        '内存 high 事件': fmt(event.high),
+        '内存 max 事件': fmt(event.max),
+        '任务数峰值 · 含线程': fmt(end['pids.peak']),
+        '内存时间积分 MiB·s': fmt(num(r.mem) ? r.mem * r.covered : null),
+        有效窗口数: d.sec.length,
+        '每轮 CPU s': fmt(div(r.cpu, r.rounds)),
+      }),
+    ) +
+    panel(
+      '秒级窗口',
+      hint('CPU 为按覆盖时间分摊的估值。折线连接有效采样点，长空档期间没有实测值。可拖动滑块同步缩放。') +
+        table(
+          ['窗口', '点数', '覆盖 ms', 'CPU ms', '平均核数', '平均内存', '采样峰值'],
+          d.sec.map((x, i) =>
+            tr([
+              i + 1,
+              fmt(x.samples),
+              fmt(div(x.covered_ns, 1e6)),
+              fmt(div(x.cpu_us_estimate, 1000)),
+              fmt(x.mean_cores),
+              bytes(x.memory_mean_bytes),
+              bytes(x.sampled_peak_bytes),
+            ]),
+          ),
+        ) +
+        fold('内核起止计数', d.m.scope),
+    )
+  )
 }
-function io(raw){
- const rows=String(raw||'').trim().split('\n').filter(Boolean).map(l=>l.split(/\s+/))
- return table(['设备','读取','写入','读次数','写次数','丢弃量'],rows.map(([k,...fields])=>{
- const v=Object.fromEntries(fields.map(x=>x.split('=')))
- return tr([esc(k),bytes(+v.rbytes),bytes(+v.wbytes),fmt(+v.rios),fmt(+v.wios),bytes(+v.dbytes)])
- }))
+function io(raw) {
+  const rows = String(raw || '')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => l.split(/\s+/))
+  return table(
+    ['设备', '读取', '写入', '读次数', '写次数', '丢弃量'],
+    rows.map(([k, ...fields]) => {
+      const v = Object.fromEntries(fields.map((x) => x.split('=')))
+      return tr([esc(k), bytes(+v.rbytes), bytes(+v.wbytes), fmt(+v.rios), fmt(+v.wios), bytes(+v.dbytes)])
+    }),
+  )
 }
-function processes(r,d){
- const rows=d.slow,ps=rows.flatMap(x=>(x.processes||[]).map(p=>({...p,at:div(x.t_mono_ns-rows[0].t_mono_ns,1e9)})))
- const total=fn=>x=>x.processes?.length&&!x.skipped&&x.processes.every(p=>p.stable&&num(fn(p)))?sum(x.processes.map(fn)):null
- return pair(panel('观察到的进程与线程',trend(rows,{'进程':x=>x.processes?.length,'线程':total(p=>p.status?.Threads)},'个')),
- panel('稳定进程内存',trend(rows,{'RSS':total(p=>div(p.rss_bytes,MiB)),'PSS':total(p=>div(p.pss_bytes,MiB)),'USS':total(p=>div(p.uss_bytes,MiB))},'MiB')))+
- panel('块设备 I/O · 组终值',hint('同一写入可能经过多层块设备，各行不相加。')+io(d.m.scope?.end?.['io.stat']))+
- panel('进程采样',hint('RSS 可能重复计算共享页。按 PID 和启动 tick 区分进程，点击 PID 可查看完整 status、smaps 与 I/O。')+
- table(['相对秒','PID','启动 tick','线程','RSS','PSS','USS','主动切换','抢占切换','逻辑读','逻辑写','存储读','存储写','smaps ms'],ps.map(p=>tr([fmt(p.at),eventLink('PID '+p.pid,pre(p),p.pid),esc(p.start_ticks),fmt(p.status?.Threads),bytes(p.rss_bytes),bytes(p.pss_bytes),bytes(p.uss_bytes),fmt(p.status?.voluntary_ctxt_switches),fmt(p.status?.nonvoluntary_ctxt_switches),bytes(p.io?.rchar),bytes(p.io?.wchar),bytes(p.io?.read_bytes),bytes(p.io?.write_bytes),fmt(div(p.smaps_duration_ns,1e6))]))))
+function processes(r, d) {
+  const rows = d.slow,
+    ps = rows.flatMap((x) =>
+      (x.processes || []).map((p) => ({ ...p, at: div(x.t_mono_ns - rows[0].t_mono_ns, 1e9) })),
+    )
+  const total = (fn) => (x) =>
+    x.processes?.length && !x.skipped && x.processes.every((p) => p.stable && num(fn(p)))
+      ? sum(x.processes.map(fn))
+      : null
+  return (
+    pair(
+      panel(
+        '观察到的进程与线程',
+        trend(rows, { 进程: (x) => x.processes?.length, 线程: total((p) => p.status?.Threads) }, '个'),
+      ),
+      panel(
+        '稳定进程内存',
+        trend(
+          rows,
+          {
+            RSS: total((p) => div(p.rss_bytes, MiB)),
+            PSS: total((p) => div(p.pss_bytes, MiB)),
+            USS: total((p) => div(p.uss_bytes, MiB)),
+          },
+          'MiB',
+        ),
+      ),
+    ) +
+    panel(
+      '块设备 I/O · 组终值',
+      hint('同一写入可能经过多层块设备，各行不相加。') + io(d.m.scope?.end?.['io.stat']),
+    ) +
+    panel(
+      '进程采样',
+      hint(
+        'RSS 可能重复计算共享页。按 PID 和启动 tick 区分进程，点击 PID 可查看完整 status、smaps 与 I/O。',
+      ) +
+        table(
+          [
+            '相对秒',
+            'PID',
+            '启动 tick',
+            '线程',
+            'RSS',
+            'PSS',
+            'USS',
+            '主动切换',
+            '抢占切换',
+            '逻辑读',
+            '逻辑写',
+            '存储读',
+            '存储写',
+            'smaps ms',
+          ],
+          ps.map((p) =>
+            tr([
+              fmt(p.at),
+              eventLink('PID ' + p.pid, () => pre(p), p.pid),
+              esc(p.start_ticks),
+              fmt(p.status?.Threads),
+              bytes(p.rss_bytes),
+              bytes(p.pss_bytes),
+              bytes(p.uss_bytes),
+              fmt(p.status?.voluntary_ctxt_switches),
+              fmt(p.status?.nonvoluntary_ctxt_switches),
+              bytes(p.io?.rchar),
+              bytes(p.io?.wchar),
+              bytes(p.io?.read_bytes),
+              bytes(p.io?.write_bytes),
+              fmt(div(p.smaps_duration_ns, 1e6)),
+            ]),
+          ),
+        ),
+    )
+  )
 }
-function requestView(x){
- const stages=['upstream','headers','first_block','first_reasoning','first_text','first_tool','first_content','first_content_written','last_content','last_written','end']
- return kv({'HTTP':x.status,'结束原因':x.finish_reason,'复用连接':x.reused,'代理':x.proxy,'块数':x.blocks,'丢失字节':x.dropped_bytes,'用量来源':x.usage_source,'错误':x.error})+
- '<h3>网关时间点 · 距请求开始 ms</h3>'+kv(Object.fromEntries(stages.map(k=>[k,fmt(ms(x[k+'_ns'],x.start_ns),3)])))+
- '<h3>模型可见输出</h3>'+pre(x.text)+fold('工具调用',x.calls)+fold('Token 用量',x.usage)+fold('完整输入',x.input)+fold('完整记录',x)
+function requestView(x) {
+  const stages = [
+    'upstream',
+    'headers',
+    'first_block',
+    'first_reasoning',
+    'first_text',
+    'first_tool',
+    'first_content',
+    'first_content_written',
+    'last_content',
+    'last_written',
+    'end',
+  ]
+  return (
+    kv({
+      HTTP: x.status,
+      结束原因: x.finish_reason,
+      复用连接: x.reused,
+      代理: x.proxy,
+      块数: x.blocks,
+      丢失字节: x.dropped_bytes,
+      用量来源: x.usage_source,
+      错误: x.error,
+    }) +
+    '<h3>网关时间点 · 距请求开始 ms</h3>' +
+    kv(Object.fromEntries(stages.map((k) => [k, fmt(ms(x[k + '_ns'], x.start_ns), 3)]))) +
+    '<h3>模型可见输出</h3>' +
+    pre(x.text) +
+    fold('工具调用', x.calls) +
+    fold('Token 用量', x.usage) +
+    fold('完整输入', x.input) +
+    fold('完整记录', x)
+  )
 }
-function models(r,d){
- const q=d.q,u=q.map(x=>x.usage||{})
- const values=k=>fmt(stats(u.map(x=>x[k]),'sum'))
- const byRequest=(fields,unit)=>lines(Object.entries(fields).map(([name,f])=>({name,data:q.map((x,i)=>[i+1,f(x)??null])})),unit,false,220,'请求')
- return panel('模型交互 · Gateway',kv({'请求 / 轮次':fmt(r.requests)+' / '+fmt(r.rounds),'请求失败':q.filter(x=>x.ok===false).length,'首内容均值 ms':fmt(r.first),'首内容 P95 ms':fmt(r.p95),'输入 Token':values('prompt_tokens'),'输出 Token':values('completion_tokens'),'已知总 Token':fmt(r.tokens),'缺用量请求':fmt(r.missing),'完整估算 USD':fmt(r.cost,6),'已知费用 USD':fmt(r.known,6),'请求体':bytes(stats(q.map(x=>x.request_bytes),'sum')),'响应体':bytes(stats(q.map(x=>x.response_bytes),'sum'))})+hint('首内容包括正文或工具增量。网关观测时长包含网络、排队与推理。缺失用量不按免费处理。'))+
- pair(panel('请求延迟',byRequest({'总时长':duration,'首内容':x=>ms(x.first_content_ns,x.start_ns),'首块':x=>ms(x.first_block_ns,x.start_ns)},'ms')),panel('上下文与生成量',byRequest({'输入':x=>x.usage?.prompt_tokens,'输出':x=>x.usage?.completion_tokens,'缓存':x=>x.usage?.prompt_tokens_details?.cached_tokens??x.usage?.prompt_cache_hit_tokens,'推理':x=>x.usage?.completion_tokens_details?.reasoning_tokens},'Token')))+
- panel('逐请求记录',table(['请求','轮次','尝试','状态','HTTP','首内容 ms','总时长 ms','输入','输出','请求体','响应体','估算 USD','结束原因'],q.map((x,i)=>tr([eventLink('请求 #'+(i+1),requestView(x),'#'+(i+1)+' ›'),esc(x.turn_id),esc(x.attempt),badge(x.ok?'ok':'failed'),esc(x.status),fmt(ms(x.first_content_ns,x.start_ns)),fmt(duration(x)),fmt(x.usage?.prompt_tokens),fmt(x.usage?.completion_tokens),bytes(x.request_bytes),bytes(x.response_bytes),fmt(x.estimated_usd,6),esc(x.finish_reason)])))+fold('用户模拟器请求 · 单独记录',d.user))
+function models(r, d) {
+  const q = d.q,
+    u = q.map((x) => x.usage || {})
+  const values = (k) =>
+    fmt(
+      stats(
+        u.map((x) => x[k]),
+        'sum',
+      ),
+    )
+  const byRequest = (fields, unit) =>
+    lines(
+      Object.entries(fields).map(([name, f]) => ({ name, data: q.map((x, i) => [i + 1, f(x) ?? null]) })),
+      unit,
+      false,
+      220,
+      '请求',
+    )
+  return (
+    panel(
+      '模型交互 · Gateway',
+      kv({
+        '请求 / 轮次': fmt(r.requests) + ' / ' + fmt(r.rounds),
+        请求失败: q.filter((x) => x.ok === false).length,
+        '首内容均值 ms': fmt(r.first),
+        '首内容 P95 ms': fmt(r.p95),
+        '输入 Token': values('prompt_tokens'),
+        '输出 Token': values('completion_tokens'),
+        '已知总 Token': fmt(r.tokens),
+        缺用量请求: fmt(r.missing),
+        '推理 Token': fmt(
+          stats(
+            u.map((x) => x.completion_tokens_details?.reasoning_tokens),
+            'sum',
+          ),
+        ),
+        '缓存 Token': fmt(
+          stats(
+            u.map((x) => x.prompt_tokens_details?.cached_tokens ?? x.prompt_cache_hit_tokens),
+            'sum',
+          ),
+        ),
+        首内容有效样本: q.filter((x) => num(x.first_content_ns)).length,
+        '累计请求时长 ms': fmt(stats(q.map(duration), 'sum')),
+        '完整估算 USD': fmt(r.cost, 6),
+        '已知费用 USD': fmt(r.known, 6),
+        请求体: bytes(
+          stats(
+            q.map((x) => x.request_bytes),
+            'sum',
+          ),
+        ),
+        响应体: bytes(
+          stats(
+            q.map((x) => x.response_bytes),
+            'sum',
+          ),
+        ),
+      }) + hint('首内容包括正文或工具增量。网关观测时长包含网络、排队与推理。缺失用量不按免费处理。'),
+    ) +
+    pair(
+      panel(
+        '请求延迟',
+        byRequest(
+          {
+            总时长: duration,
+            首内容: (x) => ms(x.first_content_ns, x.start_ns),
+            首块: (x) => ms(x.first_block_ns, x.start_ns),
+          },
+          'ms',
+        ),
+      ),
+      panel(
+        '上下文与生成量',
+        byRequest(
+          {
+            输入: (x) => x.usage?.prompt_tokens,
+            输出: (x) => x.usage?.completion_tokens,
+            缓存: (x) => x.usage?.prompt_tokens_details?.cached_tokens ?? x.usage?.prompt_cache_hit_tokens,
+            推理: (x) => x.usage?.completion_tokens_details?.reasoning_tokens,
+          },
+          'Token',
+        ),
+      ),
+    ) +
+    panel(
+      '逐请求记录',
+      table(
+        [
+          '请求',
+          '轮次',
+          '尝试',
+          '状态',
+          'HTTP',
+          '首内容 ms',
+          '总时长 ms',
+          '输入',
+          '输出',
+          '请求体',
+          '响应体',
+          '估算 USD',
+          '结束原因',
+        ],
+        q.map((x, i) =>
+          tr([
+            eventLink('请求 #' + (i + 1), () => requestView(x), '#' + (i + 1) + ' ›'),
+            esc(x.turn_id),
+            esc(x.attempt),
+            badge(x.ok ? 'ok' : 'failed'),
+            esc(x.status),
+            fmt(ms(x.first_content_ns, x.start_ns)),
+            fmt(duration(x)),
+            fmt(x.usage?.prompt_tokens),
+            fmt(x.usage?.completion_tokens),
+            bytes(x.request_bytes),
+            bytes(x.response_bytes),
+            fmt(x.estimated_usd, 6),
+            esc(x.finish_reason),
+          ]),
+        ),
+      ) + fold('用户模拟器请求 · 单独记录', d.user),
+    )
+  )
 }
-function parse(x){try{return JSON.parse(x)}catch{return x}}
-function events(d,limit){
- const data=[...d.q,...d.t].sort((a,b)=>a.start_ns-b.start_ns)
- const req=new Map(d.q.map((x,i)=>[x.request_id,i+1]))
- const end=stats(data.map(x=>x.end_ns),'max'),start=data[0]?.start_ns
- return table(['相对 ms','事件','持续 ms','时间分布','关联'],data.slice(0,limit).map(x=>{
- const tool=!!x.invocation_id,action=parse(x.action),name=tool?action?.name||action?.tool||'工具调用':'模型 #'+req.get(x.request_id)
- const body=tool?'<h3>动作</h3>'+pre(action)+'<h3>返回</h3>'+images(x.observation)+pre(x.observation)+fold('调用与回执',x):requestView(x)
- const pos=div(delta(x.start_ns,start),end-start)*100,width=div(delta(x.end_ns,x.start_ns),end-start)*100
- return tr([fmt(ms(x.start_ns,start)),eventLink(name,body,name)+' '+badge(x.ok?'ok':'failed'),fmt(duration(x)),'<div style="width:115px;background:#ecf1f9"><div style="height:10px;border-radius:3px;margin-left:'+pos+'%;width:'+Math.max(1,width)+'%;background:'+colors[tool?1:0]+'"></div></div>',tool?'#'+(req.get(x.request_id)||'—')+' → '+(req.has(x.feedback_request)?'#'+req.get(x.feedback_request):'—'):esc(x.finish_reason)])
- }))
+function parse(x) {
+  try {
+    return JSON.parse(x)
+  } catch {
+    return x
+  }
 }
-function trajectory(r,d){
- return panel('模型与工具时间轴',hint('B 端本地时间。点击事件查看输入与输出，关联列显示来源请求和反馈进入的下一次请求。')+events(d)+fold('工具调用、回执与反馈关联',d.links))+
- panel('应用层通信',kv({'模型请求与响应':bytes(r.modelBytes),'工具请求与响应':bytes(r.toolBytes),'实际调用':fmt(r.tools),'关联到下一请求':fmt(r.feedback)})+
- table(['角色','操作','HTTP','请求体','响应体','耗时 ms'],d.n.map(x=>tr([esc(x.role),esc(x.operation),esc(x.status),bytes(x.request_bytes),bytes(x.response_bytes),fmt(duration(x))])))+fold('环境动作序列',d.ep.history))
+function events(d, limit) {
+  const data = [...d.q, ...d.t].sort((a, b) => a.start_ns - b.start_ns)
+  const req = new Map(d.q.map((x, i) => [x.request_id, i + 1]))
+  const end = stats(
+      data.map((x) => x.end_ns),
+      'max',
+    ),
+    start = data[0]?.start_ns
+  return table(
+    ['相对 ms', '事件', '持续 ms', '时间分布', '关联'],
+    data.slice(0, limit).map((x) => {
+      const tool = !!x.invocation_id,
+        action = parse(x.action),
+        name = tool ? action?.name || action?.tool || '工具调用' : '模型 #' + req.get(x.request_id)
+      const body = () =>
+        tool
+          ? '<h3>动作</h3>' +
+            pre(action) +
+            '<h3>返回</h3>' +
+            images(x.observation) +
+            pre(x.observation) +
+            fold('调用与回执', x)
+          : requestView(x)
+      const pos = div(delta(x.start_ns, start), end - start) * 100,
+        width = div(delta(x.end_ns, x.start_ns), end - start) * 100
+      return tr([
+        fmt(ms(x.start_ns, start)),
+        eventLink(name, body, name) + ' ' + badge(x.ok ? 'ok' : 'failed'),
+        fmt(duration(x)),
+        '<div style="width:115px;background:#ecf1f9"><div style="height:10px;border-radius:3px;margin-left:' +
+          pos +
+          '%;width:' +
+          Math.max(1, width) +
+          '%;background:' +
+          colors[tool ? 1 : 0] +
+          '"></div></div>',
+        tool
+          ? '#' +
+            (req.get(x.request_id) || '—') +
+            ' → ' +
+            (req.has(x.feedback_request) ? '#' + req.get(x.feedback_request) : '—')
+          : esc(x.finish_reason),
+      ])
+    }),
+  )
 }
-function hostRows(rows){
- return rows.map(x=>{
- const ticks=x.cpu?.ticks?Object.values(x.cpu.ticks):x['/proc/stat']?.split('\n')[0].split(/\s+/).slice(1,9).map(Number)
- const mem=k=>x.memory_bytes?.[k]??field(x['/proc/meminfo'],k)*1024
- const network=x.network||{},disk=x.disk||{}
- for(const l of x['/proc/net/dev']?.split('\n').slice(2)||[]){
- const [dev,...v]=l.trim().split(/[:\s]+/)
- if(dev)network[dev]={rx_bytes:+v[0],tx_bytes:+v[8]}
- }
- for(const l of x['/proc/diskstats']?.split('\n')||[]){
- const v=l.trim().split(/\s+/)
- if(v[2])disk[v[2]]={read_bytes:+v[5]*512,write_bytes:+v[9]*512}
- }
- return {...x,network,disk,total:ticks?sum(ticks):null,idle:x.cpu?.ticks?.idle??ticks?.[3],wait:x.cpu?.ticks?.iowait??ticks?.[4],
- available:mem('MemAvailable')/MiB,used:(mem('MemTotal')-mem('MemAvailable'))/MiB,
- load:parseFloat(x['/proc/loadavg']),temp:div(x.temperature_millidegrees_c??parseFloat(x['/sys/class/thermal/thermal_zone0/temp']),1000),
- freq:div(x.frequency_khz??parseFloat(x['/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq']),1000)}
- })
+function trajectory(r, d) {
+  return (
+    panel(
+      '模型与工具时间轴',
+      hint('B 端本地时间。点击事件查看输入与输出，关联列显示来源请求和反馈进入的下一次请求。') +
+        events(d) +
+        fold('工具调用、回执与反馈关联', d.links),
+    ) +
+    panel(
+      '工具执行',
+      table(
+        ['调用', '操作', '状态', 'B 端耗时 ms', '参数', '返回', '回执', '进入下一请求'],
+        d.t.map((x, i) =>
+          tr([
+            eventLink('工具 #' + (i + 1), () => pre(x), '#' + (i + 1)),
+            esc(parse(x.action)?.name ?? parse(x.action)?.tool),
+            badge(x.ok ? 'ok' : 'failed'),
+            fmt(duration(x), 3),
+            bytes(x.argument_bytes),
+            bytes(x.result_bytes),
+            esc(x.receipt),
+            x.feedback_request ? '是' : '—',
+          ]),
+        ),
+      ),
+    ) +
+    panel(
+      '应用层通信',
+      kv({
+        模型请求与响应: bytes(r.modelBytes),
+        工具请求与响应: bytes(r.toolBytes),
+        实际调用: fmt(r.tools),
+        关联到下一请求: fmt(r.feedback),
+      }) +
+        table(
+          ['角色', '操作', 'HTTP', '请求体', '响应体', '耗时 ms'],
+          d.n.map((x) =>
+            tr([
+              esc(x.role),
+              esc(x.operation),
+              esc(x.status),
+              bytes(x.request_bytes),
+              bytes(x.response_bytes),
+              fmt(duration(x)),
+            ]),
+          ),
+        ) +
+        fold('环境动作序列', d.ep.history),
+    )
+  )
 }
-function host(title,source,info){
- const rows=hostRows(source)
- const first=rows[0],last=rows.at(-1)
- const diff=(k,x,y)=>delta(x[k],y?.[k])
- function devices(k,rx,tx){
- const devices=Object.keys(last?.[k]||{})
- return table(['设备','接收 / 读增量','发送 / 写增量'],devices.map(device=>{
- const inc=key=>rows.length>1?bytes(delta(last[k][device][key],first[k]?.[device]?.[key])):'—'
- return tr([esc(device),inc(rx),inc(tx)])
- }))
- }
- return panel(title,kv({'主机':info?.host,'CPU 数':info?.cpus,'内存':bytes(info?.memory_bytes),'采样点':rows.length,'内核':info?.kernel,'最高温度 °C':fmt(stats(rows.map(x=>x.temp),'max')),'最高频率 MHz':fmt(stats(rows.map(x=>x.freq),'max')),'平均负载 1m · 末值':fmt(last?.load)})+
- trend(rows,{'CPU 忙碌':(x,y)=>div((diff('total',x,y)-diff('idle',x,y)-diff('wait',x,y))*100,diff('total',x,y)),'I/O 等待':(x,y)=>div(diff('wait',x,y)*100,diff('total',x,y))},'%',false)+
- trend(rows,{'已用估值':x=>x.used,'可用':x=>x.available},'MiB',false)+
- '<h3>整机网卡</h3>'+devices('network','rx_bytes','tx_bytes')+'<h3>整机磁盘</h3>'+devices('disk','read_bytes','write_bytes')+fold('设备与时钟',info)+fold('最近一次整机快照',last))
+function hostRows(rows) {
+  return rows.map((x) => {
+    const ticks = x.cpu?.ticks
+      ? Object.values(x.cpu.ticks)
+      : x['/proc/stat']?.split('\n')[0].split(/\s+/).slice(1, 9).map(Number)
+    const mem = (k) => x.memory_bytes?.[k] ?? field(x['/proc/meminfo'], k) * 1024
+    const network = x.network || {},
+      disk = x.disk || {}
+    for (const l of x['/proc/net/dev']?.split('\n').slice(2) || []) {
+      const [dev, ...v] = l.trim().split(/[:\s]+/)
+      if (dev) network[dev] = { rx_bytes: +v[0], tx_bytes: +v[8] }
+    }
+    for (const l of x['/proc/diskstats']?.split('\n') || []) {
+      const v = l.trim().split(/\s+/)
+      if (v[2]) disk[v[2]] = { read_bytes: +v[5] * 512, write_bytes: +v[9] * 512 }
+    }
+    return {
+      ...x,
+      network,
+      disk,
+      total: ticks ? sum(ticks) : null,
+      idle: x.cpu?.ticks?.idle ?? ticks?.[3],
+      wait: x.cpu?.ticks?.iowait ?? ticks?.[4],
+      available: mem('MemAvailable') / MiB,
+      used: (mem('MemTotal') - mem('MemAvailable')) / MiB,
+      load: parseFloat(x['/proc/loadavg']),
+      temp: div(x.temperature_millidegrees_c ?? parseFloat(x['/sys/class/thermal/thermal_zone0/temp']), 1000),
+      freq: div(
+        x.frequency_khz ?? parseFloat(x['/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq']),
+        1000,
+      ),
+    }
+  })
 }
-function systems(r,d){
- return hint('整机曲线各自从首个采样点计时。网卡和磁盘展示首末差值，包含其他进程活动。')+pair(host('A 端 · 边缘设备',d.a,d.env.edge),host('B 端 · 服务主机',d.b,d.env.server))
+function host(title, source, info) {
+  const rows = hostRows(source)
+  const first = rows[0],
+    last = rows.at(-1)
+  const diff = (k, x, y) => delta(x[k], y?.[k])
+  function devices(k, rx, tx) {
+    const devices = Object.keys(last?.[k] || {})
+    return table(
+      ['设备', '接收 / 读增量', '发送 / 写增量'],
+      devices.map((device) => {
+        const inc = (key) =>
+          rows.length > 1 ? bytes(delta(last[k][device][key], first[k]?.[device]?.[key])) : '—'
+        return tr([esc(device), inc(rx), inc(tx)])
+      }),
+    )
+  }
+  return panel(
+    title,
+    kv({
+      主机: info?.host,
+      'CPU 数': info?.cpus,
+      内存: bytes(info?.memory_bytes),
+      采样点: rows.length,
+      内核: info?.kernel,
+      '最高温度 °C': fmt(
+        stats(
+          rows.map((x) => x.temp),
+          'max',
+        ),
+      ),
+      '最高频率 MHz': fmt(
+        stats(
+          rows.map((x) => x.freq),
+          'max',
+        ),
+      ),
+      '平均负载 1m · 末值': fmt(last?.load),
+    }) +
+      trend(
+        rows,
+        {
+          'CPU 忙碌': (x, y) =>
+            div((diff('total', x, y) - diff('idle', x, y) - diff('wait', x, y)) * 100, diff('total', x, y)),
+          'I/O 等待': (x, y) => div(diff('wait', x, y) * 100, diff('total', x, y)),
+        },
+        '%',
+        false,
+      ) +
+      trend(rows, { 已用估值: (x) => x.used, 可用: (x) => x.available }, 'MiB', false) +
+      '<h3>整机网卡</h3>' +
+      devices('network', 'rx_bytes', 'tx_bytes') +
+      '<h3>整机磁盘</h3>' +
+      devices('disk', 'read_bytes', 'write_bytes') +
+      fold('设备与时钟', info) +
+      fold('最近一次整机快照', last),
+  )
 }
-function quality(r,d){
- const obs=d.m.observer?.end||{},gap=(x,y)=>ms(x.t_mono_ns,y?.t_mono_ns),samples=d.fast
- return panel('采集完整性',kv({'归档标记':r.collection_status,'核心点数':samples.length,'明细点数':d.slow.length,'最大间隔 ms':fmt(stats(samples.map((x,i)=>gap(x,samples[i-1])),'max')),'漏采':r.missed,'丢弃':r.dropped,'采集错误':d.m.meter?.errors,'开销已验证':r.overhead_verified})+
- pre([...(r.collection_issues||[]),...r.issues].join('\n')||'未记录采集问题')+fold('明细采样缺失项',d.slow.map(x=>({t_mono_ns:x.t_mono_ns,missing:x.missing,skipped:x.skipped}))))+
- pair(panel('采样间隔',trend(samples,{'间隔':gap},'ms')),panel('读取成本',trend(samples,{'读取':x=>div(x.read_duration_ns,1e6)},'ms')))+
- panel('观察组开销',kv({'CPU ms':fmt(r.observer),'内存峰值':bytes(obs['memory.peak']),'结束内存':bytes(obs['memory.current']),'核心读取 P95 ms':fmt(stats(samples.map(x=>div(x.read_duration_ns,1e6)),'p95'),4)})+
- hint('观察组资源消耗不能替代开启和关闭采集的配对实验。')+io(obs['io.stat'])+fold('观察组与采样器',d.m))
+function systems(r, d) {
+  return (
+    hint('整机曲线各自从首个采样点计时。网卡和磁盘展示首末差值，包含其他进程活动。') +
+    pair(host('A 端 · 边缘设备', d.a, d.env.edge), host('B 端 · 服务主机', d.b, d.env.server))
+  )
 }
-function images(o){
- const found=[]
- function visit(x){
- if(typeof x==='string'&&/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(x))found.push(x)
- else if(x&&typeof x==='object'){
- if(x.type==='image'&&x.data)visit('data:'+x.mimeType+';base64,'+x.data)
- else Object.values(x).forEach(visit)
- }
- }
- visit(o)
- return uniq(found).map(src=>'<img alt="环境图像" src="'+src+'">').join('')
+function quality(r, d) {
+  const obs = d.m.observer?.end || {},
+    gap = (x, y) => ms(x.t_mono_ns, y?.t_mono_ns),
+    samples = d.fast
+  return (
+    panel(
+      '采集完整性',
+      kv({
+        归档标记: r.collection_status,
+        核心点数: samples.length,
+        明细点数: d.slow.length,
+        '最大间隔 ms': fmt(
+          stats(
+            samples.map((x, i) => gap(x, samples[i - 1])),
+            'max',
+          ),
+        ),
+        漏采: r.missed,
+        丢弃: r.dropped,
+        采集错误: d.m.meter?.errors,
+        开销已验证: r.overhead_verified,
+      }) +
+        pre([...(r.collection_issues || []), ...r.issues].join('\n') || '未记录采集问题') +
+        fold(
+          '明细采样缺失项',
+          d.slow.map((x) => ({ t_mono_ns: x.t_mono_ns, missing: x.missing, skipped: x.skipped })),
+        ),
+    ) +
+    pair(
+      panel('采样间隔', trend(samples, { 间隔: gap }, 'ms')),
+      panel('读取成本', trend(samples, { 读取: (x) => div(x.read_duration_ns, 1e6) }, 'ms')),
+    ) +
+    panel(
+      '观察组开销',
+      kv({
+        'CPU ms': fmt(r.observer),
+        内存峰值: bytes(obs['memory.peak']),
+        结束内存: bytes(obs['memory.current']),
+        '核心读取 P95 ms': fmt(
+          stats(
+            samples.map((x) => div(x.read_duration_ns, 1e6)),
+            'p95',
+          ),
+          4,
+        ),
+      }) +
+        hint('观察组资源消耗不能替代开启和关闭采集的配对实验。') +
+        io(obs['io.stat']) +
+        fold('观察组与采样器', d.m),
+    )
+  )
 }
-const promptView=d=>'<div class="long">'+esc(parse(d.task.prompt)?.query??d.task.prompt)+'</div>'+images(d.task.image)
-function taskScore(r,d){
- const groups=uniq(r.reports.filter(a=>a.status==='completed').map(a=>a.group))
- const selected=r.selected
- const m=selected?.native_metrics||{}
- return pair(panel('原生任务',promptView(d)+fold('完整题面',d.task)+fold('评测入口',d.evaluation)),panel('最终回答',pre(d.ep.answer)+fold('动作与环境',d.ep)))+
- panel('原生评分 '+badge(r.evaluation),hint('评分完成不代表任务成功。'+(r.invalid?'有 '+r.invalid+' 条报告来源不符，已排除。':'')+(batch.plan.mode==='fixed_sse'?'固定响应仅用于链路验证。':''))+
- (selected?kv({'主指标':typeof r.value==='object'?'见下方分项':r.value,'评测耗时 ms':fmt(ms(selected.finished_ns,selected.started_ns)),'需要模型判分':r.requires_llm_judge??d.task.judge,'评测 ID':selected.evaluation_id})+pre(m)+fold('评测费用',selected.evaluation_cost):empty(groups.length>1?'选择评测组后查看':'暂无可用的评分结果'))+
- r.reports.map(x=>fold(x.status+' · '+x.evaluation_id,x)).join(''),groups.length>1?select('scoreGroup',[['','选择评测组'],...groups.map((g,i)=>[g,(i+1)+' · '+g])],selected?.group||''):'')
+function images(o) {
+  const found = []
+  function visit(x) {
+    if (typeof x === 'string' && /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(x)) found.push(x)
+    else if (x && typeof x === 'object') {
+      if (x.type === 'image' && x.data) visit('data:' + x.mimeType + ';base64,' + x.data)
+      else Object.values(x).forEach(visit)
+    }
+  }
+  visit(o)
+  return uniq(found)
+    .map((src) => '<img alt="环境图像" src="' + src + '">')
+    .join('')
 }
-function raw(r){
- rawFiles=[...r.files].sort(([a],[b])=>a.localeCompare(b))
- return panel('运行与评分文件',table(['名称','大小','格式'],rawFiles.map(([k,f],i)=>tr([btn(esc(k),'file',i,'link'),bytes(f.size),esc(k.split('.').at(-1))]))))
+const promptView = (d) =>
+  '<div class="long">' + esc(parse(d.task.prompt)?.query ?? d.task.prompt) + '</div>' + images(d.task.image)
+function taskScore(r, d) {
+  const groups = uniq(r.reports.filter((a) => a.status === 'completed').map((a) => a.group))
+  const selected = r.selected
+  const m = selected?.native_metrics || {},
+    cost = selected?.evaluation_cost || {}
+  const fields = Object.entries(m).filter(([, v]) => v == null || typeof v !== 'object')
+  const parts = Object.entries(m).filter(([, v]) => v != null && typeof v === 'object')
+  return (
+    pair(
+      panel('原生任务', promptView(d) + fold('完整题面', d.task) + fold('评测入口', d.evaluation)),
+      panel('最终回答', pre(d.ep.answer) + fold('动作与环境', d.ep)),
+    ) +
+    panel(
+      '原生评分 ' + badge(r.evaluation),
+      hint(
+        '评分完成不代表任务成功。' +
+          (r.invalid ? '有 ' + r.invalid + ' 条报告来源不符，已排除。' : '') +
+          (batch.plan.mode === 'fixed_sse' ? '固定响应仅用于链路验证。' : ''),
+      ) +
+        (selected
+          ? kv({
+              主指标: typeof r.value === 'object' ? '见下方分项' : r.value,
+              '评测耗时 ms': fmt(ms(selected.finished_ns, selected.started_ns)),
+              需要模型判分: r.requires_llm_judge ?? d.task.judge,
+              '评测 ID': selected.evaluation_id,
+            }) +
+            kv({
+              '评测进程 CPU ms': fmt(div(cost.worker?.cpu_ns, 1e6)),
+              '进程峰值 RSS MiB': fmt(div(cost.worker?.process_peak_rss_kib, 1024)),
+              评测请求次数: fmt(cost.requests),
+              '评测估算 USD': fmt(cost.estimated_usd, 6),
+            }) +
+            '<h3>原生分项</h3>' +
+            kv(Object.fromEntries(fields)) +
+            parts.map(([k, v]) => fold(k, v)).join('') +
+            fold('评测费用', selected.evaluation_cost)
+          : empty(groups.length > 1 ? '选择评测组后查看' : '暂无可用的评分结果')) +
+        r.reports.map((x) => fold(x.status + ' · ' + x.evaluation_id, x)).join(''),
+      groups.length > 1
+        ? select(
+            'scoreGroup',
+            [['', '选择评测组'], ...groups.map((g, i) => [g, i + 1 + ' · ' + g])],
+            selected?.group || '',
+          )
+        : '',
+    )
+  )
 }
-async function showFile(i){
- const [name,file]=rawFiles[i]
- try{
- const text=await file.text(),lines=text.trimEnd().split('\n')
- modal(name,'<div id="rawNav" class="row"></div><div id="rawText"></div>')
- if(!name.endsWith('.jsonl')){$('#rawText').innerHTML=pre(parse(text));return}
- let current=0
- const view=pos=>{
- current=Math.min(lines.length-1,Math.max(0,pos||0))
- $('#rawNav').innerHTML='<button>上一行</button><input aria-label="行号" type="number" min="1" max="'+lines.length+'" value="'+(current+1)+'"> / '+lines.length+'<button>下一行</button>'
- $('#rawText').innerHTML=pre(parse(lines[current]))
- $('#rawNav button').onclick=()=>view(current-1)
- $('#rawNav button:last-child').onclick=()=>view(current+1)
- $('#rawNav input').onchange=e=>view(+e.target.value-1)
- }
- view(0)
- }catch(e){modal('文件无法读取',pre(e.message))}
+function raw(r) {
+  rawFiles = [...r.files].sort(([a], [b]) => a.localeCompare(b))
+  return panel(
+    '运行与评分文件',
+    table(
+      ['名称', '大小', '格式'],
+      rawFiles.map(([k, f], i) =>
+        tr([btn(esc(k), 'file', i, 'link'), bytes(f.size), esc(k.split('.').at(-1))]),
+      ),
+    ),
+  )
 }
-function comparison(){
- const rows=[...state.chosen].map(id=>batch.rows[id])
- if(!rows.length)return panel('选择运行',empty('在运行列表勾选需要对比的任务。'+btn('前往运行列表','page',1,'primary')))
- const pending=rows.filter(r=>!compareData.has(r.id))
- if(pending.length){
- const tick=serial,cache=compareData
- pool(pending,async r=>{
- const a=await resources(r,'light')||[]
- if(tick===serial)cache.set(r.id,a)
- }).then(()=>{if(tick===serial)render()})
- }
- function overlay(key){
- return lines(rows.map(r=>{
- const a=compareData.get(r.id)||[]
- return {name:rowName(r),data:a.map((x,i)=>[div(x.t_mono_ns-a[0].t_mono_ns,1e9),key==='mem'?div(x.memory_bytes,MiB):div(delta(x.cpu_us,a[i-1]?.cpu_us)*1000,delta(x.t_mono_ns,a[i-1]?.t_mono_ns))])}
- }),key==='mem'?'MiB':'核',true,310)
- }
- return hint('按各次运行首个快速采样点对齐。任务、轮次、采集档与执行结果可能不同，请先核对实验条件。')+
- pair(panel('内存曲线',overlay('mem')),panel('CPU 占用',overlay('cpu')))+
- panel('逐项对比',table(['指标',...rows.map(r=>btn(esc(rowName(r)),'run',r.id,'link')+' '+btn('移除','remove',r.id,'link'))],[
- tr(['任务 ID',...rows.map(r=>esc(r.task_id))]),tr(['Trial / Seed',...rows.map(r=>esc(r.trial)+' / '+esc(r.seed))]),tr(['执行 / 采集',...rows.map(r=>badge(r.execution_status)+' '+badge(r.collection_status))]),
- ...Object.entries(metrics).map(([k,[title,unit]])=>tr([title+' '+unit,...rows.map(r=>metric(r,k))]))
- ]),btn('清空选择','clear'))
+async function showFile(i) {
+  const [name, file] = rawFiles[i]
+  try {
+    modal(name, '<div id="rawNav" class="row"></div><div id="rawText">正在读取…</div>')
+    const target = $('#rawText')
+    const text = await file.text(),
+      lines = text.trimEnd().split('\n')
+    if (!dialog.open || target !== $('#rawText')) return
+    if (!name.endsWith('.jsonl')) {
+      $('#rawText').innerHTML = pre(text)
+      return
+    }
+    let current = 0
+    const view = (pos) => {
+      current = Math.min(lines.length - 1, Math.max(0, pos || 0))
+      $('#rawNav').innerHTML =
+        '<button>上一行</button><input aria-label="行号" type="number" min="1" max="' +
+        lines.length +
+        '" value="' +
+        (current + 1) +
+        '"> / ' +
+        lines.length +
+        '<button>下一行</button>'
+      $('#rawText').innerHTML = pre(lines[current])
+      $('#rawNav button').onclick = () => view(current - 1)
+      $('#rawNav button:last-child').onclick = () => view(current + 1)
+      $('#rawNav input').onchange = (e) => view(+e.target.value - 1)
+    }
+    view(0)
+  } catch (e) {
+    modal('文件无法读取', pre(e.message))
+  }
+}
+function comparison() {
+  const rows = [...state.chosen].map((id) => batch.rows[id])
+  if (!rows.length)
+    return panel(
+      '选择运行',
+      empty('在运行列表勾选需要对比的任务。' + btn('前往运行列表', 'page', 1, 'primary')),
+    )
+  const pending = rows.filter((r) => !compareData.has(r.id))
+  if (pending.length) {
+    const tick = serial,
+      cache = compareData
+    pool(pending, async (r) => {
+      const a = (await resources(r, 'light')) || []
+      if (tick === serial) cache.set(r.id, a)
+    }).then(() => {
+      if (tick === serial) render()
+    })
+  }
+  function overlay(key) {
+    return lines(
+      rows.map((r) => {
+        const a = compareData.get(r.id) || []
+        return {
+          name: rowName(r),
+          data: a.map((x, i) => [
+            div(x.t_mono_ns - a[0].t_mono_ns, 1e9),
+            key === 'mem'
+              ? div(x.memory_bytes, MiB)
+              : div(delta(x.cpu_us, a[i - 1]?.cpu_us) * 1000, delta(x.t_mono_ns, a[i - 1]?.t_mono_ns)),
+          ]),
+        }
+      }),
+      key === 'mem' ? 'MiB' : '核',
+      true,
+      310,
+    )
+  }
+  return (
+    hint('按各次运行首个快速采样点对齐。任务、轮次、采集档与执行结果可能不同，请先核对实验条件。') +
+    pair(panel('内存曲线', overlay('mem')), panel('CPU 占用', overlay('cpu'))) +
+    panel(
+      '逐项对比',
+      table(
+        [
+          '指标',
+          ...rows.map(
+            (r) => btn(esc(rowName(r)), 'run', r.id, 'link') + ' ' + btn('移除', 'remove', r.id, 'link'),
+          ),
+        ],
+        [
+          tr(['任务 ID', ...rows.map((r) => esc(r.task_id))]),
+          tr(['Trial / Seed', ...rows.map((r) => esc(r.trial) + ' / ' + esc(r.seed))]),
+          tr([
+            '执行 / 采集',
+            ...rows.map((r) => badge(r.execution_status) + ' ' + badge(r.collection_status)),
+          ]),
+          ...Object.entries(metrics).map(([k, [title, unit]]) =>
+            tr([title + ' ' + unit, ...rows.map((r) => metric(r, k))]),
+          ),
+        ],
+      ),
+      btn('清空选择', 'clear'),
+    )
+  )
 }
 
 // Synthetic data stays in memory and is replaced when a directory is opened.
-function demo(){
- const rows=[],workloads=['simuhome','tau2-bench','alfworld-visual','assetopsbench']
- for(let i=0;i<48;i++){
- const j=i%6,harness=['pi','openhands','dsh','oh-my-pi','zeroclaw','picoclaw'][j],workload=workloads[Math.floor(i/6)%4]
- const id=String(i+1).padStart(3,'0'),task_id='example_'+workload+'_'+(i<24?1:2)
- const r={id:i,case_id:id+'-demo',run_id:'demo-'+id,harness,workload,task_id,trial:1,seed:42,execution_status:i%17===5?'failed':'completed',collection_complete:i!==11,collection_status:i===11?'incomplete':'complete',files:new Map(),issues:[],reports:[],invalid:0}
- const write=(k,v)=>r.files.set(k,new Blob([k.endsWith('jsonl')?v.map(x=>JSON.stringify(x)).join('\n'):JSON.stringify(v)]))
- const path='instances/'+harness+'/resources/'
- const wall=[8,17,12,14,6,4][j]+(i*7%11),peak=([154,366,238,172,88,55][j]+i*19%81)*MiB
- const fast=[],sec=[],slow=[]
- let cpu=0
- for(let t=0;t<=wall*5;t++){
- if(t)cpu+=Math.round((.18+.53*Math.cos(t/8)**4)*2e5)
- const memory_bytes=Math.floor(peak*(1-.65*Math.exp(-t/12))*(.94+.06*Math.sin(t/6)))
- fast.push({t_mono_ns:t*2e8,cpu_us:cpu,user_us:cpu*.7,system_us:cpu*.3,memory_bytes,seq:t,read_duration_ns:120000+t%4*18000})
- if(t%5===0&&t){
- const a=fast.slice(-6,-1).map(x=>x.memory_bytes),avg=stats(a)
- sec.push({samples:5,covered_ns:1e9,memory_byte_ns:avg*1e9,memory_mean_bytes:avg,sampled_peak_bytes:stats(a,'max'),cpu_us_estimate:cpu-fast[t-5].cpu_us,mean_cores:(cpu-fast[t-5].cpu_us)/1e6})
- }
- if(t%10===0)slow.push({t_mono_ns:t*2e8,processes:[{pid:100+i,stable:true,start_ticks:12,rss_bytes:memory_bytes*.8,pss_bytes:memory_bytes*.6,uss_bytes:memory_bytes*.5,status:{Threads:4}}]})
- }
- const m={meter:{samples:fast.length,start_ns:0,end_ns:wall*1e9,missed:0,dropped:0,exit_code:i%17===5?1:0},scope:{verified:true,end:{'cpu.stat':{usage_usec:cpu,user_usec:.7*cpu,system_usec:.3*cpu},'memory.peak':peak}}}
- const q=[],tools=[],n=[]
- for(let t=1;t<=3+i%5;t++){
- const start_ns=t*4e8,prompt_tokens=550+t*261+i
- q.push({request_id:'q'+t,turn_id:t,attempt:1,status:200,ok:true,start_ns,end_ns:start_ns+32e7,first_content_ns:start_ns+12e7,usage:{prompt_tokens,completion_tokens:90,total_tokens:prompt_tokens+90},request_bytes:3*prompt_tokens,response_bytes:700,text:'演示输出',finish_reason:t===3+i%5?'stop':'tool_calls'})
- if(t<3+i%5){
- tools.push({action:{name:'inspect'},ok:true,request_id:'q'+t,invocation_id:'tool'+t,feedback_request:'q'+(t+1),start_ns:start_ns+33e7,end_ns:start_ns+37e7,observation:'演示观测'})
- n.push({role:'tool',status:200,request_bytes:220,response_bytes:570})
- }
- }
- write(path+'light.jsonl',fast);write(path+'processes.jsonl',slow);write(path+'seconds.jsonl',sec)
- write('observer/meter.json',m);write('requests.jsonl',q);write('tools.jsonl',tools);write('remote/network.jsonl',n)
- write('workload/task.json',{prompt:'这是一条合成任务，供体验查看器。打开本地目录可查看实际运行。'})
- if(i%17!==5)r.reports.push({status:'completed',evaluation_id:'demo-'+i,native_metrics:{score:i%5?1:0}})
- score(r);summarize(r,m,sec,q,tools,n);rows.push(r)
- }
- batch={name:'演示批次 · 48 条运行',demo:true,id:'demo',plan:{mode:'demo',count:48},rows,aggregates:[]}
- batches=[batch];warnings=[];files.clear();compareData.clear();detailData=null;state=initial();render();scrollTo(0,0)
+function demo() {
+  const rows = [],
+    workloads = ['simuhome', 'tau2-bench', 'alfworld-visual', 'assetopsbench']
+  for (let i = 0; i < 48; i++) {
+    const j = i % 6,
+      harness = ['pi', 'openhands', 'dsh', 'oh-my-pi', 'zeroclaw', 'picoclaw'][j],
+      workload = workloads[Math.floor(i / 6) % 4]
+    const id = String(i + 1).padStart(3, '0'),
+      task_id = 'example_' + workload + '_' + (i < 24 ? 1 : 2)
+    const r = {
+      id: i,
+      case_id: id + '-demo',
+      run_id: 'demo-' + id,
+      harness,
+      workload,
+      task_id,
+      trial: 1,
+      seed: 42,
+      execution_status: i % 17 === 5 ? 'failed' : 'completed',
+      collection_complete: i !== 11,
+      collection_status: i === 11 ? 'incomplete' : 'complete',
+      files: new Map(),
+      issues: [],
+      reports: [],
+      invalid: 0,
+    }
+    const write = (k, v) =>
+      r.files.set(
+        k,
+        new Blob([k.endsWith('jsonl') ? v.map((x) => JSON.stringify(x)).join('\n') : JSON.stringify(v)]),
+      )
+    const path = 'instances/' + harness + '/resources/'
+    const wall = [8, 17, 12, 14, 6, 4][j] + ((i * 7) % 11),
+      peak = ([154, 366, 238, 172, 88, 55][j] + ((i * 19) % 81)) * MiB
+    const fast = [],
+      sec = [],
+      slow = []
+    let cpu = 0
+    for (let t = 0; t <= wall * 5; t++) {
+      if (t) cpu += Math.round((0.18 + 0.53 * Math.cos(t / 8) ** 4) * 2e5)
+      const memory_bytes = Math.floor(peak * (1 - 0.65 * Math.exp(-t / 12)) * (0.94 + 0.06 * Math.sin(t / 6)))
+      fast.push({
+        t_mono_ns: t * 2e8,
+        cpu_us: cpu,
+        user_us: cpu * 0.7,
+        system_us: cpu * 0.3,
+        memory_bytes,
+        seq: t,
+        read_duration_ns: 120000 + (t % 4) * 18000,
+      })
+      if (t % 5 === 0 && t) {
+        const a = fast.slice(-6, -1).map((x) => x.memory_bytes),
+          avg = stats(a)
+        sec.push({
+          samples: 5,
+          covered_ns: 1e9,
+          memory_byte_ns: avg * 1e9,
+          memory_mean_bytes: avg,
+          sampled_peak_bytes: stats(a, 'max'),
+          cpu_us_estimate: cpu - fast[t - 5].cpu_us,
+          mean_cores: (cpu - fast[t - 5].cpu_us) / 1e6,
+        })
+      }
+      if (t % 10 === 0)
+        slow.push({
+          t_mono_ns: t * 2e8,
+          processes: [
+            {
+              pid: 100 + i,
+              stable: true,
+              start_ticks: 12,
+              rss_bytes: memory_bytes * 0.8,
+              pss_bytes: memory_bytes * 0.6,
+              uss_bytes: memory_bytes * 0.5,
+              status: { Threads: 4 },
+            },
+          ],
+        })
+    }
+    const m = {
+      meter: {
+        samples: fast.length,
+        start_ns: 0,
+        end_ns: wall * 1e9,
+        missed: 0,
+        dropped: 0,
+        exit_code: i % 17 === 5 ? 1 : 0,
+      },
+      scope: {
+        verified: true,
+        end: {
+          'cpu.stat': { usage_usec: cpu, user_usec: 0.7 * cpu, system_usec: 0.3 * cpu },
+          'memory.peak': peak,
+        },
+      },
+    }
+    const q = [],
+      tools = [],
+      n = []
+    for (let t = 1; t <= 3 + (i % 5); t++) {
+      const start_ns = t * 4e8,
+        prompt_tokens = 550 + t * 261 + i
+      q.push({
+        request_id: 'q' + t,
+        turn_id: t,
+        attempt: 1,
+        status: 200,
+        ok: true,
+        start_ns,
+        end_ns: start_ns + 32e7,
+        first_content_ns: start_ns + 12e7,
+        usage: { prompt_tokens, completion_tokens: 90, total_tokens: prompt_tokens + 90 },
+        request_bytes: 3 * prompt_tokens,
+        response_bytes: 700,
+        text: '演示输出',
+        finish_reason: t === 3 + (i % 5) ? 'stop' : 'tool_calls',
+      })
+      if (t < 3 + (i % 5)) {
+        tools.push({
+          action: { name: 'inspect' },
+          ok: true,
+          request_id: 'q' + t,
+          invocation_id: 'tool' + t,
+          feedback_request: 'q' + (t + 1),
+          start_ns: start_ns + 33e7,
+          end_ns: start_ns + 37e7,
+          observation: '演示观测',
+        })
+        n.push({ role: 'tool', status: 200, request_bytes: 220, response_bytes: 570 })
+      }
+    }
+    write(path + 'light.jsonl', fast)
+    write(path + 'processes.jsonl', slow)
+    write(path + 'seconds.jsonl', sec)
+    write('observer/meter.json', m)
+    write('requests.jsonl', q)
+    write('tools.jsonl', tools)
+    write('remote/network.jsonl', n)
+    write('workload/task.json', { prompt: '这是一条合成任务，供体验查看器。打开本地目录可查看实际运行。' })
+    if (i % 17 !== 5)
+      r.reports.push({
+        status: 'completed',
+        evaluation_id: 'demo-' + i,
+        native_metrics: { score: i % 5 ? 1 : 0 },
+      })
+    score(r)
+    summarize(r, m, sec, q, tools, n)
+    rows.push(r)
+  }
+  batch = {
+    name: '演示批次 · 48 条运行',
+    demo: true,
+    id: 'demo',
+    plan: { mode: 'demo', count: 48 },
+    rows,
+    aggregates: [],
+  }
+  batches = [batch]
+  warnings = []
+  files.clear()
+  compareData.clear()
+  detailData = null
+  state = initial()
+  render()
+  scrollTo(0, 0)
 }
 
 start()

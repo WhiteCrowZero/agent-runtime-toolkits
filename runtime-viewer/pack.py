@@ -1,115 +1,93 @@
-"""Create an offline, private viewer report using only saved results."""
+"""Package one Edge v7 batch and matching scores for private offline viewing."""
 import argparse
 import base64
 import json
+import re
 from pathlib import Path
 
 
-def is_run(folder):
-    return (folder / "result.json").is_file() and any(
-        (folder / name).is_file() for name in ("manifest.json", "collector.jsonl")
-    )
+def files(root):
+    for path in sorted(root.rglob("*")):
+        if path.suffix not in (".json", ".jsonl") or not path.is_file():
+            continue
+        if path.resolve() != path or any(s.startswith(".") for s in path.relative_to(root).parts):
+            continue
+        yield path
 
 
-def run_files(folder):
-    for name in ("result.json", "manifest.json", "inputs.json", "collector.jsonl",
-                 "system.jsonl", "environment.json", "config.resolved.json"):
-        yield folder / name
-    for name in ("stderr.log", "stdout.log", "exit.json", "session.jsonl", "events.jsonl", "trajectory.json"):
-        yield from folder.glob("instances/*/native/" + name)
-    for sub, names in (("trace", ["events", "model-requests", "context-snapshots", "tool-calls"]),
-                       ("resources", ["host-samples", "container-samples", "tool-snapshots", "ebpf"])):
-        for name in names:
-            yield from folder.glob("instances/*/" + sub + "/" + name + ".jsonl")
+def collect(directory, scores=None):
+    plan = directory / "plan.json"
+    if not plan.is_file() or plan.resolve() != plan:
+        raise ValueError("请选择含 plan.json 的批次目录")
+    meta = json.loads(plan.read_bytes())
+    batch = meta.get("batch_id")
+    if meta.get("layout_version") != 7 or not isinstance(batch, str) or not re.fullmatch(r"[\w-]+", batch):
+        raise ValueError("需要有效的 Edge v7 批次")
+    for path in files(directory):
+        rel = path.relative_to(directory)
+        if rel.as_posix() in ("plan.json", "batch.jsonl") or (
+            len(rel.parts) >= 3 and rel.parts[0] in meta["cases"]
+            and (directory / rel.parts[0] / rel.parts[1] / "result.json").is_file()
+        ):
+            yield directory.name + "/" + rel.as_posix(), path
+    root = scores or directory.parent / "scores"
+    for path in files(root / batch):
+        yield "scores/" + path.relative_to(root).as_posix(), path
 
 
-def score_files(folder):
-    for name in ("report.json", "source.json", "ctrf.json", "logs/ctrf.json"):
-        yield folder / name
+# Never carry upstream revision metadata into the portable copy.
+METADATA = re.compile(r"(?:^|[_-])(?:git_)?(?:commit|sha(?:1|224|256|384|512)?|md5|hash|digest|fingerprint|checksum)(?:$|[_-])", re.I)
+REVISION = re.compile(r"(?<![a-zA-Z0-9])(?:sha256:)?[a-fA-F0-9]{40,}(?![a-zA-Z0-9])")
 
 
-def is_score(folder):
-    if folder.parent.parent.parent.name == "scores" or (folder / "source.json").is_file():
-        return True
-    try:
-        data = json.loads((folder / "report.json").read_bytes())
-        return isinstance(data, dict) and any(key in data for key in ("score_id", "resolved", "reward"))
-    except (ValueError, OSError):
-        return False
+def portable(value):
+    if isinstance(value, dict):
+        return {k: portable(v) for k, v in value.items() if not METADATA.search(k)}
+    if isinstance(value, list):
+        return [portable(x) for x in value]
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")) and METADATA_IN_TEXT.search(value):
+            try:
+                return json.dumps(portable(json.loads(value)), ensure_ascii=False, separators=(",", ":"))
+            except ValueError:
+                pass
+        return REVISION.sub("[removed]", value)
+    return value
 
 
-def collect(directory=None, runs=None, scores=None, only=None):
-    """Discover counterparts by archive layout, never by following paths from JSON."""
-    run_dirs, score_dirs = set(), set()
-    for root in filter(None, (directory, runs)):
-        if only != "scores":
-            run_dirs.update(f.parent for f in root.rglob("result.json")
-                            if f.resolve() == f and is_run(f.parent))
-    for root in filter(None, (directory, scores)):
-        if only != "runs":
-            score_dirs.update(f.parent for f in root.rglob("report.json")
-                              if f.resolve() == f and is_score(f.parent))
+METADATA_IN_TEXT = re.compile(r"(?:commit|sha\d|md5|hash|digest|fingerprint|checksum)", re.I)
 
-    if not only and not scores:
-        for run in run_dirs:
-            base = run.parent.parent
-            roots = [base / "scores"]
-            if base.name == "runs":
-                roots.append(base.parent / "scores")
-            for root in roots:
-                folder = root / run.parent.name / run.name
-                score_dirs.update(f.parent for f in folder.glob("*/report.json") if f.resolve() == f)
-    if not only and not runs:
-        for score in score_dirs:
-            root = score.parent.parent.parent
-            if root.name != "scores":
-                continue
-            ref = score.relative_to(root).parent
-            for base in (root.parent, root.parent / "runs"):
-                run = base / ref
-                if run.resolve() == run and is_run(run):
-                    run_dirs.add(run)
-                    break
 
-    for kind, folders, files in (("runs", run_dirs, run_files), ("scores", score_dirs, score_files)):
-        for folder in sorted(folders):
-            for f in sorted(files(folder)):
-                if f.is_file() and f.resolve() == f:
-                    # Preserve the full reference even if a single score directory was chosen.
-                    base = folder.parent.parent if kind == "runs" else folder.parent.parent.parent
-                    yield kind + "/" + f.relative_to(base).as_posix(), f
+def payload(file):
+    raw = file.read_text(encoding="utf-8")
+    records = raw.splitlines() if file.suffix == ".jsonl" else [raw]
+    return "\n".join(
+        json.dumps(portable(json.loads(s)), ensure_ascii=False, separators=(",", ":"))
+        for s in records if s.strip()
+    ).encode("utf-8")
 
 
 def main():
-    p = argparse.ArgumentParser(description="打包已有运行与评分，默认查找对应目录。报告可能包含敏感原始数据，请勿直接公开。")
-    p.add_argument("directory", nargs="?", type=Path, help="运行、评分或共同父目录")
-    p.add_argument("--runs", type=Path, help="手动指定运行目录")
-    p.add_argument("--scores", type=Path, help="手动指定评分目录")
-    p.add_argument("--only", choices=("runs", "scores"), help="只打包指定类型，不查找其他目录")
-    p.add_argument("-o", "--output", type=Path, default=Path("runtime-report.html"))
-    args = p.parse_args()
-    if args.directory and (args.runs or args.scores):
-        p.error("请使用一个自动识别目录，或用 --runs 和 --scores 指定路径")
-    if (args.only == "runs" and args.scores) or (args.only == "scores" and args.runs):
-        p.error("--only 与指定目录类型冲突")
-    roots = [root.resolve() if root else None for root in (args.directory, args.runs, args.scores)]
-    if not any(roots) or any(root and not root.is_dir() for root in roots):
-        p.error("请选择有效目录")
-    if args.output.exists():
-        p.error("输出文件已存在，请指定新文件名")
-    if args.output.suffix.lower() != ".html":
-        p.error("请指定 .html 文件")
-    files = list(collect(*roots, only=args.only))
-    if not files:
-        p.error("目录中没有受支持的运行或评分")
+    parser = argparse.ArgumentParser(description="将 v7 批次与可用评分嵌入私有离线查看器")
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--scores", type=Path, help="scores 根目录，默认查找批次旁的 scores")
+    parser.add_argument("-o", "--output", type=Path, default=Path("runtime-report.html"))
+    args = parser.parse_args()
+    if args.output.exists() or args.output.suffix.lower() != ".html":
+        parser.error("请指定未占用的 .html 路径")
+    try:
+        entries = list(collect(args.directory.resolve(), args.scores.resolve() if args.scores else None))
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     template = Path(__file__).with_name("RuntimeViewer.html").read_text(encoding="utf-8")
     start, end = template.split("<!--ARCHIVE-->")
     with args.output.open("x", encoding="utf-8") as out:
         out.write(start + "[")
-        for i, (key, f) in enumerate(files):
+        for i, (key, file) in enumerate(entries):
             if i:
                 out.write(",")
-            data = [key, base64.b64encode(f.read_bytes()).decode("ascii"), f.stat().st_mtime_ns // 1_000_000]
+            content = payload(file)
+            data = [key, base64.b64encode(content).decode("ascii")]
             out.write(json.dumps(data).replace("<", r"\u003c"))
         out.write("]" + end)
     print(args.output.resolve())

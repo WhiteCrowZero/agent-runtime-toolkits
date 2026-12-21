@@ -284,5 +284,8 @@ if __name__ == "__main__":
         evidence = collect(state)
     except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
         evidence = {"run_id": state["id"], "error": "collection:" + type(exc).__name__}
-    upload(state, evidence)
-    sys.exit(advance(state))
+    try:
+        upload(state, evidence)
+        sys.exit(advance(state))
+    except (OSError, ConfigError) as exc:
+        sys.exit(f"Control request failed for batch {state['batch']}: {exc}")

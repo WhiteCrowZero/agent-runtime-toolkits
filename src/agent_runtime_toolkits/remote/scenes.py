@@ -60,11 +60,16 @@ def worker_env(home, extra):
     return dict(environment(home), PYTHON_DOTENV_DISABLED="1", **extra)
 
 
+# Leave room for shutdown and archiving before the 180 s control request expires.
+EXCHANGE_SECONDS = 145
+
+
 class Worker:
     def __init__(self, name, home, source, context, cache, env):
         self.stack = ExitStack()
         adapter = REGISTRY[name]
         try:
+            self.live_user = "user_simulator" in adapter.REQUIRES and bool(env)
             scene = context["scene"]
             extra = {}
             if hasattr(adapter, "worker_env"):
@@ -100,9 +105,32 @@ class Worker:
             self.process.kill()
 
     def exchange(self, **body):
-        self.process.stdin.write(encode(body) + b"\n")
-        self.process.stdin.flush()
-        return json.loads(self.process.stdout.readline())
+        # A socket timeout alone cannot bound SDK retries or a blocked pipe.
+        timed_out = False
+
+        def abort():
+            nonlocal timed_out
+            timed_out = True
+            self.expire()
+
+        timer = None
+        if body["op"] == "open" or self.live_user:
+            timer = threading.Timer(EXCHANGE_SECONDS, abort)
+            timer.daemon = True
+            timer.start()
+        try:
+            self.process.stdin.write(encode(body) + b"\n")
+            self.process.stdin.flush()
+            line = self.process.stdout.readline()
+        finally:
+            if timer:
+                timer.cancel()
+                timer.join()
+        if timed_out:
+            raise TimeoutError("Workload worker timed out during " + body["op"])
+        if not line:
+            raise RuntimeError("Workload worker exited during " + body["op"])
+        return json.loads(line)
 
     def close(self):
         self.stack.close()

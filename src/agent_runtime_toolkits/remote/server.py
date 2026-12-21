@@ -58,6 +58,7 @@ class Run:
             "POST",
             {"id": self.id, "index": self.n, "capability": self.tool},
             self.host.service_key,
+            timeout=165,
         )
         self.action = lease["fixture"]
         self.prompt = lease["prompt"]
@@ -84,6 +85,13 @@ class Run:
         if self.connection:
             self.connection.close()
         url = self.session_url + "/" + self.id
+        if self.failure and self.failure.startswith("initialization:"):
+            # No episode to finalize. Never queue two 180 s RPCs behind a stuck open.
+            try:
+                request(url, "DELETE", key=self.host.service_key, timeout=5)
+            except (ConfigError, OSError):
+                pass
+            return
         try:
             result = request(url + "/result", "POST", agent_trace(self.requests), self.host.service_key)
             self.tools = result["tools"]
@@ -276,6 +284,8 @@ class Host:
     def start(self, body):
         if body["base"] != self.cfg["base"]:
             raise ConfigError("Plan mismatch")
+        if not body["preview"] and (self.batch or self.paused):
+            raise ConfigError("Busy or paused")
         workloads = selected(body.get("workload") or "all", self.base["workloads"])
         tasks = self.base["tasks"].copy()
         requested = body.get("task")
@@ -293,8 +303,6 @@ class Host:
             return preview_summary(frozen)
         if frozen["blocked"]:
             raise ConfigError("Plan has missing or unsupported cases. Inspect --plan-only")
-        if self.batch or self.paused:
-            raise ConfigError("Busy or paused")
         label = body["label"]
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}", label):
             raise ConfigError("Invalid output label")
@@ -479,8 +487,23 @@ class Handler(BaseHTTPRequestHandler):
             if role == "control":
                 if not self.authorized(host.key):
                     return self.reply({}, 403)
-                with host.lock:
-                    return self.reply(host.control(self, raw))
+                if not host.lock.acquire(timeout=1):
+                    return self.reply({"error": "Server busy processing another control request"}, 409)
+                try:
+                    result = host.control(self, raw)
+                    try:
+                        return self.reply(result)
+                    except (BrokenPipeError, ConnectionResetError):
+                        # A lost dispatch has no client to return its lease.
+                        if "failed" in result or "batch_id" in result or "cfg" in result:
+                            if host.run:
+                                host.run.failure = "dispatch_disconnected"
+                                host.finish({})
+                            host.batch = None
+                        self.close_connection = True
+                finally:
+                    host.lock.release()
+                return
             run = host.run
             if not run or run.done.is_set() or self.command != "POST":
                 return self.reply({}, 404)
@@ -507,7 +530,12 @@ class Handler(BaseHTTPRequestHandler):
             subprocess.SubprocessError,
         ) as exc:
             self.close_connection = True
-            self.reply({"error": str(exc)[:110] if isinstance(exc, ConfigError) else type(exc).__name__}, 400)
+            if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+                return
+            try:
+                self.reply({"error": str(exc)[:110] if isinstance(exc, ConfigError) else type(exc).__name__}, 400)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     do_PUT = do_DELETE = do_POST
 

@@ -104,6 +104,8 @@ class Session(Base):
             task_ids=[self.scene["native_id"]],
             **options,
         )
+        if not fixture_user:
+            cfg.llm_args_user = dict(cfg.llm_args_user or {}, timeout=30, num_retries=3)
         loaded = pin_language_artifacts(cfg)
         task = loaded.task_index[self.scene["native_id"]]
         orch = self.orch = build_text_orchestrator(cfg, task, simulation_id=self.ctx["run_id"])

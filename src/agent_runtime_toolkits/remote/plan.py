@@ -277,7 +277,15 @@ def resolve_provider(model, file):
 
 def model_env(model, key):
     """Credentials go only to the worker, never into its recorded inputs."""
-    return dict(OPENAI_API_KEY=key, OPENAI_API_BASE=model.base_url, OPENAI_BASE_URL=model.base_url)
+    env = dict(OPENAI_API_KEY=key, OPENAI_API_BASE=model.base_url, OPENAI_BASE_URL=model.base_url)
+    # Match the Gateway's HTTPS route without passing unrelated host credentials.
+    from urllib.request import getproxies, proxy_bypass
+
+    proxy = getproxies().get("https")
+    if proxy and not proxy_bypass(urlsplit(model.base_url).hostname):
+        env["HTTPS_PROXY"] = proxy
+        env["https_proxy"] = proxy
+    return env
 
 
 def node():
