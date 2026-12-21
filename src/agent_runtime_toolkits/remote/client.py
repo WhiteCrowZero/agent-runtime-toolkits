@@ -225,7 +225,13 @@ def run(args, argv):
     }
     if args.plan_only:
         preview = request(url + "/v1/batches", "POST", body, cfg["control_key"])
-        print(json.dumps(preview, indent=2))
+        print(f"Harnesses: {preview['harnesses']}  Total: {preview['count']}  "
+              f"Ready: {preview['executable']}  Blocked: {preview['blocked']}")
+        print(f"{'Workload':<22} {'Total':>6} {'Ready':>6} {'Blocked':>8}")
+        for name, stats in preview["workloads"].items():
+            print(f"{name:<22} {stats['total']:>6} {stats['ready']:>6} {stats['blocked']:>8}")
+            for reason in stats["reasons"]:
+                print("  " + reason)
         return 0
     body["label"] = batch_label(args.output, args.resume)
     if not args.diagnostic_root_pid and not os.getenv("ART_CGROUP_PARENT"):

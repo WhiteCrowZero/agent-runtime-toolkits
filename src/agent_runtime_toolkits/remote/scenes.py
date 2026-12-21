@@ -22,7 +22,18 @@ def freeze(root, base, workloads, env):
         if task_set not in adapter.SETS:
             raise ConfigError(f"{name}: choose task_set from {adapter.SETS}")
         excluded = {}
-        rows = list(adapter.catalog(source, task_set, excluded))
+        tasks = base["tasks"][name]
+        wanted = None if tasks in ("all", ["all"]) else tasks
+        if wanted is not None and (
+            not isinstance(wanted, list) or not wanted or not all(isinstance(t, str) and t for t in wanted)
+            or len(set(wanted)) != len(wanted)
+        ):
+            raise ConfigError(f"{name}: expected unique native task IDs")
+        rows = list(adapter.catalog(source, task_set, excluded, wanted))
+        if wanted is not None:
+            absent = set(wanted).difference(row["task"] for row in rows)
+            if absent:
+                raise ConfigError(f"{name}: unknown or excluded task {sorted(absent)[0]}")
         ids = [item["task"] for item in rows]
         if not ids or len(ids) != len(set(ids)):
             raise ConfigError(f"Empty or duplicate task IDs: {name}")
@@ -33,6 +44,7 @@ def freeze(root, base, workloads, env):
             task_set=task_set,
             source=str(source),
             ids=ids,
+            full_catalog=wanted is None,
             excluded=excluded,
             requires=sorted(adapter.REQUIRES),
             blocked=blocked,

@@ -22,7 +22,7 @@ from . import stream
 from .calibration import configure
 from .evidence import check_run, seal
 from .evaluation import publish_online
-from .plan import node, plan, provider, request, settings, selected
+from .plan import node, plan, preview_summary, provider, request, settings, selected
 from .scenes import Worker, freeze
 
 
@@ -282,14 +282,20 @@ class Host:
         if body["base"] != self.cfg["base"]:
             raise ConfigError("Plan mismatch")
         workloads = selected(body.get("workload") or "all", self.base["workloads"])
-        base = freeze(Path(self.server["workload_root"]).resolve(), self.base, workloads, self.user_env)
+        tasks = self.base["tasks"].copy()
+        requested = body.get("task")
+        if requested not in (None, "all", ["all"]):
+            for name in workloads:
+                allowed = tasks[name]
+                tasks[name] = requested if allowed in ("all", ["all"]) else selected(requested, allowed)
+        base = freeze(Path(self.server["workload_root"]).resolve(), dict(self.base, tasks=tasks), workloads, self.user_env)
         model = self.provider[0]
         frozen = plan(
             configure(base, body.get("control_group")), body,
             model_protocol=model.protocol if model else "openai",
         )
         if body["preview"]:
-            return frozen
+            return preview_summary(frozen)
         if frozen["blocked"]:
             raise ConfigError("Plan has missing or unsupported cases. Inspect --plan-only")
         if self.batch or self.paused:

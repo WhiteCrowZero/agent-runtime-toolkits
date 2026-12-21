@@ -19,8 +19,15 @@ AGGREGATE_ENTRY = "src.pipelines.episode_evaluation.aggregate_results.aggregate_
 REQUIRES = set()
 
 
-def catalog(root, task_set, excluded):
-    for path in sorted((root / "data/benchmark").glob("*.json")):
+def catalog(root, task_set, excluded, wanted=None):
+    folder = root / "data/benchmark"
+    if wanted is None:
+        paths = sorted(folder.glob("*.json"))
+    else:
+        paths = [folder / (uid + ".json") for uid in wanted if Path(uid).name == uid]
+    for path in paths:
+        if not path.is_file():
+            continue
         episode = read(path)
         meta = episode["meta"]
         qt, case = meta["query_type"], meta["case"]

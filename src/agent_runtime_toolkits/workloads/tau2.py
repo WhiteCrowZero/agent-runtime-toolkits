@@ -22,11 +22,16 @@ def needs_judge(criteria):
     )
 
 
-def catalog(root, task_set, excluded):
+def catalog(root, task_set, excluded, wanted=None):
     domains = ["airline", "retail", "telecom"]
     if task_set == "text_nontrain":
         domains.extend(["banking_knowledge", "intake"])
     for domain in domains:
+        selected_ids = None if wanted is None else {
+            task.split("/", 1)[1] for task in wanted if task.startswith(domain + "/")
+        }
+        if selected_ids == set():
+            continue
         folder = root / "data/tau2/domains" / domain
         path = folder / "tasks.json"
         tasks = read(path)
@@ -42,7 +47,10 @@ def catalog(root, task_set, excluded):
         by_id = {str(t["id"]): t for t in tasks}
         if len(by_id) != len(tasks):
             raise ValueError("Duplicate tau2 id")
-        for uid in sorted(by_id.keys() | test):
+        ids = by_id.keys() | test
+        if selected_ids is not None:
+            ids.intersection_update(selected_ids)
+        for uid in sorted(ids):
             task = domain + "/" + uid
             if uid in train:
                 excluded[task] = "train"

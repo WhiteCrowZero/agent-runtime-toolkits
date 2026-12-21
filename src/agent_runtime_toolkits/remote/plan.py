@@ -165,7 +165,7 @@ def plan(base, body, *, model_protocol="openai"):
             if "image" in catalog["requires"] and not base["vision"]:
                 reasons.append("model lacks vision")
             stats = coverage[h][w] = dict(
-                candidates=len(catalog["ids"]),
+                candidates=len(catalog["ids"]) if catalog.get("full_catalog", True) else None,
                 selected=len(chosen[w]),
                 missing={},
                 unsupported={},
@@ -208,6 +208,33 @@ def plan(base, body, *, model_protocol="openai"):
     if idle:
         frozen["idle_seconds"] = idle
     return frozen
+
+
+def preview_summary(plan):
+    """Coverage checks are workload-wide. Count trials and merge repeated blockers."""
+    summary = {k: plan[k] for k in ("count", "executable", "blocked")}
+    summary["harnesses"] = len(plan["selection"]["harness"])
+    summary["workloads"] = {}
+    for name in plan["selection"]["workload"]:
+        total = ready = 0
+        reasons = {}
+        for workloads in plan["coverage"].values():
+            stats = workloads[name]
+            total += stats["selected"] * plan["trials"]
+            ready += len(stats["executable"]) * plan["trials"]
+            for kind in ("missing", "unsupported"):
+                for task, issues in stats[kind].items():
+                    for issue in issues:
+                        reasons.setdefault(f"{kind}: {issue}", set()).add(task)
+        details = []
+        for reason, tasks in list(reasons.items())[:5]:
+            sample = sorted(tasks)[0]
+            suffix = f" (+{len(tasks) - 1} tasks)" if len(tasks) > 1 else ""
+            details.append(f"{reason} [{sample}]{suffix}")
+        if len(reasons) > 5:
+            details.append(f"{len(reasons) - 5} more reasons")
+        summary["workloads"][name] = dict(total=total, ready=ready, blocked=total - ready, reasons=details)
+    return summary
 
 
 def verify_plan(doc):

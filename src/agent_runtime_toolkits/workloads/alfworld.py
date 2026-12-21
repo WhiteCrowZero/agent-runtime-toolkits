@@ -24,10 +24,20 @@ TYPES = {
 BINARY = "thor-201909061227-Linux64"
 
 
-def catalog(root, task_set, excluded):
+def catalog(root, task_set, excluded, wanted=None):
     data = root.parent / "data/alfworld/json_2.1.1"
     for split, mode in (("valid_seen", "eval_in_distribution"), ("valid_unseen", "eval_out_of_distribution")):
-        for path in sorted((data / split).glob("*/*/traj_data.json")):
+        if wanted is None:
+            paths = sorted((data / split).glob("*/*/traj_data.json"))
+        else:
+            paths = []
+            for task in wanted:
+                parts = task.split("/")
+                if len(parts) == 3 and parts[0] == split and not {"", ".", ".."}.intersection(parts):
+                    paths.append(data / task / "traj_data.json")
+        for path in paths:
+            if not path.is_file():
+                continue
             task = path.parent.relative_to(data).as_posix()
             if "movable" in task or "Sliced" in task or read(path)["task_type"] not in TYPES:
                 excluded[task] = "visual task filter"

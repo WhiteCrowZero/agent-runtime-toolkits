@@ -62,6 +62,8 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 .venv/bin/art edge-report runs/run-all/one --require-plan --details
 ```
 
+`art edge --plan-only` 仅显示总数、各 Workload 的可执行数和阻塞数，每组最多列出五种原因及代表任务。指定任务 ID 时仅构建所选场景，共享索引仍按需读取。只有选择完整题集时才统计全部候选题，按 ID 选题不满足 `--require-all`。
+
 未指定 `--output` 时使用 A 当地时间，格式为 `YYYYMMDD-HHMMSS`。同名批次不会覆盖。固定模式可用同一选题和 `--output one --resume` 复核冻结计划并重跑缺项、执行失败或归档损坏项。单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认选 SimuHome 和 ALFWorld Visual 各一道题，六个 Harness 单轮共 12 项。详见[配置手册](remote-config.md)。
 
 ## 费用和失败处理

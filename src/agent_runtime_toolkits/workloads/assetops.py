@@ -24,7 +24,7 @@ DATA = Path("src/couchdb/scenarios_data")
 IMAGE = "couchdb:3.5"
 
 
-def catalog(root, task_set, excluded):
+def catalog(root, task_set, excluded, wanted=None):
     profile = root / "benchmarks/scenario_suite" / (task_set.removeprefix("suite_") + ".yaml")
     code = """import json, sys
 from pathlib import Path
@@ -36,6 +36,8 @@ print(json.dumps([load_scenario_profile(Path(sys.argv[1])), names()]))"""
     )
     for group, ids in groups.items():
         for uid in ids:
+            if wanted is not None and uid not in wanted:
+                continue
             folder = root / DATA / ("scenario_" + uid)
             paths = [profile] + [folder / k for k in ("manifest.json", "question.txt", "groundtruth.txt")]
             paths.extend(folder.glob("*.json"))
