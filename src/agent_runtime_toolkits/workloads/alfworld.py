@@ -68,6 +68,33 @@ def worker_env(root, cache):
     return env
 
 
+def configure_oracle(controller, config, options):
+    # Thor constructs a fresh controller on reset. Keep the upstream defaults
+    # unless the experiment explicitly selects a different observation setup.
+    if config["type"] != "oracle" or not hasattr(controller, "use_gt_relations"):
+        raise RuntimeError("Observation options require the ALFWorld Oracle controller")
+    if options.get("use_gt_relations"):
+        controller.use_gt_relations = True
+    if "carrying_horizon" in options:
+        navigate = controller.navigate
+
+        def navigate_with_inventory(location):
+            angle = options["carrying_horizon"]
+            if not controller.inventory or location["action"] != "TeleportFull" or location["horizon"] == angle:
+                return navigate(location)
+            event = navigate(dict(location, horizon=angle))
+            # A held object can collide with tall furniture. Retry only a
+            # rejected teleport, at the original pose, never force a move.
+            if (not event.metadata["lastActionSuccess"]
+                    and "hand object collision" in event.metadata.get("errorMessage", "")):
+                controller.horizon_fallback = True
+                return navigate(location)
+            return event
+
+        controller.navigate = navigate_with_inventory
+    config.update(options)
+
+
 class Session(Base):
     description = (
         "Use one ALFWorld command as the action string. Read the next frame and feedback. Stop when done."
@@ -94,6 +121,8 @@ class Session(Base):
         self.env.init_env(self.config)
         self.stack.callback(self.env.env.stop)
         self.env.reset(str(root / "json_2.1.1" / self.task / "traj_data.json"))
+        if options := self.scene.get("oracle"):
+            configure_oracle(self.env.controller, self.config["controller"], options)
         self.steps = []
         self.initial = self.observe(None)
         self.image = self.initial["image"]
@@ -121,8 +150,24 @@ class Session(Base):
         return dict(feedback=feedback, commands=commands, image=image)
 
     def step(self, action):
+        controller = self.env.controller
+        controller.horizon_fallback = False
+        previous = self.env.env.last_event
         self.env.step(action)
         value = self.observe(action)
+        event = self.env.env.last_event
+        if controller.horizon_fallback:
+            self.steps[-1]["horizon_fallback"] = "hand_object_collision"
+        if event is not previous:
+            meta = event.metadata
+            self.steps[-1]["thor_action"] = meta.get("lastAction")
+            self.steps[-1]["thor_success"] = meta.get("lastActionSuccess")
+            if meta.get("errorMessage"):
+                message = meta["errorMessage"].lower()
+                self.steps[-1]["thor_error"] = next(
+                    (code for code in ("object_not_found", "hand_object_collision")
+                     if code.replace("_", " ") in message), "action_failed"
+                )
         self.done = self.steps[-1]["done"] or len(self.steps) - 1 >= self.limit
         if self.done:
             self.termination_reason = "environment" if self.steps[-1]["done"] else "step_limit"

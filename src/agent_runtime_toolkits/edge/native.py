@@ -45,6 +45,10 @@ def zero(source, home, cfg, env):
     config = home / ".zeroclaw"
     config.mkdir()
     env["ZEROCLAW_CONFIG_DIR"] = str(config)
+    window = cfg.get("context_window")
+    if window is not None and (type(window) is not int or window < 1):
+        raise ValueError("Invalid ZeroClaw context_window")
+    context = f"context_window = {window}" if window is not None else ""
     (config / "config.toml").write_text(f"""schema_version = 4
 [providers.models.custom.edge]
 api_key = "local"
@@ -53,6 +57,7 @@ model = {json.dumps(cfg['model'])}
 native_tools = true
 vision = {str(bool(cfg.get("image"))).lower()}
 tool_result_image_policy = "relocate"
+{context}
 
 [agents.edge]
 enabled = true

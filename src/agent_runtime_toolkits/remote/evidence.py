@@ -121,6 +121,10 @@ def before_prompt(edge, requests, tools):
 def failure_details(edge, requests, tools, status):
     meter = edge.get("meter", {})
     native = edge.get("native_failure")
+    if status in ("idle_timeout", "idle_control_error"):
+        return "runtime", status
+    if status == "agent_exit":
+        return "harness", native or "agent_exit"
     if status == "timeout":
         return "runtime", "wall_timeout"
     if requests and not requests[-1].get("ok"):
@@ -196,6 +200,8 @@ def assess(plan, edge, requests, tools, fast, details):
     if not status and (meter.get("exit_code") != 0 or meter.get("driver_status") or meter.get("cancelled")):
         status = "execution"
     direct = plan["model_trace"]["route"] == "direct_fixture"
+    if meter.get("idle_failure") and edge.get("native_failure") in ("idle_timeout", "idle_control_error"):
+        status = edge["native_failure"]
     if meter.get("cancelled") == 14:
         status = "timeout"
     if (
@@ -276,7 +282,7 @@ def seal(run, edge):
         folder.mkdir(parents=True, exist_ok=True)
     if edge.get("run_id") and edge["run_id"] != run.id:
         raise ValueError("Wrong run identity")
-    if run.failure:
+    if run.failure and not (run.failure == "agent_exit" and edge.get("error")):
         edge["error"] = run.failure
     fast, details = [], []
     try:
@@ -630,7 +636,9 @@ def report(path, args):
         "blocked": evaluations["blocked"],
         "unscored": count - evaluations["completed"],
         "comparable": sum(
-            c["evaluation_status"] == "completed" and c.get("collection_complete", False)
+            c.get("execution_status") == "completed" and c["evaluation_status"] == "completed"
+            and c.get("collection_complete", False)
+            and not (c["workload"] == "alfworld-visual" and c.get("termination_reason") == "agent_exit")
             and not c.get("judge", {}).get("simulated", False) for c in cases
         ),
         "aggregates": aggregates(folder, cases),

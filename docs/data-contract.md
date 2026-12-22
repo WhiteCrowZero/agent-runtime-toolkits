@@ -75,3 +75,5 @@
 新归档在执行失败时向 result.json 和 batch.jsonl 添加 failure_stage 和 failure_reason，保留原 status 和环境 termination_reason。优先报告模型请求错误，如 model / missing_reasoning_content。若驱动又发生空闲超时，native_failure 另记 idle_timeout。原生桥接仅上传允许列表中的固定错误码，不上传原始 stderr、提示词或异常栈作为诊断。无法确认具体原因的进程退出仍以阶段和退出状态为准。
 
 模型请求和工具记录均为空时，只有原生桥接明确报告调用前失败且进程或驱动异常退出，才免除 trace 缺失告警，trace_status 为 not_started。证据不足时记 unconfirmed 并保留告警。资源采样仍独立检查，执行失败不计为任务通过。旧归档保持原有判定。
+
+远程空转到期记为 `idle_timeout`，控制查询连续失败记为 `idle_control_error`。ALFWorld 非校准任务在环境未结束且最后一轮工具调用后无回答退出时记为执行失败。报告可比较数排除执行失败及 ALFWorld 的 `agent_exit`，历史原件不变。可选 Oracle 设置冻结在场景的 `oracle` 内，原生步骤可记录 `thor_action`、`thor_success`、固定错误类别 `thor_error` 和角度回退原因 `horizon_fallback`。

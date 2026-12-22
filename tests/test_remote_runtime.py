@@ -64,9 +64,10 @@ class TerminalTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cfg = dict(url="http://localhost", model="demo", prompt="hello")
+            cfg = dict(url="http://localhost", model="demo", prompt="hello", context_window=131072)
             zero(root, root, cfg, {})
             data = tomllib.loads((root / ".zeroclaw/config.toml").read_text())
+            self.assertEqual(data["providers"]["models"]["custom"]["edge"]["context_window"], 131072)
             self.assertEqual(data["runtime_profiles"]["edge"]["max_tool_iterations"], 999)
             with patch("socket.socket") as sock:
                 sock.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 1234)

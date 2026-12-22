@@ -16,6 +16,7 @@ order = "serial"
 # 真实模型配置
 [models.real]
 mode = "live"
+zeroclaw_context_window = 131072
 vision = true
 gateway_url = "http://192.168.136.1:18500/v1"
 protocol_env = "MODEL_PROTOCOL"
@@ -25,6 +26,8 @@ key_selector_env = "MODEL_API_KEY_ENV"
 
 [workloads.alfworld-visual]
 task_set = "visual_eval"
+use_gt_relations = true
+carrying_horizon = 45
 evaluation = "native"
 base_url = "http://192.168.136.1:18103"
 tasks = ["valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790"]

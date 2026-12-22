@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 import os
 import shlex
 import shutil
@@ -17,7 +18,7 @@ from ..edge.delegation import delegate, parent_for
 from ..edge.gateway import encode
 from ..edge.runner import HERE, environment, harness
 from .calibration import configure
-from .plan import node, request, settings, validate_url
+from .plan import IDLE_TIMEOUT_SECONDS, node, request, settings, validate_url
 
 
 def script(path, cwd, env, command, stdin="/dev/null"):
@@ -48,7 +49,7 @@ def launch(state, item):
         if name == "zeroclaw":
             stdin = home / "gate"
     if name == "picoclaw":
-        script(folder / "driver.sh", home, env, ["node", HERE / "pico.mjs"])
+        script(folder / "driver.sh", home, dict(env, ART_REMOTE_IDLE="1"), ["node", HERE / "pico.mjs"])
     script(folder / "agent.sh", home if name in ("zeroclaw", "dsh") else sdk, env, cmd, stdin)
     state["node"] = node()
     state["harness"] = name
@@ -70,6 +71,7 @@ def launch(state, item):
     slow = coll["detail_interval_ms"] if coll["edge_profile"] == "full" else 0
     if state.get("idle_seconds"):
         subprocess.Popen([sys.executable, "-m", __package__ + ".idle", str(folder)])
+    os.environ["ART_IDLE_WINDOW"] = str(IDLE_TIMEOUT_SECONDS + state.get("idle_seconds", 0))
     os.chdir(folder)
     os.execv(
         state["meter"],
@@ -131,7 +133,9 @@ def collect(state):
         "clock_end": node(),
         "control": state["control"],
     }
-    if meter["exit_code"] or meter.get("driver_status"):
+    if meter.get("idle_failure"):
+        evidence["native_failure"] = "idle_timeout" if meter["idle_failure"] == 1 else "idle_control_error"
+    elif meter["exit_code"] or meter.get("driver_status"):
         if code := failure_code(folder / "home"):
             evidence["native_failure"] = code
     if (folder / "idle.json").exists():
@@ -298,10 +302,26 @@ def run(args, argv):
     )
 
 
+def check_idle(state):
+    # The meter decodes 10 as expired and 11..210 as a delay in three-second
+    # units. A failed probe must never be interpreted as an idle timeout.
+    url = state["url"] + "/v1/runs/" + state["id"] + "/idle"
+    for attempt in range(3):
+        try:
+            left = request(url, "POST", {}, state["key"], timeout=5)["remaining"]
+            return 10 + min(200, math.ceil(left / 3))
+        except (OSError, ConfigError):
+            if attempt < 2:
+                time.sleep(1)
+    return 1
+
+
 if __name__ == "__main__":
     state = json.loads(Path("state.json").read_bytes())
     os.chdir(state["cwd"])
     state["key"] = Path(state["experiment"]["control_key_file"]).read_text().strip()
+    if sys.argv[1:] == ["--check-idle"]:
+        sys.exit(check_idle(state))
     try:
         evidence = collect(state)
     except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:

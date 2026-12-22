@@ -19,6 +19,8 @@ from ..edge.model import MAX_RETRIES, _dotenv, load_model
 from ..edge.native import CLAW_TOOL_ITERATIONS, dsh_settings
 from ..edge.runner import HARNESSES, WORKLOADS
 
+IDLE_TIMEOUT_SECONDS = 600
+
 
 def selected(values, available):
     if values in ("all", ["all"]):
@@ -132,6 +134,26 @@ def settings(args, *, server=False):
         "workloads": ws,
         "tasks": {w: cfg["workloads"][w]["tasks"] for w in ws},
     }
+    if "alfworld-visual" in ws:
+        visual = cfg["workloads"]["alfworld-visual"]
+        relations = visual.get("use_gt_relations", False)
+        if type(relations) is not bool:
+            raise ConfigError("Require boolean use_gt_relations")
+        options = {}
+        if relations:
+            options["use_gt_relations"] = True
+        if "carrying_horizon" in visual:
+            angle = visual["carrying_horizon"]
+            if type(angle) is not int or angle not in range(-30, 61, 15):
+                raise ConfigError("carrying_horizon must be -30..60 in 15 degree increments")
+            options["carrying_horizon"] = angle
+        if options:
+            cfg["base"]["alfworld_oracle"] = options
+    if "zeroclaw_context_window" in model:
+        window = model["zeroclaw_context_window"]
+        if type(window) is not int or window < 1:
+            raise ConfigError("Require positive integer zeroclaw_context_window")
+        cfg["base"]["zeroclaw_context_window"] = window
     key = Path(exp["control_key_file"]).read_text().strip()
     if not re.fullmatch("[a-zA-Z0-9_-]{32,128}", key):
         raise ConfigError("Require an independent random control key")

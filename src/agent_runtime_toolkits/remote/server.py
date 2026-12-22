@@ -22,7 +22,7 @@ from .calibration import configure
 from .evidence import seal
 from .resume import restore
 from .evaluation import publish_online
-from .plan import model_env, node, plan, preview_summary, provider, request, settings, selected
+from .plan import IDLE_TIMEOUT_SECONDS, model_env, node, plan, preview_summary, provider, request, settings, selected
 from .scenes import Worker, freeze
 
 
@@ -37,7 +37,7 @@ class Run:
         self.folder.mkdir(parents=True)
         self.model, self.tool, self.fixture = [secrets.token_hex(32) for _ in range(3)]
         self.mutex = threading.RLock()
-        self.created = time.monotonic()
+        self.last_progress = time.monotonic()
         self.server_node = node()
         self.done = threading.Event()
         self.connection = self.monitor = self.failure = None
@@ -45,6 +45,9 @@ class Run:
         self.final = {"error": "session result unavailable"}
         self.session_url = host.local(self.w) + "/v1/sessions"
         self.scene = self.plan["scenes"][f"{self.w}/{self.n}"]
+
+    def idle_remaining(self):
+        return max(0, IDLE_TIMEOUT_SECONDS - (time.monotonic() - self.last_progress))
 
     def sample(self):
         period = self.plan["collection"]["server_interval_ms"] / 1000
@@ -80,8 +83,11 @@ class Run:
         }
         if self.h in ("picoclaw", "openhands", "oh-my-pi"):
             cfg["provider_protocol"] = self.plan.get("provider_protocol", "openai")
+        if self.h == "zeroclaw" and "zeroclaw_context_window" in self.plan:
+            cfg["context_window"] = self.plan["zeroclaw_context_window"]
         if self.h == "dsh":
             cfg["dsh"] = self.plan["dsh"]
+        self.last_progress = time.monotonic() + self.plan.get("idle_seconds", 0)
         return {"case": self.case, "run_id": self.id, "harness": self.h, "cfg": cfg}
 
     def close(self):
@@ -100,7 +106,8 @@ class Run:
                 pass
             return
         try:
-            result = request(url + "/result", "POST", agent_trace(self.requests), self.host.service_key)
+            trace = agent_trace(self.requests)
+            result = request(url + "/result", "POST", trace, self.host.service_key)
             self.tools = result["tools"]
             self.network.extend(result["network"])
             self.final = result["final"]
@@ -109,6 +116,10 @@ class Run:
                 self.failure = self.failure or "dialogue_interrupted"
             if any(t.get("fatal") for t in self.tools):
                 self.failure = self.failure or "environment"
+            elif (self.w == "alfworld-visual" and not self.plan["calibration"]
+                  and not self.termination_reason and trace["turns"] and trace["turns"][-1]["tool_calls"]
+                  and not trace["answer"] and self.requests[-1].get("ok")):
+                self.failure = self.failure or "agent_exit"
         except (ConfigError, OSError):
             self.failure = self.failure or "session_result"
         finally:
@@ -169,7 +180,6 @@ class Session:
             harness=run.h,
             model=host.plan["model"],
             model_mode=host.plan["mode"],
-            lease_seconds=host.server.get("lease_seconds", 1800),
             **host.plan["trials_by_case"][run.case],
         )
         source = Path(host.plan["catalogs"][role]["source"])
@@ -199,7 +209,9 @@ class Session:
         if self.tools and self.tools[-1].get("done"):
             return dict(ok=False, done=True, error="Episode already ended",
                         termination_reason=self.run.termination_reason)
+        self.run.last_progress = time.monotonic()
         result = self.worker.exchange(op="step", action=action)
+        self.run.last_progress = time.monotonic()
         if result.get("done") or result.get("fatal"):
             result["done"] = True
             self.run.termination_reason = result.setdefault(
@@ -398,6 +410,8 @@ class Host:
                 "ok": not self.paused
                 and all(r["execution_status"] == "completed" for r in self.rows.values()),
             }
+        if handler.command == "POST" and self.run and path == f"/v1/runs/{self.run.id}/idle":
+            return {"remaining": self.run.idle_remaining()}
         match = re.fullmatch(r"/v1/runs/([a-f0-9]{32})/evidence", path)
         if handler.command == "PUT" and match:
             uid = match[1]
@@ -576,10 +590,9 @@ def serve(args):
             while True:
                 time.sleep(2)
                 with host.lock:
-                    if host.run and time.monotonic() - host.run.created > host.server.get(
-                        "lease_seconds", 1800
-                    ):
-                        host.run.failure = "lease_expired"
+                    # Leave a grace period for the edge to upload its timeout evidence.
+                    if host.run and time.monotonic() - host.run.last_progress > IDLE_TIMEOUT_SECONDS + 60:
+                        host.run.failure = "idle_timeout"
                         host.finish({})
                         host.batch = None
         except KeyboardInterrupt:

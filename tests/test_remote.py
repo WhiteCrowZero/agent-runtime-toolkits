@@ -189,6 +189,7 @@ class Observation(unittest.TestCase):
 
     def test_session_deduplicates_and_enforces_action(self):
         session = Session.__new__(Session)
+        session.run = Mock()
         session.action, session.id = "look", "abc"
         session.worker = Mock()
         session.worker.exchange.return_value = dict(ok=True)
@@ -201,6 +202,7 @@ class Observation(unittest.TestCase):
 
     def test_mcp_visual_result_is_structured_and_replayable(self):
         session = Session.__new__(Session)
+        session.run = Mock()
         session.worker = Mock()
         image = dict(type="image", mimeType="image/png", data="YWJj")
         session.worker.exchange.return_value = dict(ok=True, observation=dict(image=image, feedback="ok"))

@@ -19,7 +19,7 @@ if (existsSync("gate")) {
     readFileSync("gate");
 }
 // Exclude the deliberate calibration wait. Heartbeats are not turn progress.
-const idle = setTimeout(() => fail("idle_timeout", 124), 600_000);
+const idle = process.env.ART_REMOTE_IDLE ? null : setTimeout(() => fail("idle_timeout", 124), 600_000);
 const ws = new WebSocket(`ws://127.0.0.1:${port}/pico/ws?session_id=edge`, "token." + token);
 ws.onopen = () => {
     const payload = {content: prompt};
@@ -33,7 +33,7 @@ ws.onmessage = event => {
     if (msg.type !== "message.create" && msg.type !== "message.update") return;
     const p = msg.payload;
     if (typeof p?.content !== "string" || !p.content.trim()) return;
-    idle.refresh();
+    idle?.refresh();
     if (p.thought || p.kind === "thought" || p.kind === "tool_calls" || p.tool_calls || p.placeholder) return;
     // Native turn failures arrive as channel text without usage, not a WS error.
     if (p.content.trimStart().startsWith("Error processing message:")) fail("turn_error");

@@ -11,6 +11,7 @@ from ..config import ConfigError
 from ..edge.gateway import encode
 from ..edge.runner import HERE, environment, terminate
 from ..workloads import REGISTRY
+from .plan import IDLE_TIMEOUT_SECONDS
 
 
 def freeze(root, base, workloads, env):
@@ -52,6 +53,8 @@ def freeze(root, base, workloads, env):
             aggregate=hasattr(adapter, "aggregate"),
         )
         for row in rows:
+            if name == "alfworld-visual" and base.get("alfworld_oracle"):
+                row["oracle"] = base["alfworld_oracle"]
             scenes[name + "/" + row["task"]] = row
     return dict(base, catalogs=catalogs, scenes=scenes)
 
@@ -89,10 +92,6 @@ class Worker:
                 stderr=log,
             )
             self.stack.callback(terminate, self.process)
-            watchdog = threading.Timer(context["lease_seconds"], self.expire)
-            watchdog.daemon = True
-            watchdog.start()
-            self.stack.callback(watchdog.cancel)
             self.spec = self.exchange(op="open", context=context)
             if self.spec.get("task") != scene["task"]:
                 raise ValueError(self.spec.get("error", "Scene drift"))
@@ -113,19 +112,17 @@ class Worker:
             timed_out = True
             self.expire()
 
-        timer = None
-        if body["op"] == "open" or self.live_user:
-            timer = threading.Timer(EXCHANGE_SECONDS, abort)
-            timer.daemon = True
-            timer.start()
+        limit = EXCHANGE_SECONDS if body["op"] == "open" or self.live_user else IDLE_TIMEOUT_SECONDS
+        timer = threading.Timer(limit, abort)
+        timer.daemon = True
+        timer.start()
         try:
             self.process.stdin.write(encode(body) + b"\n")
             self.process.stdin.flush()
             line = self.process.stdout.readline()
         finally:
-            if timer:
-                timer.cancel()
-                timer.join()
+            timer.cancel()
+            timer.join()
         if timed_out:
             raise TimeoutError("Workload worker timed out during " + body["op"])
         if not line:

@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <sys/syscall.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -167,6 +168,11 @@ int main(int argc, char **argv) {
     struct sigaction sa = {.sa_handler=cancel};
     sigaction(SIGTERM,&sa,NULL);
     sigaction(SIGINT,&sa,NULL);
+    const char *window = getenv("ART_IDLE_WINDOW");
+    ns check_at = window ? now() + atoll(window)*1000000000LL : 0;
+    unsetenv("ART_IDLE_WINDOW");
+    pid_t probe = 0;
+    int idle_failure = 0;
     ns start = now(), end = start;
     if (child > 0 && waitpid(child,&status,WUNTRACED)==child && WIFSTOPPED(status)) {
         verified = cg >= 0;
@@ -191,6 +197,26 @@ int main(int argc, char **argv) {
                 missed += skip;
                 next += (skip+1)*interval;
             }
+            // Only start a control probe when the task could actually be idle.
+            // Keep resource sampling and signal handling active during the RPC.
+            if (check_at && t >= check_at && !cancelled && !shutdown) {
+                if (!probe) {
+                    char *args[] = {argv[8], "-m", "agent_runtime_toolkits.remote.client", "--check-idle", NULL};
+                    if (posix_spawn(&probe, argv[8], NULL, NULL, args, environ)) {
+                        probe = 0;
+                        idle_failure = 2;
+                    }
+                } else {
+                    int result;
+                    if (waitpid(probe, &result, WNOHANG) == probe) {
+                        probe = 0;
+                        int code = WIFEXITED(result) ? WEXITSTATUS(result) : 0;
+                        if (code == 10) idle_failure = 1;
+                        else if (code < 11 || code > 210) idle_failure = 2;
+                        else check_at = t + (code-10)*3000000000LL;
+                    } else if (t - check_at > 30000000000LL) idle_failure = 2;
+                }
+            }
             if (limit && t-start > limit) cancelled = SIGALRM;
             if (driver > 0 && waitpid(driver,&driver_status,WNOHANG)==driver) {
                 if (fds[1].fd >= 0) close(fds[1].fd);
@@ -200,14 +226,17 @@ int main(int argc, char **argv) {
                 kill(child,SIGTERM);
             }
             if (driver < 0) cancelled = SIGTERM;
-            if (cancelled || (shutdown && t-shutdown > 3000000000LL)) kill(-child,SIGKILL);
+            if (idle_failure || cancelled || (shutdown && t-shutdown > 3000000000LL)) kill(-child,SIGKILL);
             ns wake = interval && verified ? next : t + 1000000000;
+            if (probe && wake > t+100000000) wake = t+100000000;
+            if (check_at > t && wake > check_at) wake = check_at;
             if (limit && wake > start+limit) wake = start+limit;
             if (fds[0].fd < 0 || (driver && fds[1].fd < 0)) wake = t+10000000;
             ns wait = wake - now();
             if (wait > 0) poll(fds,2,(int)((wait+999999)/1000000));
         }
         end = now();
+        if (probe) { kill(probe,SIGKILL); waitpid(probe,NULL,0); }
         for (int i=0;i<2;i++) if (fds[i].fd >= 0) close(fds[i].fd);
         if (verified && interval) sample();
         if (driver > 0) { kill(-driver,SIGKILL); waitpid(driver,&driver_status,0); }
@@ -226,7 +255,7 @@ int main(int argc, char **argv) {
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128+WTERMSIG(status);
     fprintf(report,"{\"format\":1,\"pid\":%d,\"verified\":%d,\"exit_code\":%d,\"driver_status\":%d,"
             "\"start_ns\":%lld,\"end_ns\":%lld,\"errors\":%d,\"samples\":%d,\"missed\":%d,"
-            "\"cancelled\":%d,\"dropped\":%d}\n",child,verified,code,driver_status,start,end,errors,count,missed,cancelled,dropped);
+            "\"idle_failure\":%d,\"cancelled\":%d,\"dropped\":%d}\n",child,verified,code,driver_status,start,end,errors,count,missed,idle_failure,cancelled,dropped);
     if (fclose(report)) return 125;
     if (original >= 0 && join(original)) return 125;
     execv(argv[8],argv+8);

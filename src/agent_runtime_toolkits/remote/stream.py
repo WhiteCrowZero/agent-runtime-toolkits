@@ -268,6 +268,7 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         "messages": len(body["messages"]),
     }
     run.failed_payload = None
+    run.last_progress = now() / 1e9
     run.requests.append(row)
     capture = run.plan["model_trace"]["gateway_capture"]
     if capture:
@@ -320,6 +321,8 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         handler.end_headers()
         while block:
             received = now()
+            if block.strip() and not block.lstrip().startswith(b":"):
+                run.last_progress = received / 1e9
             wire = block
             if dialogue and response.status == 200:
                 try:
