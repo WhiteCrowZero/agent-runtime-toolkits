@@ -73,7 +73,7 @@ def settings(args, *, server=False):
     if "native_events" in coll:
         raise ConfigError("Remove collection.native_events on both endpoints. Use Gateway capture.")
     if (
-        trace["retry_owner"] != "sdk"
+        trace["retry_owner"] not in ("gateway", "sdk")
         or trace["max_extra_attempts"] != 3
         or trace["route"] not in ("gateway", "direct_fixture")
         or coll["edge_profile"] not in ("off", "core", "full")
@@ -124,7 +124,7 @@ def settings(args, *, server=False):
         "profile": name,
         "mode": model["mode"],
         "collection": coll,
-        "model_trace": trace,
+        "model_trace": dict(trace, retry_owner="gateway", proxy=False),
         "calibration": calibration,
         "routes": {w: cfg["workloads"][w]["base_url"] for w in ws}
         | {"model": model["gateway_url"], "control": exp["control_url"]},
@@ -278,13 +278,6 @@ def resolve_provider(model, file):
 def model_env(model, key):
     """Credentials go only to the worker, never into its recorded inputs."""
     env = dict(OPENAI_API_KEY=key, OPENAI_API_BASE=model.base_url, OPENAI_BASE_URL=model.base_url)
-    # Match the Gateway's HTTPS route without passing unrelated host credentials.
-    from urllib.request import getproxies, proxy_bypass
-
-    proxy = getproxies().get("https")
-    if proxy and not proxy_bypass(urlsplit(model.base_url).hostname):
-        env["HTTPS_PROXY"] = proxy
-        env["https_proxy"] = proxy
     return env
 
 

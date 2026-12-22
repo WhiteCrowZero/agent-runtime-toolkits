@@ -7,7 +7,7 @@ import re
 import threading
 from time import monotonic_ns as now
 from urllib.parse import urlsplit
-from urllib.request import getproxies, proxy_bypass
+from time import sleep
 from uuid import uuid4
 
 from ..config import ConfigError
@@ -116,7 +116,7 @@ def has_image(messages, receipt=None):
 
 
 def relay(handler, run, raw, body):
-    model, secret = run.host.provider
+    model, _ = run.host.provider
     plain = auxiliary(run, body)
     if (not plain and body.get("stream") is not True) or body.get("model") != run.plan["model"]:
         raise ValueError("Unexpected model or stream mode")
@@ -131,20 +131,36 @@ def relay(handler, run, raw, body):
     if getattr(run, "initial_image", None) and not run.requests:
         if not has_image(body["messages"]):
             raise ValueError("Initial visual observation was not transmitted")
-    previous = run.requests[-1] if run.requests else {}
-    retry = getattr(run, "failed_payload", None) == raw
-    attempt = previous["attempt"] + 1 if retry else 1
     if any(token.encode() in raw for token in (run.model, run.tool, run.fixture, run.host.key)):
         raise ValueError("Capability leaked into model context")
-    if attempt > 4 or run.host.paused:
-        return handler.reply({"error": "upstream paused"}, 409)
+    if run.host.paused or getattr(run, "retry_exhausted", False):
+        return handler.reply({"error": "upstream paused or exhausted"}, 400)
+    previous = run.requests[-1] if run.requests else {}
+    retry = getattr(run, "failed_payload", None) == raw
+    turn = previous["turn_id"] if retry else previous.get("turn_id", 0) + 1
+    first = previous["attempt"] + 1 if retry else 1
+    limit = 1 + run.plan["model_trace"].get("max_extra_attempts", 3)
+    if first > limit:
+        return handler.reply({"error": "attempt limit"}, 400)
+    for attempt in range(first, limit + 1):
+        if attempt > first:
+            sleep(0.5 * 2 ** (attempt - 2))
+        if not _attempt(handler, run, raw, body, plain, turn, attempt, bool(model) and attempt < limit):
+            return
+        if getattr(run, "done", None) and run.done.is_set():
+            return
+
+
+def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry):
+    """Retry only before committing a response to the downstream client."""
+    model, secret = run.host.provider
     row = {
         "role": "auxiliary" if plain else "agent",
         "request_id": uuid4().hex,
         "session_id": run.id,
-        "turn_id": previous["turn_id"] if retry else len(run.requests) + 1,
+        "turn_id": turn,
         "attempt": attempt,
-        "start_ns": handler.started,
+        "start_ns": handler.started if attempt == 1 else now(),
         "request_bytes": len(raw),
         "response_bytes": 0,
         "events": 0,
@@ -171,18 +187,11 @@ def relay(handler, run, raw, body):
         observer.start()
     if not run.connection:
         cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-        proxy = getproxies().get("https") if model and not proxy_bypass(url.hostname) else None
-        if proxy:
-            addr = urlsplit(proxy)
-            if addr.scheme != "http" or addr.username or not addr.hostname:
-                raise ValueError("Unsupported proxy")
-            run.connection = cls(addr.hostname, addr.port, timeout=120)
-            run.connection.set_tunnel(url.hostname, url.port or 443)
-        else:
-            run.connection = cls(url.hostname, url.port, timeout=120)
+        run.connection = cls(url.hostname, url.port, timeout=120)
+    committed = False
     conn = run.connection
     try:
-        row.update(upstream_ns=now(), reused=conn.sock is not None, proxy=bool(conn._tunnel_host))
+        row.update(upstream_ns=now(), reused=conn.sock is not None, proxy=False)
         conn.request("POST", url.path.rstrip("/") + "/chat/completions", raw, headers)
         response = conn.getresponse()
         row.update(headers_ns=now(), status=response.status, content_type=response.headers.get_content_type())
@@ -190,13 +199,25 @@ def relay(handler, run, raw, body):
             response.status in (401, 403, 404) or (response.status == 400 and not run.host.any_success)
         ):
             run.host.paused = True
+        if model and (response.status in (408, 409, 425, 429) or 500 <= response.status < 600):
+            if can_retry:
+                row["error"] = "retryable_http"
+                response.close()
+                conn.close()
+                return True
+            run.retry_exhausted = True
+        # Even a 200 can disconnect before the first SSE block.
+        block = response.read1(16384)
+        if response.status == 200 and not block:
+            raise http.client.RemoteDisconnected("Empty upstream body")
+        committed = True
         handler.send_response(response.status)
         for key in ("Content-Type", "Retry-After", "Cache-Control", "X-Request-Id"):
             if key in response.headers:
                 handler.send_header(key, response.headers[key])
         handler.send_header("Transfer-Encoding", "chunked")
         handler.end_headers()
-        while block := response.read1(16384):
+        while block:
             received = now()
             handler.wfile.write(b"%x\r\n" % len(block) + block + b"\r\n")
             written = now()
@@ -217,11 +238,16 @@ def relay(handler, run, raw, body):
                     row["last_lost_block"] = row["blocks"]
             elif response.status >= 400:
                 row["diagnostic"] = (row.get("diagnostic", "") + block.decode(errors="replace"))[:512]
+            block = response.read1(16384)
         handler.wfile.write(b"0\r\n\r\n")
     except (OSError, http.client.HTTPException) as exc:
         conn.close()
         row["error"] = type(exc).__name__
-        if "headers_ns" not in row:
+        if not committed:
+            if can_retry:
+                return True
+            if model:
+                run.retry_exhausted = True
             handler.reply({"error": "upstream unavailable"}, 502)
         handler.close_connection = True
     finally:

@@ -62,7 +62,7 @@ overhead_limit_pct = 5
 [model_trace]
 route = "gateway"
 gateway_capture = true
-retry_owner = "sdk"
+retry_owner = "gateway"
 max_extra_attempts = 3
 
 [deployment.edge]

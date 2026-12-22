@@ -119,8 +119,8 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 |---|---|---|
 | `route` | `"gateway"` | `"gateway"` 经网关，`"direct_fixture"` 直连模拟服务用于对照。 |
 | `gateway_capture` | true | `true` 开启网关追踪，`false` 关闭捕获。路由由 route 单独控制。 |
-| `retry_owner` | `"sdk"` | 只接受 `"sdk"`。客户端负责重试，网关不再追加重试。 |
-| `max_extra_attempts` | 3 | 只接受 3，表示约定的额外尝试次数上限。实际重试行为取决于 SDK。 |
+| `retry_owner` | `"gateway"` | 六个 Harness 统一由网关执行上游重试。旧值 `"sdk"` 加载后归一为 `"gateway"`。 |
+| `max_extra_attempts` | 3 | 固定 3。真实模型在下发响应前遇到连接异常、空响应、408、409、425、429 或 5xx 时，按 0.5、1、2 秒退避，最多共尝试四次。已下发的流不自动重放。 |
 
 普通实验和真实模型使用 `edge_profile = "full"`、`route = "gateway"` 和 `gateway_capture = true`。旧配置需在两端删除 `collection.native_events`。修改这三项仅用于固定响应校准，直接修改 TOML 时需设置 `calibration.fixture_only = true`。固定响应模式也可用 `--control S0`、`S1` 或 `S2` 选择关闭、核心或完整采样。其他对照组见 [calibration.py](../src/agent_runtime_toolkits/remote/calibration.py)。
 

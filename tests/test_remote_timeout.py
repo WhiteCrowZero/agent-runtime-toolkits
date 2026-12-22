@@ -11,12 +11,10 @@ from agent_runtime_toolkits.remote.server import Run, Handler
 
 class RemoteTimeoutTests(unittest.TestCase):
     @patch("urllib.request.getproxies", return_value={"https": "http://localhost:8123"})
-    def test_model_proxy_and_bypass(self, proxies):
+    def test_model_ignores_proxy_environment(self, proxies):
         model = SimpleNamespace(base_url="https://model.example/v1")
-        with patch("urllib.request.proxy_bypass", return_value=False):
-            self.assertEqual(model_env(model, "dummy")["HTTPS_PROXY"], proxies.return_value["https"])
-        with patch("urllib.request.proxy_bypass", return_value=True):
-            self.assertNotIn("HTTPS_PROXY", model_env(model, "dummy"))
+        self.assertFalse(any("proxy" in k.lower() for k in model_env(model, "dummy")))
+        proxies.assert_not_called()
 
     @patch("agent_runtime_toolkits.remote.scenes.EXCHANGE_SECONDS", 0.1)
     def test_blocked_worker_is_killed(self):
