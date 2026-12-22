@@ -56,7 +56,10 @@ async function pi() {
 }
 
 async function omp(manager) {
-    const {tools} = await manager.connectServers({edge: {type: "http", url: endpoint}}, {});
+    // Zero waits for initial discovery instead of returning a partial UI snapshot
+    // after 250 ms. The native MCP connection deadline still applies.
+    const {tools, errors} = await manager.connectServers({edge: {type: "http", url: endpoint}}, {}, undefined, 0);
+    if (errors.has("edge")) throw new Error("MCP connection failed");
     const workload = tools.find(t => t.name.endsWith("workload"));
     if (!workload) throw new Error("Missing MCP workload tool");
     const settings = sdk.Settings.isolated({"compaction.enabled": true, "retry.maxRetries": 0});
@@ -66,6 +69,11 @@ async function omp(manager) {
     if (!template) throw new Error("Missing Chat Completions model metadata");
     const model = {...template, id: cfg.model, name: cfg.model, api: "openai-completions",
         baseUrl: cfg.url + "/v1"};
+    if (cfg.provider_protocol === "deepseek") {
+        model.compat = {...template.compat, reasoningContentField: "reasoning_content",
+            requiresReasoningContentForToolCalls: true, requiresReasoningContentForAllAssistantTurns: true,
+            allowsSyntheticReasoningContentForToolCalls: false, filterReasoningHistory: false};
+    }
     return sdk.createAgentSession({cwd: home, model, authStorage, modelRegistry, settings,
         skipPythonPreflight: true, disableExtensionDiscovery: true, restrictToolNames: true,
         toolNames: [workload.name], allowRestrictedCustomTools: true, customTools: [workload]});

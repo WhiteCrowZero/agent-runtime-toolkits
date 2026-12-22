@@ -12,10 +12,14 @@ def openhands():
     home = Path.home()
     config = json.loads((home / "bridge.json").read_text(encoding="utf-8"))
     image = config.get("image")
+    capabilities = {"supports_vision": bool(image)}
+    # DeepSeek aliases such as deepseek-flash miss the SDK model allowlist.
+    if config.get("provider_protocol") == "deepseek":
+        capabilities["send_reasoning_content"] = True
     llm = LLM(
         model="openai/" + config["model"], api_key="local", base_url=config["url"] + "/v1",
         stream=True, api_mode="chat", native_tool_calling=True, num_retries=1,
-        capability_overrides={"supports_vision": bool(image)},
+        capability_overrides=capabilities,
     )
     server = dict(transport="streamable-http", url=config.get("tool_url", config["url"]) + "/mcp")
     agent = Agent(llm=llm, tools=[], mcp_config={"edge": server}, condenser=LLMSummarizingCondenser(llm=llm))

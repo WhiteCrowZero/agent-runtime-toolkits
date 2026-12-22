@@ -86,7 +86,7 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(model["api_base"], "http://localhost/v1")
 
     @patch("agent_runtime_toolkits.remote.server.request")
-    def test_pico_uses_protocol_from_server_plan(self, request):
+    def test_bridges_use_protocol_from_server_plan(self, request):
         from agent_runtime_toolkits.remote.server import Run
 
         request.return_value = dict(description="workload", fixture="look", prompt="go", image=None)
@@ -96,9 +96,11 @@ class TerminalTests(unittest.TestCase):
         host = SimpleNamespace(service_key="test", cfg={"models": {"real": {"gateway_url": "http://localhost/v1"}}})
         run = SimpleNamespace(plan=plan, host=host, h="picoclaw", w="tau2-bench", case="case",
                               id="run", session_url="local", n="retail/5", tool="tool", model="model")
-        cfg = Run.open(run)["cfg"]
-        self.assertEqual(cfg["provider_protocol"], "deepseek")
-        self.assertEqual(cfg["url"], "http://localhost/model")
+        for run.h in ("picoclaw", "openhands", "oh-my-pi"):
+            with self.subTest(harness=run.h):
+                cfg = Run.open(run)["cfg"]
+                self.assertEqual(cfg["provider_protocol"], "deepseek")
+                self.assertEqual(cfg["url"], "http://localhost/model")
 
     def test_full_description_on_wire(self):
         g = gateway()

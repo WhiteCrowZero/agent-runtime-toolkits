@@ -43,3 +43,7 @@ Pi 和 Oh My Pi 的接入关闭了自动重试或将次数设为零，DSH provid
 ## τ² 多轮对话
 
 常规批次中，Gateway 把助手的普通文本回答和单独的 OpenHands `finish` 消息转成当前 Harness 已注册的 Workload 工具调用，动作是 `respond`。原生 τ² Orchestrator 处理这条客服消息，模拟用户的回复通过 MCP 返回同一个会话。显式领域工具和已有的 `respond` 照常执行。结束归档时不再补发客服消息。若环境尚未结束，Harness 在最后一次有效请求后提前退出，标记 `dialogue_interrupted`。固定回复校准组保留单次工具交互。
+
+### DeepSeek 工具轮与慢启动
+
+OpenHands 和 Oh My Pi 按计划中的 DeepSeek 协议显式启用推理内容回传，避免别名或本地 Gateway 地址导致 SDK 漏掉工具轮的 reasoning_content。Oh My Pi 使用 MCPManager 的 startupTimeoutMs=0 等待首次连接完成，保留原生连接超时。默认 250 ms 的界面发现窗口可能返回尚未加载完的工具列表。

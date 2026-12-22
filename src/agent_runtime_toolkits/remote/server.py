@@ -78,7 +78,7 @@ class Run:
             "url": url + "/" + (self.fixture if direct else self.model),
             "tool_url": self.plan["routes"][self.w] + "/" + self.tool,
         }
-        if self.h == "picoclaw":
+        if self.h in ("picoclaw", "openhands", "oh-my-pi"):
             cfg["provider_protocol"] = self.plan.get("provider_protocol", "openai")
         if self.h == "dsh":
             cfg["dsh"] = self.plan["dsh"]
