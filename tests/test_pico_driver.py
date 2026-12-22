@@ -56,5 +56,11 @@ class PicoDriverTest(unittest.TestCase):
             events.append({"type": "message.create", "payload": {"content": "...", "usage": {}, **extra}})
         self.check_exit(events, 124)
 
+    def test_native_failed_turn_exits_without_usage(self):
+        content = "Error processing message: LLM call failed after retries: API request failed"
+        for kind in ("message.create", "message.update"):
+            self.check_exit([dict(type=kind, session_id="edge", payload=dict(content=content))], 1)
+        self.check_exit([dict(type="message.create", payload=dict(thought=True, content=content))], 124)
+
     def test_error(self):
         self.check_exit([{"type": "error"}], 1)

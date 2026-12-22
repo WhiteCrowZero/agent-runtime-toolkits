@@ -15,7 +15,9 @@
 | ZeroClaw | 原生 HTTP MCP | REPL 的 IMAGE 标记 |
 | PicoClaw | 原生 MCP | WebSocket 输入消息的 media 字段，输入驱动留在观察组 |
 
-PicoClaw 驱动在当前会话的 `message.create` 或 `message.update` 中识别带 `usage` 或 `context_usage` 的非空最终回复，忽略思考、工具调用和占位消息。收到原生 `max_tool_iterations` 耗尽提示时以退出码 2 结束，按执行失败处理。健康检查等待上限为 60 秒。校准等待结束后，连续 600 秒没有非空文本消息时驱动以 124 退出，归档为执行失败。持续有消息时仍可用 `--timeout` 限制整题时长。
+PicoClaw 通过网关访问模型时，DeepSeek 协议同时设置 `deepseek/` 模型前缀和 `agents.defaults.provider=deepseek`，确保流式工具轮回传 `reasoning_content`。模型地址仍为题目专属网关，其他协议沿用 OpenAI 兼容配置。
+
+PicoClaw 驱动在当前会话的 `message.create` 或 `message.update` 中识别带 `usage` 或 `context_usage` 的非空最终回复，忽略思考、工具调用和占位消息。收到原生 `Error processing message:` 失败消息时以退出码 1 结束，无需等待用量字段或空闲超时。收到原生 `max_tool_iterations` 耗尽提示时以退出码 2 结束，按执行失败处理。健康检查等待上限为 60 秒。校准等待结束后，连续 600 秒没有非空文本消息时驱动以 124 退出，归档为执行失败。持续有消息时仍可用 `--timeout` 限制整题时长。
 
 DSH 需要已构建的 `apps/cli/lib/bin.js` 和 `packages/sdk/client/lib/index.js`。使用[原生配置](../src/agent_runtime_toolkits/edge/native.py)和 [SDK 驱动](../src/agent_runtime_toolkits/edge/dsh.mjs)，不回退到其他 profile。
 

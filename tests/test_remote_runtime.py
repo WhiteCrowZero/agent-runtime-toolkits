@@ -73,6 +73,32 @@ class TerminalTests(unittest.TestCase):
                 pico(root, root, cfg, {})
             data = json.loads((root / ".picoclaw/config.json").read_text())
             self.assertEqual(data["agents"]["defaults"]["max_tool_iterations"], 999)
+            self.assertEqual(data["model_list"][0]["model"], "openai/demo")
+            root = root / "deepseek"
+            root.mkdir()
+            with patch("socket.socket") as sock:
+                sock.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 1234)
+                pico(root, root, dict(cfg, provider_protocol="deepseek", model="deepseek-flash"), {})
+            data = json.loads((root / ".picoclaw/config.json").read_text())
+            self.assertEqual(data["agents"]["defaults"]["provider"], "deepseek")
+            model = data["model_list"][0]
+            self.assertEqual(model["model"], "deepseek/deepseek-flash")
+            self.assertEqual(model["api_base"], "http://localhost/v1")
+
+    @patch("agent_runtime_toolkits.remote.server.request")
+    def test_pico_uses_protocol_from_server_plan(self, request):
+        from agent_runtime_toolkits.remote.server import Run
+
+        request.return_value = dict(description="workload", fixture="look", prompt="go", image=None)
+        plan = dict(collection=dict(server_metrics=False), model_trace=dict(route="gateway"),
+                    profile="real", model="deepseek-flash", provider_protocol="deepseek",
+                    routes={"tau2-bench": "http://localhost:18102"})
+        host = SimpleNamespace(service_key="test", cfg={"models": {"real": {"gateway_url": "http://localhost/v1"}}})
+        run = SimpleNamespace(plan=plan, host=host, h="picoclaw", w="tau2-bench", case="case",
+                              id="run", session_url="local", n="retail/5", tool="tool", model="model")
+        cfg = Run.open(run)["cfg"]
+        self.assertEqual(cfg["provider_protocol"], "deepseek")
+        self.assertEqual(cfg["url"], "http://localhost/model")
 
     def test_full_description_on_wire(self):
         g = gateway()

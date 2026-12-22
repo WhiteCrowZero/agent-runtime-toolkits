@@ -78,6 +78,8 @@ class Run:
             "url": url + "/" + (self.fixture if direct else self.model),
             "tool_url": self.plan["routes"][self.w] + "/" + self.tool,
         }
+        if self.h == "picoclaw":
+            cfg["provider_protocol"] = self.plan.get("provider_protocol", "openai")
         if self.h == "dsh":
             cfg["dsh"] = self.plan["dsh"]
         return {"case": self.case, "run_id": self.id, "harness": self.h, "cfg": cfg}

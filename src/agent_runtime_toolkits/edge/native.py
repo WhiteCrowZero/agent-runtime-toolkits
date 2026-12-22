@@ -95,12 +95,15 @@ def pico(source, home, cfg, env):
     env["PICOCLAW_HOME"] = str(config)
     stream = dict(enabled=True)
     channel = dict(enabled=True, type="pico", settings=dict(token=token, streaming=stream))
-    model = dict(model_name="edge", model="openai/" + cfg["model"], api_keys=["local"],
+    # The gateway hides the provider hostname. PicoClaw needs the native DeepSeek
+    # protocol to replay reasoning_content across tool rounds.
+    protocol = "deepseek" if cfg.get("provider_protocol") == "deepseek" else "openai"
+    model = dict(model_name="edge", model=protocol + "/" + cfg["model"], api_keys=["local"],
                  api_base=cfg["url"] + "/v1", streaming=stream)
     server = dict(enabled=True, type="http", url=cfg.get("tool_url", cfg["url"]) + "/mcp", deferred=False)
     settings = dict(version=3, model_list=[model], channel_list=dict(pico=channel),
-                    agents=dict(defaults=dict(model_name="edge", max_tool_iterations=CLAW_TOOL_ITERATIONS,
-                                              workspace=str(home / "workspace"))),
+                    agents=dict(defaults=dict(model_name="edge", provider=protocol,
+                                              max_tool_iterations=CLAW_TOOL_ITERATIONS, workspace=str(home / "workspace"))),
                     gateway=dict(host="127.0.0.1", port=port), heartbeat=dict(enabled=False),
                     tools=dict(exec=dict(enabled=False), mcp=dict(enabled=True, servers=dict(edge=server))))
     if "tool_url" in cfg:

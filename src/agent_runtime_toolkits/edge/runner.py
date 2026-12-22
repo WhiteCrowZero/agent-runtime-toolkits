@@ -179,6 +179,7 @@ def run(root, output, case, name, workload, index, args, model, key):
                     home = Path(tmp) / "sdk"
                     home.mkdir()
                     cfg = dict(url=gateway.url, model=result["model"], schema=SCHEMA,
+                               provider_protocol=model.protocol if model else "openai",
                                description="Perform the workload action. Allowed action: " + action,
                                prompt=f"Use the workload tool with action '{action}'. Report its result and finish.")
                     env = environment(home)

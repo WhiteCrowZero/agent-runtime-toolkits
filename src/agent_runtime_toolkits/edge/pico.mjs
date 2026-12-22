@@ -31,6 +31,8 @@ ws.onmessage = event => {
     if (typeof p?.content !== "string" || !p.content.trim()) return;
     idle.refresh();
     if (p.thought || p.kind === "thought" || p.kind === "tool_calls" || p.tool_calls || p.placeholder) return;
+    // Native turn failures arrive as channel text without usage, not a WS error.
+    if (p.content.trimStart().startsWith("Error processing message:")) process.exit(1);
     // PicoClaw synthesizes this response locally, without a model usage record.
     if (p.content.trimStart().startsWith("I've reached `max_tool_iterations` without a final response.")) {
         process.exit(2);
