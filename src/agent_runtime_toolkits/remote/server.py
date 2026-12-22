@@ -1,6 +1,7 @@
 """Serial host controller, separate HTTP listeners and short-lived per-role capabilities."""
 
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -18,7 +19,8 @@ from ..edge.gateway import encode
 from ..edge.runner import SCHEMA
 from . import stream
 from .calibration import configure
-from .evidence import check_run, seal
+from .evidence import seal
+from .resume import restore
 from .evaluation import publish_online
 from .plan import model_env, node, plan, preview_summary, provider, request, settings, selected
 from .scenes import Worker, freeze
@@ -294,10 +296,10 @@ class Host:
         bind = self.server["bind_address"]
         return f"http://{'127.0.0.1' if bind == '0.0.0.0' else bind}:{self.ports[role]}"
 
-    def start(self, body):
+    def start(self, body, *, continuation=False):
         if body["base"] != self.cfg["base"]:
             raise ConfigError("Plan mismatch")
-        if not body["preview"] and (self.batch or self.paused):
+        if not body["preview"] and (self.run or self.paused or (self.batch and not continuation)):
             raise ConfigError("Busy or paused")
         workloads = selected(body.get("workload") or "all", self.base["workloads"])
         tasks = self.base["tasks"].copy()
@@ -320,33 +322,29 @@ class Host:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}", label):
             raise ConfigError("Invalid output label")
         path = Path(self.server["output_root"]) / label
-        rows = {}
-        self.history = []
-        frozen["batch_id"] = uuid4().hex
-        if body.get("resume"):
-            frozen["batch_id"] = json.loads((path / "plan.json").read_bytes())["batch_id"]
-            if self.provider[0] or json.loads((path / "plan.json").read_bytes()) != frozen:
-                raise ConfigError("Resume requires identical fixed plan")
-            for line in (path / "batch.jsonl").read_bytes().splitlines():
-                item = json.loads(line)
-                result = check_run(path, frozen, item)
-                self.history.append(item)
-                if result["archive_ok"] and result["execution_status"] == "completed":
-                    rows[item["case"]] = item
-            (path / f"batch-{uuid4().hex}.jsonl").write_bytes((path / "batch.jsonl").read_bytes())
-        else:
-            path.mkdir(mode=0o700, parents=True)
-            (path / "plan.json").write_bytes(encode(frozen))
+        limit = body.get("limit")
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ConfigError("--limit must be positive")
+        if self.batch and self.path != path:
+            raise ConfigError("Another batch is active")
+        if not continuation and path.exists() and not body.get("resume"):
+            raise ConfigError("Existing batch requires a current edge client")
+        retry = body.get("retry_failed", False) or frozen["mode"] == "fixed_sse"
+        existing = body.get("resume", False) or body.get("retry_failed", False)
+        history, rows = restore(path, frozen, existing, retry)
+        self.history = history
         self.path, self.plan, self.rows = path, frozen, rows
-        self.batch = frozen["batch_id"]
-        self.remaining = iter(case for case in frozen["cases"] if case not in rows)
-        self.publish()
-        return {"batch_id": self.batch, "count": frozen["count"]}
+        # Never let an old edge process consume a new invocation's allowance.
+        self.batch = uuid4().hex if continuation else frozen["batch_id"]
+        queue = [case for case in frozen["cases"] if case not in rows][:limit]
+        self.remaining = iter(queue)
+        return dict(batch_id=frozen["batch_id"], session_id=self.batch, scheduled=len(queue),
+                    count=frozen["count"], **self.progress())
 
-    def publish(self):
-        tmp = self.path / "batch.tmp"
-        tmp.write_bytes(b"".join(encode(row) + b"\n" for row in self.history))
-        tmp.replace(self.path / "batch.jsonl")
+    def progress(self):
+        completed = sum(r["execution_status"] == "completed" for r in self.rows.values())
+        return dict(completed=completed, failed=len(self.rows) - completed,
+                    pending=self.plan["count"] - len(self.rows))
 
     def finish(self, evidence):
         run = self.run
@@ -362,14 +360,20 @@ class Host:
             self.history.append(result)
             with (self.path / "batch.jsonl").open("ab") as log:
                 log.write(encode(result) + b"\n")
+                log.flush()
+                os.fsync(log.fileno())
             print(self.path.name, run.case, result["status"], flush=True)
             self.run = None
+            if result["status"] == "interrupted":
+                self.batch = None
             if evidence:
                 self.uploads[run.id] = result
             return result
 
     def control(self, handler, raw):
         path = handler.path
+        if handler.command == "POST" and path == "/v1/batches/continue":
+            return self.start(json.loads(raw), continuation=True)
         if handler.command == "POST" and path == "/v1/batches":
             return self.start(json.loads(raw))
         if handler.command == "POST" and self.batch and path == f"/v1/batches/{self.batch}/next":
@@ -377,15 +381,17 @@ class Host:
                 raise ConfigError("Already leased")
             for case in self.remaining:
                 if case not in self.rows and not self.paused:
+                    progress = dict(position=int(case.split("-", 1)[0]), total=self.plan["count"])
                     self.run = Run(self, case)
                     try:
-                        return self.run.open()
+                        return dict(self.run.open(), **progress)
                     except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
                         self.run.failure = "initialization:" + type(exc).__name__
-                        return {"failed": self.finish({})}
+                        return {"failed": self.finish({}), **progress}
             self.batch = None
             return {
                 "complete": True,
+                **self.progress(),
                 "paused": self.paused,
                 "ok": not self.paused
                 and all(r["execution_status"] == "completed" for r in self.rows.values()),
@@ -575,7 +581,9 @@ def serve(args):
                         host.finish({})
                         host.batch = None
         except KeyboardInterrupt:
-            if host.run:
-                host.run.failure = "server_shutdown"
-                host.finish({})
+            with host.lock:
+                host.batch = None
+                if host.run:
+                    host.run.failure = "server_shutdown"
+                    host.finish({})
     return 0

@@ -15,6 +15,8 @@
 | ZeroClaw | 原生 HTTP MCP | REPL 的 IMAGE 标记 |
 | PicoClaw | 原生 MCP | WebSocket 输入消息的 media 字段，输入驱动留在观察组 |
 
+PicoClaw 驱动在当前会话的 `message.create` 或 `message.update` 中识别带 `usage` 或 `context_usage` 的非空最终回复，忽略思考、工具调用和占位消息。收到原生 `max_tool_iterations` 耗尽提示时以退出码 2 结束，按执行失败处理。健康检查等待上限为 60 秒。校准等待结束后，连续 600 秒没有非空文本消息时驱动以 124 退出，归档为执行失败。持续有消息时仍可用 `--timeout` 限制整题时长。
+
 DSH 需要已构建的 `apps/cli/lib/bin.js` 和 `packages/sdk/client/lib/index.js`。使用[原生配置](../src/agent_runtime_toolkits/edge/native.py)和 [SDK 驱动](../src/agent_runtime_toolkits/edge/dsh.mjs)，不回退到其他 profile。
 
 仅 DSH 固定使用 `sdk-minimal` 和 `high`。SDK 显式传入 `reasoningEffort`，临时模型配置只声明 `high`。网关转发前检查 `reasoning_effort=high`，DeepSeek 和 BigModel 路由还要求 `thinking.type=enabled`。不满足时拒绝转发。固定 SSE 只模拟交互，真实端点是否接受并执行该设置还需实际验证。比较不同 Harness 时应单列思考配置、模型等待和 token 用量。

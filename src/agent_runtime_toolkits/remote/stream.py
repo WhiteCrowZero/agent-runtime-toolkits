@@ -157,7 +157,7 @@ def fixture(handler, run, body):
     handler.reply(raw, kind="text/event-stream")
 
 
-def has_image(messages, receipt=None):
+def has_image(messages, receipt=None, *, archived=False):
     """Check the actual wire content, including images relocated after a tool message."""
     found = receipt is None
     for msg in messages:
@@ -169,6 +169,8 @@ def has_image(messages, receipt=None):
                 if not isinstance(part, dict) or part.get("type") != "image_url":
                     continue
                 image = part.get("image_url")
+                if archived and isinstance(image, dict) and image.get("image_ref"):
+                    return True
                 if isinstance(image, dict) and re.match(r"data:image/[^;]+;base64,.+", image.get("url") or ""):
                     return True
     return False

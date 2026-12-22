@@ -157,9 +157,11 @@ def advance(state):
             "response_bytes": len(encode(item)),
         }
         if item.get("complete"):
+            print(f"Completed: {item['completed']}  Failed: {item['failed']}  Pending: {item['pending']}", flush=True)
             if item["paused"]:
                 print("Provider configuration error, remaining cases paused", flush=True)
             return int(not item["ok"])
+        print(f"[{item['position']}/{item['total']}]", end=" ", flush=True)
         if "failed" in item:
             print(item["failed"]["case"], item["failed"]["status"], flush=True)
             continue
@@ -174,12 +176,8 @@ def advance(state):
             upload(state, {"run_id": state["id"], "error": "launch:" + type(exc).__name__})
 
 
-def batch_label(output, resume):
-    if output:
-        return str(output)
-    if resume:
-        raise ConfigError("--resume requires --output LABEL")
-    return time.strftime("%Y%m%d-%H%M%S")
+def batch_label(output, config):
+    return str(output) if output else config.stem
 
 
 def run(args, argv):
@@ -199,8 +197,8 @@ def run(args, argv):
         return 0
     if args.idle_seconds and args.diagnostic_root_pid:
         raise ConfigError("Idle probes require cgroups")
-    if args.resume and args.live:
-        raise ConfigError("Cannot resume live requests")
+    if args.limit is not None and args.limit < 1:
+        raise ConfigError("--limit must be positive")
     if args.diagnostic_root_pid and (args.live or exp["deployment"] != "local_http"):
         raise ConfigError("Root PID diagnostics are local fixed-only")
     if (
@@ -222,6 +220,8 @@ def run(args, argv):
         "timeout_s": args.timeout,
         "label": str(args.output or ""),
         "resume": args.resume,
+        "limit": args.limit,
+        "retry_failed": args.retry_failed,
     }
     if args.plan_only:
         preview = request(url + "/v1/batches", "POST", body, cfg["control_key"])
@@ -234,7 +234,7 @@ def run(args, argv):
             for reason in stats["reasons"]:
                 print("  " + reason)
         return 0
-    body["label"] = batch_label(args.output, args.resume)
+    body["label"] = batch_label(args.output, args.config)
     if not args.diagnostic_root_pid and not os.getenv("ART_CGROUP_PARENT"):
         return delegate(argv)
     parent = parent_for(args.diagnostic_root_pid, args.live)
@@ -257,10 +257,12 @@ def run(args, argv):
         if response["role"] != role or response["version"] != 7 or response["mode"] != cfg["base"]["mode"]:
             raise ConfigError("Remote capability mismatch")
     print("Output label:", body["label"], flush=True)
-    start = request(url + "/v1/batches", "POST", body, cfg["control_key"])
+    start = request(url + "/v1/batches/continue", "POST", body, cfg["control_key"], timeout=1800)
+    print(f"Total: {start['count']}  Completed: {start['completed']}  "
+          f"Failed: {start['failed']}  Pending: {start['pending']}  This run: {start['scheduled']}", flush=True)
     return advance(
         {
-            "batch": start["batch_id"],
+            "batch": start["session_id"],
             "url": url,
             "key": cfg["control_key"],
             "experiment": exp,
@@ -285,7 +287,12 @@ if __name__ == "__main__":
     except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
         evidence = {"run_id": state["id"], "error": "collection:" + type(exc).__name__}
     try:
+        interrupted = evidence.get("meter", {}).get("cancelled") in (2, 15)
+        if interrupted:
+            evidence["error"] = "interrupted"
         upload(state, evidence)
+        if interrupted:
+            sys.exit(130)
         sys.exit(advance(state))
     except (OSError, ConfigError) as exc:
         sys.exit(f"Control request failed for batch {state['batch']}: {exc}")

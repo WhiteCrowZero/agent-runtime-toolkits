@@ -12,6 +12,7 @@ from collections import Counter
 from ..edge.gateway import encode
 from .plan import verify_plan
 from ..workloads.base import read
+from .media import archive_images, check_images
 from .stream import has_image
 from .timeline import windows
 
@@ -100,7 +101,7 @@ def terminal_result(tool, requests):
     observation = tool.get("observation")
     if isinstance(observation, dict) and "image" in observation:
         image = observation["image"]
-        if not isinstance(image, dict) or not image.get("data"):
+        if not isinstance(image, dict) or not (image.get("data") or image.get("image_ref")):
             return False
     last = next((r for r in reversed(requests) if r.get("role") != "auxiliary"), None)
     return bool(last and last.get("request_id") == tool.get("request_id") and last.get("ok")
@@ -150,7 +151,7 @@ def assess(plan, edge, requests, tools, fast, details):
             observation = tool.get("observation")
             if isinstance(observation, dict) and isinstance(observation.get("image"), dict):
                 feedback = by_id.get(tool.get("feedback_request"), {})
-                if not has_image(feedback.get("input", {}).get("messages", []), tool["receipt"]):
+                if not has_image(feedback.get("input", {}).get("messages", []), tool["receipt"], archived=True):
                     checks.append("visual_feedback")
                     break
     status = edge.get("error")
@@ -265,6 +266,8 @@ def seal(run, edge):
     for tool in run.tools:
         tool["feedback_status"] = ("linked" if tool["feedback_request"] else
                                    "no_next_request" if terminal_result(tool, run.requests) else "missing")
+    if run.w == "alfworld-visual":
+        result["png_count"] = archive_images(run)
     freeze_input(run, result)
     write_lines(resources / "light.jsonl", fast)
     write_lines(
@@ -314,6 +317,9 @@ def seal(run, edge):
     files = []
     for path in root.rglob("*"):
         if path.is_file():
+            if path.parent == root / "media" and path.suffix == ".png":
+                files.append(str(path.relative_to(root)))
+                continue  # Binary PNGs must never undergo text redaction.
             data = original = path.read_bytes()
             for token in secrets:
                 if token:
@@ -388,6 +394,8 @@ def check_run(path, plan, item):
         resources = root / "instances" / cfg["case"][0] / "resources"
         fast, details = lines(resources / "light.jsonl"), lines(resources / "processes.jsonl")
         req, tools = lines(root / "requests.jsonl"), lines(root / "tools.jsonl")
+        if "png_count" in item:
+            check_images(root, req, tools, item["png_count"])
         for a, b in zip(details, lines(root / "system.jsonl"), strict=True):
             if a["t_mono_ns"] != b["t_mono_ns"]:
                 return result

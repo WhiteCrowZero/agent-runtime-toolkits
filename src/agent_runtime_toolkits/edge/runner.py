@@ -259,9 +259,10 @@ def add_cli(commands):
     parser.add_argument("--timeout", type=float, help="User wall clock protection per case, seconds")
     parser.add_argument("--budget", type=float, help=SUPPRESS)
     parser.add_argument("--profile", choices=("light", "standard"), default="standard", help=SUPPRESS)
-    parser.add_argument("--output", type=Path, help="Remote batch label (default: edge local YYYYMMDD-HHMMSS, required for --resume)")
-    parser.add_argument("--resume", action="store_true",
-                        help="Recheck an existing fixed SSE batch and rerun only missing or failed cases")
+    parser.add_argument("--output", type=Path, help="Remote batch label (default: config filename without extension)")
+    parser.add_argument("--resume", action="store_true", help="Require an existing matching batch")
+    parser.add_argument("--limit", type=int, help="Dispatch at most N cases this invocation")
+    parser.add_argument("--retry-failed", action="store_true", help="Include failed or invalid attempts in the queue")
 
 
 def _resume(path, plan):
@@ -326,6 +327,8 @@ def main(args, argv=None):
     if getattr(args, "config", None):
         from ..remote.client import run as remote_run
         return remote_run(args, argv)
+    if getattr(args, "limit", None) is not None or getattr(args, "retry_failed", False):
+        raise ConfigError("Batch options require --config")
     args.task = args.task or [1]
     for limit in (args.timeout, args.budget):
         if limit is not None and (not math.isfinite(limit) or limit <= 0):

@@ -94,7 +94,7 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 # DEEPSEEK_API_KEY 沿用宿主机已有的密钥变量
 ```
 
-确认选择的变量存在且非空。密钥只保留在宿主机，不复制到 TOML、虚拟机或报告中。网关地址仍指向宿主机。真实运行时，宿主机 serve 增加 `--model real --live`，虚拟机 edge 增加 `--model real --live`。真实推理会产生费用，单题可多轮请求，`--timeout 300` 限制单题执行窗口为 300 秒，不限制费用。真实批次不支持 `--resume`，请换新输出名。
+确认选择的变量存在且非空。密钥只保留在宿主机，不复制到 TOML、虚拟机或报告中。网关地址仍指向宿主机。真实运行时，宿主机 serve 增加 `--model real --live`，虚拟机 edge 增加 `--model real --live`。真实推理会产生费用，单题可多轮请求，`--timeout 300` 限制单题执行窗口为 300 秒，不限制费用。真实批次默认按同名计划续跑。`--limit N` 限制本次派发数，详见[分批采集与断点续跑](edge-matrix.md#分批采集与断点续跑)。
 
 ## 4. 资源采集与模型追踪
 
@@ -136,7 +136,7 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 | `[deployment.edge]` | `spool` | `"runs/spool"` | 虚拟机上传暂存目录。上传失败时保留对应批次以便补传。 |
 | `[deployment.server]` | `workload_root` | `"../workloads"` | 宿主机 Workload 源码及任务环境根目录。 |
 | `[deployment.server]` | `shader_cache` | `".runtime/mesa"` | Mesa 图形着色器缓存路径。省略此键则不指定该缓存目录。 |
-| `[deployment.server]` | `output_root` | `"runs/run-all"` | 宿主机归档根目录。smoke 使用 `runs/server-smoke`。新批次默认以 Edge 本地时间 `YYYYMMDD-HHMMSS` 命名。搭配 `--output pi-01` 得到 `runs/run-all/pi-01`。 |
+| `[deployment.server]` | `output_root` | `"runs/run-all"` | 宿主机归档根目录。smoke 使用 `runs/server-smoke`。批次名默认为配置文件名去掉扩展名。搭配 `--output pi-01` 得到 `runs/run-all/pi-01`。 |
 
 ### 监听地址与端口
 

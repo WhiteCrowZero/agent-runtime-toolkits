@@ -49,11 +49,76 @@ class RemotePlan(unittest.TestCase):
         self.args = SimpleNamespace(model=None, live=False, config=config)
 
     def test_batch_label(self):
-        self.assertRegex(batch_label(None, False), r"^[0-9]{8}-[0-9]{6}$")
-        for resume in (False, True):
-            self.assertEqual(batch_label(Path("pi-01"), resume), "pi-01")
-        with self.assertRaisesRegex(ConfigError, "--output"):
-            batch_label(None, True)
+        self.assertEqual(batch_label(None, Path("configs/smoke-real.toml")), "smoke-real")
+        self.assertEqual(batch_label(Path("pi-01"), self.args.config), "pi-01")
+
+    @patch("agent_runtime_toolkits.remote.server.freeze",
+           side_effect=lambda root, base, workloads, env: synthetic_catalog(base))
+    def test_live_batches_restart(self, freeze):
+        from agent_runtime_toolkits.remote.server import Host, Run
+
+        self.args.model, self.args.live = "real", True
+        self.args.env_file = self.args.config.parent / ".env"
+        self.args.env_file.write_text("MODEL_API_KEY_ENV=TEST_KEY\nTEST_KEY=mock-secret\n"
+                                       "MODEL_NAME=mock-model\nMODEL_PROTOCOL=openai\n")
+
+        def restart():
+            with patch.dict(os.environ, {}, clear=True):
+                host = Host(self.args)
+            host.server["output_root"] = str(self.args.config.parent)
+            host.base["collection"]["server_metrics"] = False
+            return host
+
+        def next_item(host):
+            handler = SimpleNamespace(command="POST", path=f"/v1/batches/{host.batch}/next")
+            with patch.object(Run, "open", lambda run: dict(case=run.case)):
+                return host.control(handler, b"")
+
+        def finish(host, error=None):
+            run = host.run
+            run.requests = [dict(session_id=run.id, turn_id=1, request_id="one", end_ns=1, start_ns=0,
+                                 ok=True, estimated_usd=0, dropped_bytes=0, request_bytes=1, response_bytes=1)]
+            with patch.object(Run, "close"):
+                host.finish(dict(meter=dict(exit_code=0), error=error))
+
+        host = restart()
+        body = dict(base=host.cfg["base"], harness=["pi"], workload=["simuhome"],
+                    preview=False, label="batch", limit=1)
+        for invalid in (dict(limit=0), dict(resume=True), dict(retry_failed=True)):
+            with self.assertRaises(ConfigError):
+                host.start(dict(body, **invalid), continuation=True)
+        first = host.start(body, continuation=True)
+        self.assertEqual(first["scheduled"], 1)
+        self.assertTrue(next_item(host)["case"].startswith("000001"))
+        finish(host)
+        self.assertEqual(next_item(host)["pending"], 2)
+        # Simulate a crash between sealing the first archive and appending its index.
+        (host.path / "batch.jsonl").write_bytes(b'{"case":')
+        host = restart()
+        second = host.start(dict(body, limit=2), continuation=True)
+        self.assertEqual(second["batch_id"], first["batch_id"])
+        self.assertNotEqual(second["session_id"], first["session_id"])
+        self.assertEqual(second["completed"], 1)
+        self.assertTrue(next_item(host)["case"].startswith("000002"))
+        finish(host, "interrupted")
+        self.assertIsNone(host.batch)
+        host = restart()
+        with self.assertRaises(ConfigError):
+            host.start(dict(body, timeout_s=42), continuation=True)
+        host.start(dict(body, limit=2), continuation=True)
+        self.assertTrue(next_item(host)["case"].startswith("000002"))
+        finish(host, "model")
+        self.assertTrue(next_item(host)["case"].startswith("000003"))
+        finish(host)
+        self.assertEqual(next_item(host)["failed"], 1)
+        host = restart()
+        self.assertEqual(host.start(body, continuation=True)["scheduled"], 0)
+        self.assertTrue(next_item(host)["complete"])
+        host.start(dict(body, retry_failed=True), continuation=True)
+        self.assertTrue(next_item(host)["case"].startswith("000002"))
+        finish(host)
+        self.assertEqual(next_item(host)["completed"], 3)
+        self.assertEqual(restart().start(body, continuation=True)["scheduled"], 0)
 
     def test_complete_unique_and_secret_free(self):
         cfg = settings(self.args, server=True)

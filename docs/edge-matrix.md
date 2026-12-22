@@ -64,11 +64,29 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 
 `art edge --plan-only` 显示总数、各 Workload 的可执行数和阻塞数，另列去重后的 LLM 判分题数，每组最多列出五种原因及代表任务。指定任务 ID 时仅构建所选场景，共享索引仍按需读取。只有选择完整题集时才统计全部候选题，按 ID 选题不满足 `--require-all`。
 
-未指定 `--output` 时使用 A 当地时间，格式为 `YYYYMMDD-HHMMSS`。同名批次不会覆盖。固定模式可用同一选题和 `--output one --resume` 复核冻结计划并重跑缺项、执行失败或归档损坏项。单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认选 SimuHome 和 ALFWorld Visual 各一道题，六个 Harness 单轮共 12 项。详见[配置手册](remote-config.md)。
+### 分批采集与断点续跑
+
+A、B 两端更新到同一版本。真实和固定模式都默认续跑，未指定 `--output` 时使用配置文件名去掉最后一个扩展名作为批次名。例如 `configs/smoke-real.toml` 对应 `smoke-real`。旧版的时间戳目录和自定义目录需显式指定原名。首次运行自动创建批次。加 `--resume` 会要求原批次存在，可防止输错名字时新建实验。独立重复实验请使用新名字。
+
+```bash
+# A 端，B 端按原配置启动 serve。第一次最多派发 100 项
+.venv/bin/art edge --config configs/remote.toml --model real --live --output experiment-01 --limit 100
+# 下次最多再派发 200 项，重启后也可用
+.venv/bin/art edge --config configs/remote.toml --model real --live --output experiment-01 --resume --limit 200
+# 继续剩余项
+.venv/bin/art edge --config configs/remote.toml --model real --live --output experiment-01 --resume
+```
+
+- `--limit N` 限制本次派发数。一个 Harness、Workload、原生任务及 trial 的组合算一项，初始化失败也占一项。未指定时跑完剩余队列。单项可能多次调用模型，派发上限不能限制费用。
+- 保留 B 端整个批次目录。重启后启动原服务，在 A 端重复命令即可。选题、模型、采集配置等冻结计划必须相同。启动时显示总量、完成、失败、待派发和本次计划数。方括号表示原计划序号。
+- 归档复核通过且执行完成就跳过，包括评分为零、尚未评分或采集指标不完整的项。真实模式保留普通执行失败，使用 `--retry-failed` 才将失败项和损坏项与未执行项一起按原顺序派发。损坏项默认阻止真实模式启动。固定模式沿用自动重试。重试保留历史尝试，可能再次计费。
+- 采集中按一次 Ctrl+C，等待当前中断记录上传完成。中断项下次从该项开头执行。若突然断电，B 端尚未完成归档的请求可能再次计费。只有 A 端断线且 B 端仍有活动任务时，先尝试补传，或等租约到期再续跑。不要同时启动多个客户端操作同一批次。
+
+单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认选 SimuHome 和 ALFWorld Visual 各一道题，六个 Harness 单轮共 12 项。详见[配置手册](remote-config.md)。
 
 ## 费用和失败处理
 
-- Agent 模型在 B 参照 [.env.example](../.env.example) 配置。使用真实模型时 B 在 `serve` 后追加 `--model real --live`，A 在 `edge` 后追加 `--model real --live`。使用新输出标签。401、403、404 或首次成功前的 400 会暂停派发。真实模式不自动续跑。上传中断可在同一服务存活时用原配置及 `--upload-only runs/spool/对应目录` 补传。
+- Agent 模型在 B 参照 [.env.example](../.env.example) 配置。使用真实模型时 B 在 `serve` 后追加 `--model real --live`，A 在 `edge` 后追加 `--model real --live`。401、403、404 或首次成功前的 400 会暂停派发。修复配置后重启服务再续跑。上传中断可在同一服务存活时用原配置及 `--upload-only runs/spool/对应目录` 补传。
 - Agent、τ² 用户模拟器和 Judge 共用模型设置。固定 SSE 批次的用户和 Judge 均在本地返回固定结果。真实批次使用同一模型、地址和凭据，按各角色实际发出的请求计费。规则评分保持原样。
 - B 端 `evaluate` 从批次计划读取模式。真实批次需要模型评分时，与 `serve` 一样默认读取项目根目录的 `.env`，系统环境变量优先。可用 `--env-file 路径` 指定其他文件。新批次会核对模型名、协议和上游地址。旧批次缺少路由信息时只能核对模型名。请保留同一份凭据，归档不保存密钥。
 - SimuHome 保留三票机制，同一模型调用三次。τ² 只在需要语义判定或自然语言断言时使用 Judge。AssetOpsBench 原生入口拒绝同模型自评，工具集直接调用其评分器并标为 `self_judged`，不可当作官方独立评审结果。模拟 Judge 标为 `fixture`，仅验证流程。

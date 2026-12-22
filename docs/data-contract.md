@@ -1,6 +1,6 @@
 # Edge 实验数据契约 v7
 
-`plan.json` 冻结部署方式、任务顺序、批次 ID、task_set、seed、trial、题目标识和输入文件可用性、模型、路径、采集档、控制组和超时。每次尝试用独立 run_id。批次分母来自计划。活动索引为 `batch.jsonl`，固定响应续跑保留原索引和旧目录。v7 单独复核一批，不混算固定与真实模式。
+`plan.json` 冻结部署方式、任务顺序、批次 ID、task_set、seed、trial、题目标识和输入文件可用性、模型、路径、采集档、控制组和超时。每次尝试用独立 run_id。批次分母来自计划。活动索引为 `batch.jsonl`，固定和真实模式续跑均保留原批次 ID 与历史尝试。每次启动使用独立派发会话，派发上限不改变计划。归档已封存但索引追加中断时，从 manifest.json 和 result.json 恢复，修复前备份非空原索引。v7 单独复核一批，不混算固定与真实模式。
 
 `plan.json` 的 `mcp_clients` 记录每个 Harness 的客户端类型。Pi 为 `adapter`，其余五个为 `native`。
 
@@ -20,6 +20,16 @@
 | `tools.jsonl`、`remote/network.jsonl` | B 的调用、动作、结果、回执，工具 HTTP 及证据上传的应用层字节。整机网卡流量不能当作 Harness 字节 |
 
 `execution_status` 按原生进程、模型交互和环境协议判定。无工具回答或一次工具报错不会自动判整题失败。`collection_status`、`collection_complete` 和 `collection_issues` 表示采集质量。报告另列归档校验、评分、开销与正式测量资格。
+
+## ALFWorld 图片归档
+
+服务端在单题结束、采样停止并完成反馈关联后，将首帧和后续 PNG 原样写入单题目录的 `media/frame_000000.png` 等文件。文件按首次出现顺序编号，内容相同的画面共用文件。`result.json` 的 `png_count` 表示文件数。请求中的图片出现次数和顺序仍由每条消息的内容块表示。
+
+- 模型消息保留 `type=image_url` 和 `image_url.detail` 等选项，原 `image_url.url` 改为 `image_url.image_ref`。
+- 工具、任务及轨迹中的 MCP 图像保留 `type=image`，原 `data` 改为 `image_ref`。原生输入中若包含同类图片也采用相同规则。
+- `image_ref` 始终相对单题根目录。其同级字段 `mimeType` 为 `image/png`，`encoded_bytes` 为原 Base64 字符串字节数，不含 Data URL 前缀。引用文件列入清单。旧版内嵌图片归档可继续复核。
+
+模型和工具在运行时仍传输原始内容。流量、用量、时间和回执取自运行记录，不能使用归档后的 JSON 或 PNG 大小推算。
 
 ## 原生评测输入与独立评分
 
