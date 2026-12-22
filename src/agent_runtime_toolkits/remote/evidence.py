@@ -92,6 +92,21 @@ def chain(requests, tools):
         )
 
 
+def terminal_result(tool, requests):
+    """A recorded last action needs no feedback if the agent made no further request."""
+    if not (tool.get("tool_call_id") and tool.get("receipt") and tool.get("invocation_id")
+            and tool.get("result_bytes") and ("observation" in tool or tool.get("error") or tool.get("fatal"))):
+        return False
+    observation = tool.get("observation")
+    if isinstance(observation, dict) and "image" in observation:
+        image = observation["image"]
+        if not isinstance(image, dict) or not image.get("data"):
+            return False
+    last = next((r for r in reversed(requests) if r.get("role") != "auxiliary"), None)
+    return bool(last and last.get("request_id") == tool.get("request_id") and last.get("ok")
+                and last.get("start_ns", 0) <= tool.get("start_ns", -1) <= tool.get("end_ns", -2))
+
+
 def assess(plan, edge, requests, tools, fast, details):
     scope, meter = edge.get("scope", {}), edge.get("meter", {})
     end = scope.get("end", {})
@@ -120,12 +135,18 @@ def assess(plan, edge, requests, tools, fast, details):
         checks.append("observer")
     if not requests or not all(r.get("input") and not r["dropped_bytes"] for r in requests):
         checks.append("trace")
-    linked = all(t.get("tool_call_id") and t.get("feedback_request") for t in tools)
+    # Legacy v7 batches recorded the old, stricter rule. Preserve their original review.
+    allow_tail = plan.get("terminal_feedback", True)
+    linked = all(t.get("tool_call_id") and (t.get("feedback_request") or
+                                         (allow_tail and terminal_result(t, requests)))
+                 for t in tools)
     if not linked:
         checks.append("feedback")
     if tools and plan["model_trace"].get("gateway_capture"):
         by_id = {r["request_id"]: r for r in requests}
         for tool in tools:
+            if allow_tail and not tool.get("feedback_request") and terminal_result(tool, requests):
+                continue
             observation = tool.get("observation")
             if isinstance(observation, dict) and isinstance(observation.get("image"), dict):
                 feedback = by_id.get(tool.get("feedback_request"), {})
@@ -158,6 +179,12 @@ def assess(plan, edge, requests, tools, fast, details):
 def freeze_input(run, result):
     from .server import agent_trace
 
+    answer = agent_trace(run.requests)["answer"]
+    result["termination_reason"] = (
+        getattr(run, "termination_reason", None)
+        or (result["status"] if result["status"] != "ok" else None)
+        or ("agent_answer" if answer else "agent_exit")
+    )
     folder = run.folder / "workload"
     (folder / "native").mkdir(parents=True, exist_ok=True)
     final = run.final
@@ -169,7 +196,8 @@ def freeze_input(run, result):
         encode(
             dict(
                 history=final.get("history", []),
-                answer=agent_trace(run.requests)["answer"],
+                answer=answer,
+                termination_reason=result["termination_reason"],
                 start_ns=final.get("start_ns"),
                 end_ns=final.get("end_ns"),
             )
@@ -234,6 +262,9 @@ def seal(run, edge):
         run_id=run.id,
         **assess(run.plan, edge, run.requests, run.tools, fast, details),
     )
+    for tool in run.tools:
+        tool["feedback_status"] = ("linked" if tool["feedback_request"] else
+                                   "no_next_request" if terminal_result(tool, run.requests) else "missing")
     freeze_input(run, result)
     write_lines(resources / "light.jsonl", fast)
     write_lines(
@@ -256,7 +287,7 @@ def seal(run, edge):
         [
             {
                 k: t.get(k)
-                for k in ("request_id", "tool_call_id", "invocation_id", "receipt", "feedback_request")
+                for k in ("request_id", "tool_call_id", "invocation_id", "receipt", "feedback_request", "feedback_status")
             }
             for t in run.tools
         ],
@@ -391,7 +422,7 @@ def check_run(path, plan, item):
                 for a, b in itertools.pairwise(fast)
             ):
                 return result
-        computed = assess(plan, edge, req, tools, fast, details)
+        computed = assess(dict(plan, terminal_feedback="termination_reason" in item), edge, req, tools, fast, details)
         if any(item[k] != value for k, value in computed.items()):
             return result
         scope = edge.get("scope", {})

@@ -65,6 +65,8 @@ class Session:
         except (ValueError, KeyError, TypeError) as exc:
             result = dict(ok=False, error=str(exc)[:512])
         result.update(done=self.done, start_ns=start, end_ns=time.monotonic_ns())
+        if self.done:
+            result["termination_reason"] = getattr(self, "termination_reason", "environment")
         self.history.append(dict(action=action, **result))
         return result
 

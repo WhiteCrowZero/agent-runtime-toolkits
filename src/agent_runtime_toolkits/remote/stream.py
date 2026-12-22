@@ -115,7 +115,37 @@ def has_image(messages, receipt=None):
     return False
 
 
+def local_stop(handler, run, body):
+    """Complete the SDK protocol locally. Never submit or meter a synthetic model turn."""
+    if auxiliary(run, body):
+        return fixture(handler, run, body)
+    chunks = list(fixed(body, "", True))
+    chunks[-1]["usage"] = dict(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    raw = b"".join(b"data: " + encode(c) + b"\n\n" for c in chunks) + b"data: [DONE]\n\n"
+    return handler.reply(raw, kind="text/event-stream")
+
+
+def restore_description(run, body):
+    # Only restore this session's own workload spec, retaining the native provenance wrapper.
+    if run.h != "zeroclaw" or not getattr(run, "description", None):
+        return False
+    for tool in body.get("tools", []):
+        fn = tool.get("function", {})
+        if fn.get("name") == "edge__workload":
+            desc = fn.get("description", "")
+            if run.description in desc:
+                return False
+            wrapper = re.fullmatch(r"(<mcp-tool-description [^>]+>).*?(</mcp-tool-description>)", desc, re.S)
+            fn["description"] = (wrapper[1] + run.description + wrapper[2]) if wrapper else run.description
+            return True
+    return False
+
+
 def relay(handler, run, raw, body):
+    if getattr(run, "termination_reason", None):
+        return local_stop(handler, run, body)
+    if restore_description(run, body):
+        raw = encode(body)
     model, _ = run.host.provider
     plain = auxiliary(run, body)
     if (not plain and body.get("stream") is not True) or body.get("model") != run.plan["model"]:

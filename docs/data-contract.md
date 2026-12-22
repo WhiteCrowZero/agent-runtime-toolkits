@@ -51,3 +51,9 @@
 - SimuHome 通过注册表指定 evaluate。qt2 和 qt4 的 feasible 使用活动 client，其他分支冻结 episode、终态、工具与策略产物。原生 aggregate_results_for_dir 按组汇总。
 - τ² 将外部动作交给文本 Orchestrator，保存 Task、SimulationRun、TextRunConfig。离线 evaluate_simulation 使用 ALL、strict_replay 和原生 communicate_scoring。分域使用 compute_metrics，不生成官方多语言 benchmark frame 成绩。
 - AssetOpsBench 由 load_scenarios 解析题面与评分方式，规则题用 PersistedTrajectory 调用 Evaluator.evaluate。模型题直接使用 LLMJudgeScorer，真实批次标记 self_judged。两者均核对 ScenarioResult，保留 EvalReport。分组调用 build_report。
+
+## 终止与末轮反馈
+
+新批次的 `result.json`、索引和 `workload/episode.json` 保存 `termination_reason`，详细报告显示终止原因。ALFWorld 的 `step_limit` 代表耗尽环境步数，`environment` 代表环境原生结束，成功看原生 `won` 和评分。自然回答与无回答退出分别标为 `agent_answer` 和 `agent_exit`。环境结束后网关只在本地应答 SDK 的收尾请求，不再转发模型或执行新动作，不伪造模型用量。
+
+`tools.jsonl` 和 `links.jsonl` 中的 `feedback_status` 为 `linked`、`no_next_request` 或 `missing`。最后一次有效 Agent 请求发起的调用已有结果、回执及关联且没有下一轮时，允许 `feedback_request=null`，标记为 `no_next_request`，不计为丢失。存在下一轮时仍检查回执及视觉图片。旧归档复核沿用写入时的规则。

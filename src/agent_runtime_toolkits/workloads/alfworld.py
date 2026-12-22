@@ -124,11 +124,13 @@ class Session(Base):
         self.env.step(action)
         value = self.observe(action)
         self.done = self.steps[-1]["done"] or len(self.steps) - 1 >= self.limit
+        if self.done:
+            self.termination_reason = "environment" if self.steps[-1]["done"] else "step_limit"
         return value
 
     def finalize(self, trace):
         rows = self.steps[1:]
-        reason = "environment" if self.steps[-1]["done"] else "step_limit" if self.done else "agent_exit"
+        reason = getattr(self, "termination_reason", "agent_exit")
         online = (
             reduce_games([(self.task, rows)])
             if rows

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+CLAW_TOOL_ITERATIONS = 999
 DSH_PROFILE = "sdk-minimal"
 
 
@@ -60,6 +61,9 @@ risk_profile = "edge"
 runtime_profile = "edge"
 mcp_bundles = ["edge"]
 
+[runtime_profiles.edge]
+max_tool_iterations = {CLAW_TOOL_ITERATIONS}
+
 [runtime_profiles.edge.context_compression]
 enabled = true
 
@@ -95,7 +99,8 @@ def pico(source, home, cfg, env):
                  api_base=cfg["url"] + "/v1", streaming=stream)
     server = dict(enabled=True, type="http", url=cfg.get("tool_url", cfg["url"]) + "/mcp", deferred=False)
     settings = dict(version=3, model_list=[model], channel_list=dict(pico=channel),
-                    agents=dict(defaults=dict(model_name="edge", workspace=str(home / "workspace"))),
+                    agents=dict(defaults=dict(model_name="edge", max_tool_iterations=CLAW_TOOL_ITERATIONS,
+                                              workspace=str(home / "workspace"))),
                     gateway=dict(host="127.0.0.1", port=port), heartbeat=dict(enabled=False),
                     tools=dict(exec=dict(enabled=False), mcp=dict(enabled=True, servers=dict(edge=server))))
     if "tool_url" in cfg:

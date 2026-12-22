@@ -54,6 +54,8 @@ def print_report(report, details, page):
         if run == "ok" and not row.get("collection_complete"):
             run = "incomplete"
         line(row["harness"], row["workload"], f"{row['trial']} / {row['task_id']}", run, row["evaluation_status"])
+        if details and row.get("termination_reason"):
+            print("  终止原因", row["termination_reason"])
     if pages > 1:
         hint = f"  下一页 --page {page + 1}" if page < pages else ""
         print(f"第 {page}/{pages} 页，共 {len(rows)} 项{hint}")

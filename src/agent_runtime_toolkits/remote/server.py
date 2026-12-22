@@ -27,6 +27,7 @@ from .scenes import Worker, freeze
 class Run:
     def __init__(self, host, case):
         self.host, self.case, self.plan = host, case, host.plan
+        self.termination_reason = None
         self.prompt = self.initial_image = None
         self.id = uuid4().hex
         self.h, self.w, self.n = self.plan["cases"][case]
@@ -60,6 +61,7 @@ class Run:
             self.host.service_key,
             timeout=165,
         )
+        self.description = lease["description"]
         self.action = lease["fixture"]
         self.prompt = lease["prompt"]
         self.initial_image = lease["image"]
@@ -153,7 +155,7 @@ class Session:
         self.tmp = tempfile.TemporaryDirectory()
         index = body["index"]
         scene = host.plan["scenes"][f"{role}/{index}"]
-        run = host.run
+        self.run = run = host.run
         context = dict(
             scene=scene,
             run_id=self.id,
@@ -187,7 +189,15 @@ class Session:
             if previous != action:
                 raise ValueError("Conflicting invocation ID")
             return response
+        if self.tools and self.tools[-1].get("done"):
+            return dict(ok=False, done=True, error="Episode already ended",
+                        termination_reason=self.run.termination_reason)
         result = self.worker.exchange(op="step", action=action)
+        if result.get("done") or result.get("fatal"):
+            result["done"] = True
+            self.run.termination_reason = result.setdefault(
+                "termination_reason", "environment_error" if result.get("fatal") else "environment"
+            )
         receipt = uuid4().hex
         data = dict(receipt=receipt, **result)
         self.tools.append(

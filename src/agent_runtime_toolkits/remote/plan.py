@@ -16,7 +16,7 @@ import psutil
 from ..config import ConfigError
 from ..edge.gateway import encode
 from ..edge.model import _dotenv, load_model
-from ..edge.native import dsh_settings
+from ..edge.native import CLAW_TOOL_ITERATIONS, dsh_settings
 from ..edge.runner import HARNESSES, WORKLOADS
 
 
@@ -194,6 +194,7 @@ def plan(base, body, *, model_protocol="openai"):
     frozen = dict(
         base,
         cases=cases,
+        max_tool_iterations={h: CLAW_TOOL_ITERATIONS for h in hs if h in ("zeroclaw", "picoclaw")},
         mcp_clients={h: "adapter" if h == "pi" else "native" for h in hs},
         count=len(cases),
         trials_by_case=trials,
