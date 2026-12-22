@@ -18,8 +18,8 @@ from ..edge.gateway import encode
 from ..edge.model import MAX_RETRIES, _dotenv, load_model
 from ..edge.native import CLAW_TOOL_ITERATIONS, dsh_settings
 from ..edge.runner import HARNESSES, WORKLOADS
-
-IDLE_TIMEOUT_SECONDS = 600
+from ..workloads.alfworld import ENVIRONMENT_STEPS
+from .comparison import IDLE_TIMEOUT_SECONDS, read_comparison
 
 
 def selected(values, available):
@@ -136,6 +136,8 @@ def settings(args, *, server=False):
     }
     if "alfworld-visual" in ws:
         visual = cfg["workloads"]["alfworld-visual"]
+        cfg["base"]["alfworld_observation"] = dict(frames=1, history="native_text",
+                                                   environment_steps=ENVIRONMENT_STEPS)
         relations = visual.get("use_gt_relations", False)
         if type(relations) is not bool:
             raise ConfigError("Require boolean use_gt_relations")
@@ -149,7 +151,17 @@ def settings(args, *, server=False):
             options["carrying_horizon"] = angle
         if options:
             cfg["base"]["alfworld_oracle"] = options
-    if "zeroclaw_context_window" in model:
+    if "comparison_file" in exp:
+        comparison = read_comparison(exp["comparison_file"])
+        if any(key in comparison or key == "zeroclaw_context_window" for key in model):
+            raise ConfigError("Set controlled generation parameters only in experiment.comparison_file")
+        for key, target in (("context_capacity", "context_window"), ("output_capacity", "max_output_tokens")):
+            if key in model and (type(model[key]) is not int or model[key] < comparison[target]):
+                raise ConfigError(f"Model {key} below the controlled budget")
+        if calibration or trace["retry_owner"] != "gateway" or trace["max_extra_attempts"] != MAX_RETRIES:
+            raise ConfigError("Controlled benchmarks require Gateway capture and the shared retry policy")
+        cfg["base"]["comparison"] = comparison
+    elif "zeroclaw_context_window" in model:
         window = model["zeroclaw_context_window"]
         if type(window) is not int or window < 1:
             raise ConfigError("Require positive integer zeroclaw_context_window")
@@ -226,8 +238,13 @@ def plan(base, body, *, model_protocol="openai"):
         timeout_s=body.get("timeout_s"),
         selection={"harness": hs, "workload": ws, "task": body.get("task")},
     )
+    comparison = base.get("comparison")
+    if comparison:
+        frozen["max_tool_iterations"] = {h: comparison["max_tool_iterations"] for h in hs}
     if "dsh" in hs:
         frozen["dsh"] = dsh_settings(model_protocol)
+        if comparison:
+            frozen["dsh"]["reasoning_effort"] = comparison["reasoning_effort"]
     if idle:
         frozen["idle_seconds"] = idle
     return frozen
@@ -236,6 +253,8 @@ def plan(base, body, *, model_protocol="openai"):
 def preview_summary(plan):
     """Coverage checks are workload-wide. Count trials and merge repeated blockers."""
     summary = {k: plan[k] for k in ("count", "executable", "blocked")}
+    if "comparison" in plan:
+        summary["comparison"] = plan["comparison"]
     summary["harnesses"] = len(plan["selection"]["harness"])
     summary["workloads"] = {}
     for name in plan["selection"]["workload"]:

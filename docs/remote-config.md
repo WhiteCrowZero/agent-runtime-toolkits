@@ -2,7 +2,7 @@
 
 [全量配置](../configs/remote.toml) · [Smoke 配置](../configs/smoke.toml) · [两端启动指南](edge-matrix.md) · [采集数据字段](data-contract.md)
 
-两端使用同一份实验配置。下表以 `remote.toml` 为主。当前 `smoke.toml` 选择六个 Harness，分别跑一道 SimuHome 文本题和一道 ALFWorld 视觉题，默认共 12 项。直接运行见第 6 节。
+两端使用同一份实验配置。下表以 `remote.toml` 为主。当前 `smoke.toml` 选择六个 Harness，分别跑一道 SimuHome、ALFWorld 和 AssetOpsBench 题，默认共 18 项。直接运行见第 6 节。
 
 **只换本次实验的对象或题号，直接用命令行。** 长期改变实验范围、采样频率或网络拓扑时，再改 TOML。更换供应商、模型 ID 或密钥时，通常只改宿主机的 `.env`。
 
@@ -22,6 +22,7 @@
 | 字段 | 当前值 | 作用与可选值 |
 |---|---|---|
 | `mode` | `"benchmark"` | 当前唯一支持的实验模式。模拟和真实批次都用此值。 |
+| `comparison_file` | [configs/controlled.toml](../configs/controlled.toml) | 六个 Harness 共用的预算和生成参数，见[受控对比组](edge-matrix.md#受控对比组)。 |
 | `trials` | `1` | 每个 Harness 对每道题重复执行的次数，取正整数。 |
 | `seed` | `42` | 整数。每轮复用相同的种子，只有轮次编号递增。 |
 | `deployment` | `"vm_host"` | 虚拟机与宿主机。另有 `"local_http"` 同机 HTTP、`"physical_remote"` 独立物理机。切换部署类型时还需配置实际服务地址。 |
@@ -62,7 +63,7 @@ seed = 42
 
 | 所属节 | 字段 | 当前值与修改规则 |
 |---|---|---|
-| 两者 | `vision` | fixture 在两份配置中均为 `true`。real 在 remote 中为 `false`，在 smoke 中为 `true`。视觉任务要求此项为 `true`，真实模型还需实际支持图片输入。 |
+| 两者 | `vision` | 两份配置的 fixture 和 real 均为 `true`。视觉任务要求此项为 `true`，真实模型还需实际支持图片输入。 |
 | 两者 | `mode` | fixture 用 `"fixed_sse"`，返回预设流式响应。real 用 `"live"`，发起真实推理。模式必须与两端的 `--live` 一致。 |
 | 两者 | `gateway_url` | `"http://192.168.136.1:18500/v1"`。Harness 访问的网关地址，必须以 `/v1` 结尾。改网段时两节都改。 |
 | fixture | `fixture_url` | `"http://192.168.136.1:18501/v1"`。固定响应服务地址，直连校准时使用。保留 `/v1`。 |

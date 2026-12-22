@@ -6,6 +6,7 @@ import math
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,8 @@ from ..edge.delegation import delegate, parent_for
 from ..edge.gateway import encode
 from ..edge.runner import HERE, environment, harness
 from .calibration import configure
-from .plan import IDLE_TIMEOUT_SECONDS, node, request, settings, validate_url
+from .comparison import check_installation
+from .plan import IDLE_TIMEOUT_SECONDS, node, request, selected, settings, validate_url
 
 
 def script(path, cwd, env, command, stdin="/dev/null"):
@@ -29,6 +31,34 @@ def script(path, cwd, env, command, stdin="/dev/null"):
     )
 
 
+def start_frames(state, cfg):
+    helper = Path(__file__).with_name("frame_bridge.py")
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-S", helper, str(os.getpid())], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, start_new_session=True,
+    )
+    state["frame_pid"] = proc.pid
+    with proc.stdin, proc.stdout:
+        proc.stdin.write(encode(dict(url=cfg["url"], tool_url=cfg["tool_url"], image=cfg.pop("image"),
+                                     timeout=IDLE_TIMEOUT_SECONDS, observer=state.get("observer"))))
+        proc.stdin.close()
+        url = proc.stdout.readline().decode().strip()
+    if not url.startswith("http://127.0.0.1:"):
+        raise ConfigError("ALFWorld frame bridge failed to start")
+    cfg["url"] = cfg["tool_url"] = url
+
+
+def stop_frames(state):
+    pid = state.pop("frame_pid", None)
+    if pid:
+        try:
+            if not os.waitpid(pid, os.WNOHANG)[0]:
+                os.kill(pid, signal.SIGTERM)
+                os.waitpid(pid, 0)
+        except (ChildProcessError, ProcessLookupError):
+            pass
+
+
 def launch(state, item):
     folder = Path(state["folder"])
     home = folder / "home"
@@ -36,6 +66,17 @@ def launch(state, item):
     name, cfg = item["harness"], item["cfg"]
     sdk = Path(state["root"]) / name
     env = environment(home)
+    if state.get("node_bin"):
+        env["PATH"] = str(Path(state["node_bin"]).parent) + os.pathsep + env["PATH"]
+    parent = state["parent"]
+    if parent:
+        observer = Path(parent) / ("art-observer-" + state["id"])
+        observer.mkdir()
+        state["observer"] = str(observer)
+        state["original"] = "/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().split("::")[1]
+        state["observer_start"] = counters(Path(state["observer"]))
+    if cfg.get("current_frame"):
+        start_frames(state, cfg)
     cmd = harness(name, sdk, home, cfg, env)
     stdin = "/dev/null"
     if name == "zeroclaw":
@@ -53,19 +94,12 @@ def launch(state, item):
     script(folder / "agent.sh", home if name in ("zeroclaw", "dsh") else sdk, env, cmd, stdin)
     state["node"] = node()
     state["harness"] = name
-    artifact = Path(cmd[0]) if Path(cmd[0]).is_absolute() else Path(shutil.which(cmd[0]))
+    artifact = Path(cmd[0]) if Path(cmd[0]).is_absolute() else Path(shutil.which(cmd[0], path=env["PATH"]))
     state["runtime"] = {"path": str(artifact)}
     coll = state["collection"]
-    parent = state["parent"]
     scope = ResourceScope({"parent": parent} if parent else None)
     scope.wrap(cmd)
     state["scope"] = scope.report
-    if parent:
-        observer = Path(parent) / ("art-observer-" + state["id"])
-        observer.mkdir()
-        state["observer"] = str(observer)
-        state["original"] = "/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().split("::")[1]
-        state["observer_start"] = counters(Path(state["observer"]))
     (folder / "state.json").write_bytes(encode({k: v for k, v in state.items() if k != "key"}))
     fast = coll["harness_interval_ms"] if coll["edge_profile"] != "off" else 0
     slow = coll["detail_interval_ms"] if coll["edge_profile"] == "full" else 0
@@ -196,6 +230,12 @@ def advance(state):
                 validate_url(item["cfg"][route], state["experiment"], True)
             launch(state, item)
         except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
+            stop_frames(state)
+            if state.get("observer"):
+                try:
+                    Path(state["observer"]).rmdir()
+                except OSError:
+                    pass
             os.chdir(state["cwd"])
             upload(state, {"run_id": state["id"], "error": "launch:" + type(exc).__name__})
 
@@ -232,6 +272,15 @@ def run(args, argv):
     ):
         raise ConfigError("Use TOML collection settings, positive timeout and no v5 budget")
     resolved = configure(cfg["base"], args.control)
+    node_bin = None
+    if "comparison" in resolved:
+        if args.harness == []:
+            raise ConfigError("Empty Harness selection")
+        names = selected(args.harness or "all", resolved["harnesses"])
+        node_bin = check_installation(Path(cfg["deployment"]["edge"]["harness_root"]).resolve(), names)
+        if node_bin:
+            print("Node:", node_bin, flush=True)
+        print("Controlled:", json.dumps(resolved["comparison"], sort_keys=True), flush=True)
     url = exp["control_url"]
     body = {
         "base": cfg["base"],
@@ -287,6 +336,7 @@ def run(args, argv):
     return advance(
         {
             "batch": start["session_id"],
+            "node_bin": node_bin,
             "url": url,
             "key": cfg["control_key"],
             "experiment": exp,
@@ -322,6 +372,7 @@ if __name__ == "__main__":
     state["key"] = Path(state["experiment"]["control_key_file"]).read_text().strip()
     if sys.argv[1:] == ["--check-idle"]:
         sys.exit(check_idle(state))
+    stop_frames(state)
     try:
         evidence = collect(state)
     except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:

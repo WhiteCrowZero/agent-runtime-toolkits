@@ -12,6 +12,7 @@ from uuid import uuid4
 from ..config import ConfigError
 from ..edge.gateway import encode, fixed
 from ..edge.model import MAX_RETRIES
+from .comparison import check_decision, normalize, verify_frame
 
 
 class Events:
@@ -209,7 +210,11 @@ def relay(handler, run, raw, body):
     if getattr(run, "termination_reason", None):
         return local_stop(handler, run, body)
     received_bytes = len(raw)
-    if restore_description(run, body):
+    changed = restore_description(run, body)
+    if "comparison" in run.plan:
+        normalize(body, run.plan)
+        changed = True
+    if changed:
         raw = encode(body)
     model, _ = run.host.provider
     plain = auxiliary(run, body)
@@ -223,7 +228,11 @@ def relay(handler, run, raw, body):
             thinking = body.get("thinking")
             if not isinstance(thinking, dict) or thinking.get("type") != "enabled":
                 raise ConfigError("DSH thinking must be enabled")
-    if getattr(run, "initial_image", None) and not run.requests:
+    if getattr(run, "current_frame", None) and not plain:
+        if not verify_frame(body, run.current_frame, run.frame_receipt):
+            run.failure = run.termination_reason = "visual_mismatch"
+            return local_stop(handler, run, body)
+    elif not plain and getattr(run, "initial_image", None) and not run.requests:
         if not has_image(body["messages"]):
             raise ValueError("Initial visual observation was not transmitted")
     if any(token.encode() in raw for token in (run.model, run.tool, run.fixture, run.host.key)):
@@ -237,6 +246,10 @@ def relay(handler, run, raw, body):
     limit = 1 + MAX_RETRIES
     if first > limit:
         return handler.reply({"error": "attempt limit"}, 400)
+    if "comparison" in run.plan and not plain and not retry:
+        if reason := check_decision(run):
+            run.failure = run.termination_reason = reason
+            return local_stop(handler, run, body)
     for attempt in range(first, limit + 1):
         if attempt > first:
             sleep(0.5 * 2 ** (attempt - 2))
@@ -267,6 +280,10 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         "schema_bytes": len(encode(body.get("tools", []))),
         "messages": len(body["messages"]),
     }
+    if "comparison" in run.plan and not plain:
+        row["decision"] = run.decisions
+    if getattr(run, "current_frame", None) and not plain:
+        row["frame_receipt"] = run.frame_receipt
     run.failed_payload = None
     run.last_progress = now() / 1e9
     run.requests.append(row)
@@ -395,6 +412,13 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
             run.failed_payload = raw
         run.host.any_success |= row["ok"]
         usage = row.get("usage") or {}
+        if "comparison" in run.plan and model and row["ok"]:
+            cfg = run.plan["comparison"]
+            # Exact provider token counts are available only after the response.
+            if (usage.get("prompt_tokens", 0) or 0) > cfg["context_window"] - cfg["max_output_tokens"]:
+                run.failure = run.termination_reason = "context_budget_exceeded"
+            elif (usage.get("completion_tokens", 0) or 0) > cfg["max_output_tokens"]:
+                run.failure = run.termination_reason = "output_budget_exceeded"
         row["usage_source"] = ("provider" if model else "fixture") if usage else "missing"
         row["estimated_usd"] = None
         if model and all(type(usage.get(k)) is int for k in ("prompt_tokens", "completion_tokens")):

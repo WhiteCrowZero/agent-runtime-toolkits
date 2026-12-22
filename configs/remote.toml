@@ -1,4 +1,5 @@
 [experiment]
+comparison_file = "configs/controlled.toml"
 mode = "benchmark"
 trials = 1
 seed = 42
@@ -23,7 +24,7 @@ fixture_url = "http://192.168.136.1:18501/v1"
 # 真实模型配置
 [models.real]
 mode = "live"
-vision = false
+vision = true
 gateway_url = "http://192.168.136.1:18500/v1"
 protocol_env = "MODEL_PROTOCOL"
 name_env = "MODEL_NAME"
@@ -42,6 +43,8 @@ base_url = "http://192.168.136.1:18102"
 tasks = "all"
 [workloads.alfworld-visual]
 task_set = "visual_eval"
+use_gt_relations = true
+carrying_horizon = 45
 evaluation = "native"
 base_url = "http://192.168.136.1:18103"
 tasks = "all"

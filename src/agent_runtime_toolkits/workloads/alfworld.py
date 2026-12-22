@@ -13,6 +13,7 @@ SETS = ("visual_eval",)
 ENTRY = "AlfredThorEnv.Thor.get_results + evaluate_vision_dagger"
 AGGREGATE_ENTRY = "alfworld.agents.eval.evaluate_vision_dagger.evaluate_vision_dagger"
 REQUIRES = {"image"}
+ENVIRONMENT_STEPS = 50
 TYPES = {
     "pick_and_place_simple",
     "look_at_obj_in_light",
@@ -117,6 +118,8 @@ class Session(Base):
         np.random.seed(self.ctx["seed"])
         self.config = yaml.safe_load(Path("configs/base_config.yaml").read_bytes())
         self.limit = self.config["dagger"]["training"]["max_nb_steps_per_episode"]
+        if self.limit != ENVIRONMENT_STEPS:
+            raise RuntimeError("Expected the native 50-step ALFWorld episode limit")
         self.env = AlfredThorEnv.Thor(None, train_eval=self.scene["mode"])
         self.env.init_env(self.config)
         self.stack.callback(self.env.env.stop)

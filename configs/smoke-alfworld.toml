@@ -1,4 +1,5 @@
 [experiment]
+comparison_file = "configs/controlled.toml"
 mode = "benchmark"
 trials = 1
 seed = 42
@@ -16,7 +17,6 @@ order = "serial"
 # 真实模型配置
 [models.real]
 mode = "live"
-zeroclaw_context_window = 131072
 vision = true
 gateway_url = "http://192.168.136.1:18500/v1"
 protocol_env = "MODEL_PROTOCOL"

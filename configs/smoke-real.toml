@@ -1,4 +1,5 @@
 [experiment]
+comparison_file = "configs/controlled.toml"
 mode = "benchmark"
 trials = 1
 seed = 42
@@ -35,6 +36,8 @@ base_url = "http://192.168.136.1:18102"
 tasks = ["retail/5"]
 [workloads.alfworld-visual]
 task_set = "visual_eval"
+use_gt_relations = true
+carrying_horizon = 45
 evaluation = "native"
 base_url = "http://192.168.136.1:18103"
 tasks = ["valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790"]

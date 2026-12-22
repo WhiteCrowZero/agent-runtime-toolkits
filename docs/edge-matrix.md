@@ -39,6 +39,16 @@ echo 0 > "$ART_CGROUP_PARENT/observer/cgroup.procs"
 echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 ```
 
+## 受控对比组
+
+仓库内四份实验清单通过 `experiment.comparison_file` 共同读取 [controlled.toml](../configs/controlled.toml)。两端从项目根目录启动，保持清单与公共文件一致。修改后重启 B 的 serve 并使用新 `--output`。旧计划和新计划不能混跑。
+
+- 统一窗口 131072 token，其中预留输出 16384。温度 0、top_p 1、推理强度 high。Gateway 统一 Agent 请求参数。各 Harness 的原生系统提示、推理历史和文本压缩策略保留。
+- 每题最多 999 轮 Agent 决策，ALFWorld 另设 64 轮兜底，原生环境仍在成功或 50 个动作后结束。一次决策可有多个工具调用。重试和 OpenHands 摘要不占决策轮次。
+- ALFWorld 固定使用当前一张图和文本历史。A 的观察组运行单帧转发进程，B 在转发前核对当前回执及图像。采集结果中的 Harness 资源不含该进程，端到端时间包含转发开销。详见[实验方法](experiment-method.md)。
+- `--plan-only` 与正式派发前检查公共参数、所选 Harness 入口文件、运行时和两端设置。A 优先选用 PATH 中的兼容 Node，否则检查 NVM 下的 24.x。B 继续检查视觉声明、数据、Unity 和 DISPLAY。预检不请求模型，无法证明端点会接受或执行每个采样参数。
+- `models.real.context_capacity` 和 `output_capacity` 可填写已确认的端点容量。声明不足会在启动前报错。未声明时只检查实验预算本身。模型返回用量后，输入超过 114688 或输出超过 16384 的任务标记失败，不再转发新请求。没有用量时无法复核实际 token 数。
+
 ## 计划与运行
 
 两端配置都使用 `experiment.mode = "benchmark"`。默认 `trials = 1`，各轮复用指定的 `seed`，只有 trial 编号递增。SimuHome 初态使用原生 episode 内的 seed。每个任务的具体限制由原生协议及显式运行参数决定。
@@ -47,7 +57,7 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 |---|---|---|
 | SimuHome | `snapshot` | 加载 `data/benchmark/*.json`。每题独立启动本地模拟器，使用上游工具。未配置付费向量检索，工具列表不含 get_cluster_doc |
 | τ²-Bench | `three_domain_test`、`text_nontrain` | 英文半双工。后者含三域 test、telecom 非训练扩展、banking_knowledge 和 intake scaffolded。用户模拟器跟随 Agent 的模型配置 |
-| ALFWorld Visual | `visual_eval` | valid_seen、valid_unseen 视觉筛选。六个 Harness 均已接入视觉输入，需要支持图片的模型、X11 及本地 Unity。真实模型确认支持图片后，两端均设 `models.real.vision = true` |
+| ALFWorld Visual | `visual_eval` | valid_seen、valid_unseen 视觉筛选。六个 Harness 均已接入视觉输入，需要支持图片的模型、X11 及本地 Unity。当前清单声明 `models.real.vision = true`，换模型时需核对实际能力 |
 | AssetOpsBench | `suite_all`、`suite_open` | B 需 Docker 和本机已有的 `couchdb:3.5`。每题临时创建独立数据库，使用上游加载器、只读工单、IoT 和部分 TSFM 工具。完整包另行提供，公开三题只用于接入验证 |
 
 ```bash
@@ -123,4 +133,4 @@ B 端创建会话的 HTTP 超时为 165 秒，A 端领取任务等待 180 秒。
 
 远程六个 Harness 默认连续 600 秒没有模型请求、有效响应数据或工具执行进展时终止。A 在可能超时时向 B 查询剩余时间，查询本身不续期。B 额外保留 60 秒接收归档。校准等待单独扣除。默认不限制整题时长，显式 `--timeout` 仍生效。
 
-`configs/smoke-alfworld.toml` 在模型配置中指定 `zeroclaw_context_window = 131072`，这是本次测试的客户端窗口设置。更换模型时按实际能力调整。该清单还开启 Oracle 的 `use_gt_relations`，按物体所属容器过滤反馈，并用 `carrying_horizon = 45` 调整持物导航俯角。若手中物体碰撞导致移动失败，按原角度重试一次。未指定这些选项时保留上游默认行为。修改后请用新的批次名，避免与原始观测条件混用。
+四份实验清单均开启 Oracle 的 `use_gt_relations`，按物体所属容器过滤反馈，并用 `carrying_horizon = 45` 调整持物导航俯角。若手中物体碰撞导致移动失败，按原角度重试一次。未指定这些选项时保留上游默认行为。修改后请用新的批次名，避免与原始观测条件混用。

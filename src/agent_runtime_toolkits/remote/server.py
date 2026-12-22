@@ -19,6 +19,7 @@ from ..edge.gateway import encode
 from ..edge.runner import SCHEMA
 from . import stream
 from .calibration import configure
+from .comparison import COMPARISON_FAILURES, verify_frame
 from .evidence import seal
 from .resume import restore
 from .evaluation import publish_online
@@ -31,6 +32,7 @@ class Run:
         self.host, self.case, self.plan = host, case, host.plan
         self.termination_reason = None
         self.prompt = self.initial_image = None
+        self.current_frame = self.frame_receipt = None
         self.id = uuid4().hex
         self.h, self.w, self.n = self.plan["cases"][case]
         self.folder = host.path / case / self.id
@@ -81,7 +83,16 @@ class Run:
             "url": url + "/" + (self.fixture if direct else self.model),
             "tool_url": self.plan["routes"][self.w] + "/" + self.tool,
         }
-        if self.h in ("picoclaw", "openhands", "oh-my-pi"):
+        if "comparison" in self.plan:
+            cfg["comparison"] = self.plan["comparison"]
+        if self.w == "alfworld-visual":
+            if (not isinstance(self.initial_image, dict) or self.initial_image.get("mimeType") != "image/png"
+                    or not self.initial_image.get("data")):
+                raise ConfigError("ALFWorld requires a PNG observation")
+            cfg["current_frame"] = True
+            self.current_frame = self.initial_image
+            self.frame_receipt = None
+        if self.h in ("pi", "picoclaw", "openhands", "oh-my-pi"):
             cfg["provider_protocol"] = self.plan.get("provider_protocol", "openai")
         if self.h == "zeroclaw" and "zeroclaw_context_window" in self.plan:
             cfg["context_window"] = self.plan["zeroclaw_context_window"]
@@ -206,6 +217,9 @@ class Session:
             if previous != action:
                 raise ValueError("Conflicting invocation ID")
             return response
+        if getattr(self.run, "termination_reason", None) in COMPARISON_FAILURES:
+            return dict(ok=False, done=True, error="Controlled episode ended",
+                        termination_reason=self.run.termination_reason)
         if self.tools and self.tools[-1].get("done"):
             return dict(ok=False, done=True, error="Episode already ended",
                         termination_reason=self.run.termination_reason)
@@ -219,6 +233,8 @@ class Session:
             )
         receipt = uuid4().hex
         data = dict(receipt=receipt, **result)
+        if isinstance(getattr(self.run, "current_frame", None), dict):
+            data["frame_step"] = len(self.tools) + 1
         self.tools.append(
             dict(
                 **data,
@@ -230,6 +246,11 @@ class Session:
                 result_bytes=len(encode(data)),
             )
         )
+        if isinstance(getattr(self.run, "current_frame", None), dict) and not result.get("done"):
+            observation = result.get("observation")
+            if isinstance(observation, dict) and observation.get("image"):
+                self.run.current_frame = observation["image"]
+                self.run.frame_receipt = receipt
         if stable_id is not None:
             self.seen[stable_id] = (action, data)
         return data
@@ -259,10 +280,13 @@ class Session:
                 del visible["observation"]["image"]
             else:
                 image = None
+            step = visible.pop("frame_step", None)
             content = [{"type": "text", "text": json.dumps(visible)}]
             if image:
                 content.append(image)
             reply["result"] = {"content": content, "isError": not result["ok"]}
+            if image and step is not None:
+                reply["result"]["_meta"] = {"frame_step": step}
         elif method == "ping":
             reply["result"] = {}
         else:
@@ -548,6 +572,11 @@ class Handler(BaseHTTPRequestHandler):
                 and not host.provider[0]
                 and self.path == f"/{run.fixture}/v1/chat/completions"
             ):
+                if (run.plan["model_trace"]["route"] == "direct_fixture" and run.current_frame
+                        and not run.termination_reason and not stream.auxiliary(run, body)
+                        and not verify_frame(body, run.current_frame, run.frame_receipt)):
+                    run.failure = run.termination_reason = "visual_mismatch"
+                    return stream.local_stop(self, run, body)
                 return stream.fixture(self, run, body)
             with run.mutex:
                 if run.done.is_set():

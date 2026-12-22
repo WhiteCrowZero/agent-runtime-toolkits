@@ -12,7 +12,8 @@ from collections import Counter
 from ..edge.gateway import encode
 from .plan import verify_plan
 from ..workloads.base import read
-from .media import archive_images, check_images
+from .comparison import COMPARISON_FAILURES, normalize
+from .media import archive_images, check_images, images
 from .stream import has_image
 from .timeline import windows
 
@@ -123,6 +124,8 @@ def failure_details(edge, requests, tools, status):
     native = edge.get("native_failure")
     if status in ("idle_timeout", "idle_control_error"):
         return "runtime", status
+    if status in COMPARISON_FAILURES:
+        return "comparison", status
     if status == "agent_exit":
         return "harness", native or "agent_exit"
     if status == "timeout":
@@ -360,6 +363,7 @@ def seal(run, edge):
                 "scene": run.scene,
                 "collection": run.plan["collection"],
                 "model": run.plan["model"],
+                **({"comparison": run.plan["comparison"]} if "comparison" in run.plan else {}),
             }
         )
     )
@@ -387,6 +391,37 @@ def seal(run, edge):
 
 def lines(path):
     return [json.loads(r) for r in path.read_bytes().splitlines()]
+
+
+def review_comparison(plan, requests, tools, initial):
+    decision = 0
+    for row in requests:
+        body = row.get("input")
+        if body is None:
+            continue  # Missing traces are reported by assess(). Some calibration groups omit capture.
+        if "comparison" in plan:
+            expected = body.copy()
+            normalize(expected, plan)
+            if body != expected:
+                raise ValueError("Controlled model settings drifted")
+        if row["role"] == "auxiliary":
+            continue
+        if "comparison" in plan:
+            if row["attempt"] == 1:
+                decision += 1
+            if row["decision"] != decision or decision > plan["comparison"]["max_tool_iterations"]:
+                raise ValueError("Invalid decision sequence")
+            if initial and decision > plan["comparison"]["alfworld_max_decisions"]:
+                raise ValueError("ALFWorld decision limit exceeded")
+        if initial:
+            frame, receipt = initial, None
+            for tool in tools:
+                obs = tool.get("observation")
+                if (tool["end_ns"] <= row["start_ns"] and isinstance(obs, dict) and obs.get("image")):
+                    frame, receipt = obs["image"], tool["receipt"]
+            refs = [img.get("image_ref") for img, _, _ in images(body["messages"])]
+            if row["frame_receipt"] != receipt or refs != [frame["image_ref"]]:
+                raise ValueError("Wrong visual observation")
 
 
 def check_run(path, plan, item):
@@ -426,6 +461,8 @@ def check_run(path, plan, item):
         if set(manifest["files"]) != actual or json.loads((root / "result.json").read_bytes()) != item:
             return result
         cfg = json.loads((root / "config.resolved.json").read_bytes())
+        if cfg.get("comparison") != plan.get("comparison"):
+            return result
         if cfg["batch_id"] != plan["batch_id"] or cfg["case"] != plan["cases"][case]:
             return result
         h, w, task = cfg["case"]
@@ -448,6 +485,11 @@ def check_run(path, plan, item):
         req, tools = lines(root / "requests.jsonl"), lines(root / "tools.jsonl")
         if "png_count" in item:
             check_images(root, req, tools, item["png_count"])
+        if "comparison" in plan or ("alfworld_observation" in plan and w == "alfworld-visual"):
+            initial = read(root / "workload/task.json").get("image") if w == "alfworld-visual" else None
+            if w == "alfworld-visual" and req and not initial:
+                return result
+            review_comparison(plan, req, tools, initial)
         for a, b in zip(details, lines(root / "system.jsonl"), strict=True):
             if a["t_mono_ns"] != b["t_mono_ns"]:
                 return result
@@ -503,7 +545,7 @@ def check_run(path, plan, item):
             known_usd=sum(c for c in costs if c is not None) if any(c is not None for c in costs) else None,
             **metrics(edge, fast, details, req, network, background, seconds),
         )
-    except (KeyError, ValueError, TypeError, OSError, IndexError):
+    except (KeyError, ValueError, TypeError, OSError, IndexError, AttributeError):
         return result
 
 

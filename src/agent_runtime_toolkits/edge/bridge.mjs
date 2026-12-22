@@ -3,6 +3,9 @@ import {resolve, join} from "node:path";
 
 const home = process.env.HOME;
 const cfg = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
+const limits = cfg.comparison ? {
+    contextWindow: cfg.comparison.context_window, maxTokens: cfg.comparison.max_output_tokens,
+} : {};
 let sdk, phase = "sdk_import";
 const endpoint = (cfg.tool_url ?? cfg.url) + "/mcp";
 
@@ -38,7 +41,10 @@ async function pi() {
     const modelsPath = join(home, "models.json");
     const provider = {baseUrl: cfg.url + "/v1", api: "openai-completions", apiKey: "$ART_PI_KEY",
         compat: {supportsStore: false, supportsDeveloperRole: false, supportsUsageInStreaming: true},
-        models: [{id: cfg.model, input: cfg.image ? ["text", "image"] : ["text"]}]};
+        models: [{id: cfg.model, ...limits, input: (cfg.image || cfg.current_frame) ? ["text", "image"] : ["text"]}]};
+    if (cfg.comparison && cfg.provider_protocol === "deepseek") {
+        provider.compat.requiresReasoningContentOnAssistantMessages = true;
+    }
     writeFileSync(modelsPath, JSON.stringify({providers: {toolkit: provider}}));
     const modelRuntime = await sdk.ModelRuntime.create({modelsPath});
     const model = modelRuntime.getModel("toolkit", cfg.model);
@@ -71,7 +77,7 @@ async function omp(manager) {
     const modelRegistry = new sdk.ModelRegistry(authStorage);
     const template = modelRegistry.find("openai", "gpt-4o");
     if (!template) throw new Error("Missing Chat Completions model metadata");
-    const model = {...template, id: cfg.model, name: cfg.model, api: "openai-completions",
+    const model = {...template, ...limits, id: cfg.model, name: cfg.model, api: "openai-completions",
         baseUrl: cfg.url + "/v1"};
     if (cfg.provider_protocol === "deepseek") {
         model.compat = {...template.compat, reasoningContentField: "reasoning_content",
@@ -93,6 +99,10 @@ try {
         const {MCPManager} = await import(resolve("packages/coding-agent/src/mcp/index.ts"));
         manager = new MCPManager(home);
         ({session} = await omp(manager));
+    }
+    if (cfg.comparison && (session.state.model.contextWindow !== limits.contextWindow ||
+            session.state.model.maxTokens !== limits.maxTokens)) {
+        throw new Error("Controlled model budget mismatch");
     }
     phase = "agent_run";
     await session.prompt(cfg.prompt, cfg.image ? {images: [cfg.image]} : {});

@@ -4,9 +4,9 @@
 
 工具集只包含桥接和采集代码。外部目录为 `<lab>/harnesses/<标识>` 和 `<lab>/workloads/<标识>`，ALFWorld 视觉项目位于 `workloads/alfworld/visual`。外部项目自行准备依赖。禁止在适配器中执行安装、改写外部配置或修改上游源码。
 
-六个 Harness 统一通过模型 Gateway 调用模型，通过 MCP 调用分配给当前任务的 Workload。首帧随任务提示发送，后续画面通过 MCP 工具结果的独立图片块返回。
+六个 Harness 统一通过模型 Gateway 调用模型，通过 MCP 调用分配给当前任务的 Workload。ALFWorld 统一使用[单帧转发进程](../src/agent_runtime_toolkits/remote/frame_bridge.py)。A 接收首帧和后续 MCP 图片块，转发进程只保留最新一张。原生会话收到任务、动作和工具文本，原生文本压缩和推理历史继续生效。发往 B 的每次视觉决策附加当前 PNG。下表第三列为通用驱动的原生图像入口，ALFWorld 不再通过这些入口向会话写入图片。
 
-| Harness | MCP 客户端 | 首帧输入 |
+| Harness | MCP 客户端 | 通用图像入口 |
 | --- | --- | --- |
 | Pi | 项目轻量适配，向 SDK 注册 workload 工具 | prompt 的 images 参数 |
 | Oh My Pi | 原生 MCPManager | prompt 的 images 参数 |
@@ -21,7 +21,7 @@ PicoClaw 驱动在当前会话的 `message.create` 或 `message.update` 中识�
 
 DSH 需要已构建的 `apps/cli/lib/bin.js` 和 `packages/sdk/client/lib/index.js`。使用[原生配置](../src/agent_runtime_toolkits/edge/native.py)和 [SDK 驱动](../src/agent_runtime_toolkits/edge/dsh.mjs)，不回退到其他 profile。
 
-仅 DSH 固定使用 `sdk-minimal` 和 `high`。SDK 显式传入 `reasoningEffort`，临时模型配置只声明 `high`。网关转发前检查 `reasoning_effort=high`，DeepSeek 和 BigModel 路由还要求 `thinking.type=enabled`。不满足时拒绝转发。固定 SSE 只模拟交互，真实端点是否接受并执行该设置还需实际验证。比较不同 Harness 时应单列思考配置、模型等待和 token 用量。
+DSH 使用 `sdk-minimal`。SDK 显式传入 `reasoningEffort`，临时模型配置声明所选强度。受控组将六个 Harness 的推理强度统一为公共设置，默认 `high`。网关转发前检查 DSH 推理配置，DeepSeek 和 BigModel 路由还要求 `thinking.type=enabled`。不满足时拒绝转发。固定 SSE 只模拟交互，真实端点是否接受并执行该设置还需实际验证。比较不同 Harness 时应单列思考配置、模型等待和 token 用量。
 
 ## v7 调用与采集
 
@@ -36,7 +36,11 @@ A 的 [启动器](../src/agent_runtime_toolkits/remote/client.py) 只读取 Harn
 
 ## 迭代与重试
 
-ZeroClaw 的 `runtime_profiles.edge.max_tool_iterations` 和 PicoClaw 的 `agents.defaults.max_tool_iterations` 均设为 999。原生环境上限独立生效。ZeroClaw 原生 MCP 客户端截短长描述后，Gateway 在发送前用当前会话的完整工具定义恢复 `edge__workload` 描述，保留来源标签。归档记录恢复后的模型输入。
+[公共配置](../configs/controlled.toml)的窗口及输出上限分别写入 Pi 和 Oh My Pi 模型、DSH provider 模型、OpenHands LLM、ZeroClaw 自定义 provider 和 PicoClaw Agent defaults。OpenHands 的 `max_iteration_per_run`、ZeroClaw 的 `runtime_profiles.edge.max_tool_iterations` 和 PicoClaw 的 `agents.defaults.max_tool_iterations` 使用同一设置，默认 999。六者另在 Gateway 统一按逻辑决策轮数限制，Pi、Oh My Pi 和 DSH 无需修改上游主循环。原生防循环、环境结束和主动回答均可更早终止。
+
+Gateway 统一输出上限、温度、top_p、推理和流式用量选项，清除不同 SDK 注入的采样及缓存路由覆盖。仅向模型提供当前 workload 工具和原生 finish（如有），保留原生名称与定义。用户模拟器和离线评分器仍走原生协议。
+
+ZeroClaw 原生 MCP 客户端截短长描述后，Gateway 在发送前用当前会话的完整工具定义恢复 `edge__workload` 描述，保留来源标签。归档记录恢复后的模型输入。
 
 Pi 和 Oh My Pi 的接入关闭了自动重试或将次数设为零，DSH provider 的 `maxRetries=0`，OpenHands 的 `num_retries=1` 计入首次尝试。ZeroClaw 的 provider_retries 和 PicoClaw 的 MaxLLMRetries 上游默认均为 2。真实请求由 Gateway 统一总计最多尝试 3 次（首次加两次重试），耗尽后本题不再转发，避免叠加 SDK 重试。每次尝试独立记录，共用 turn_id。已开始下发的回复不在网关重放。
 

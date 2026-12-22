@@ -26,7 +26,9 @@ def dsh(source, home, cfg, env):
         retryPolicy=dict(mode="normal", maxRetries=0), reasoning=effort, compat=compat,
         models=[dict(id=cfg["model"], reasoningEfforts={effort: effort})],
     )
-    if cfg.get("image"):
+    if budget := cfg.get("comparison"):
+        provider["models"][0].update(contextWindow=budget["context_window"], maxTokens=budget["max_output_tokens"])
+    if cfg.get("image") or cfg.get("current_frame"):
         provider["models"][0]["input"] = ["text", "image"]
     # Keep the native session, agent loop and compaction. Only expose the lab MCP endpoint.
     profile = [dict(id=plugin, disabled=True) for plugin in (
@@ -45,17 +47,20 @@ def zero(source, home, cfg, env):
     config = home / ".zeroclaw"
     config.mkdir()
     env["ZEROCLAW_CONFIG_DIR"] = str(config)
-    window = cfg.get("context_window")
+    budget = cfg.get("comparison", {})
+    window = budget.get("context_window", cfg.get("context_window"))
     if window is not None and (type(window) is not int or window < 1):
         raise ValueError("Invalid ZeroClaw context_window")
     context = f"context_window = {window}" if window is not None else ""
+    if budget:
+        context += f'\nmax_tokens = {budget["max_output_tokens"]}\ntemperature = {float(budget["temperature"])}'
     (config / "config.toml").write_text(f"""schema_version = 4
 [providers.models.custom.edge]
 api_key = "local"
 uri = "{cfg['url']}/v1"
 model = {json.dumps(cfg['model'])}
 native_tools = true
-vision = {str(bool(cfg.get("image"))).lower()}
+vision = {str(bool(cfg.get("image") or cfg.get("current_frame"))).lower()}
 tool_result_image_policy = "relocate"
 {context}
 
@@ -67,7 +72,7 @@ runtime_profile = "edge"
 mcp_bundles = ["edge"]
 
 [runtime_profiles.edge]
-max_tool_iterations = {CLAW_TOOL_ITERATIONS}
+max_tool_iterations = {budget.get("max_tool_iterations", CLAW_TOOL_ITERATIONS)}
 
 [runtime_profiles.edge.context_compression]
 enabled = true
@@ -111,6 +116,11 @@ def pico(source, home, cfg, env):
                                               max_tool_iterations=CLAW_TOOL_ITERATIONS, workspace=str(home / "workspace"))),
                     gateway=dict(host="127.0.0.1", port=port), heartbeat=dict(enabled=False),
                     tools=dict(exec=dict(enabled=False), mcp=dict(enabled=True, servers=dict(edge=server))))
+    if budget := cfg.get("comparison"):
+        settings["agents"]["defaults"].update(
+            max_tokens=budget["max_output_tokens"], context_window=budget["context_window"],
+            max_tool_iterations=budget["max_tool_iterations"], temperature=budget["temperature"],
+        )
     if "tool_url" in cfg:
         for name in ("append_file", "cron", "edit_file", "find_skills", "install_skill", "list_dir",
                      "load_image", "message", "read_file", "send_file", "spawn", "subagent",

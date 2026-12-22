@@ -1,0 +1,10 @@
+# Shared by all Edge benchmark manifests. Token counts include the output reserve.
+context_window = 131072
+max_output_tokens = 16384
+temperature = 0.0
+top_p = 1.0
+reasoning_effort = "high"
+max_tool_iterations = 999
+alfworld_max_decisions = 64
+alfworld_frames = 1
+idle_timeout_s = 600

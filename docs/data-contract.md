@@ -4,7 +4,9 @@
 
 `plan.json` 的 `mcp_clients` 记录每个 Harness 的客户端类型。Pi 为 `adapter`，其余五个为 `native`。
 
-选择 DSH 时，`plan.json` 的 `dsh` 字段冻结 `profile=sdk-minimal`、`reasoning_effort=high` 和 `thinking_format`。后者按 DeepSeek、BigModel、OpenAI 协议分别取 `deepseek`、`zai`、`openai`，固定 SSE 使用 `openai`。启用网关采集时，可从单题 `requests.jsonl` 的 `input` 复核发送参数。
+受控组在 `plan.json` 和 `config.resolved.json` 冻结 `comparison`。计划中 `max_tool_iterations` 记录六个所选 Harness 的统一上限。每条 Agent 请求的 `decision` 从 1 计数，同一决策的多次尝试共用编号。辅助摘要不占编号。`received_bytes` 是 Gateway 从 A 收到的请求体大小，`request_bytes` 和 `input` 对应统一参数后的上游请求。超限或图像不符时，可见 `iteration_limit`、`decision_limit`、`context_budget_exceeded`、`output_budget_exceeded` 或 `visual_mismatch`。
+
+选择 DSH 时，`plan.json` 的 `dsh` 字段冻结 `profile=sdk-minimal`、`reasoning_effort`（默认 high）和 `thinking_format`。后者按 DeepSeek、BigModel、OpenAI 协议分别取 `deepseek`、`zai`、`openai`，固定 SSE 使用 `openai`。启用网关采集时，可从单题 `requests.jsonl` 的 `input` 复核发送参数。
 
 | 相对单题目录的路径 | 用途 |
 | --- | --- |
@@ -22,6 +24,8 @@
 `execution_status` 按原生进程、模型交互和环境协议判定。无工具回答或一次工具报错不会自动判整题失败。`collection_status`、`collection_complete` 和 `collection_issues` 表示采集质量。报告另列归档校验、评分、开销与正式测量资格。
 
 ## ALFWorld 图片归档
+
+新的 `alfworld_observation` 冻结单帧、原生文本历史和 50 步环境上限。`tools.jsonl` 的 `frame_step` 是工具执行顺序。转发进程以该序号阻止旧回执覆盖新图。每条视觉决策的 `frame_receipt` 指向生成当前帧的工具回执，首帧为 null。归档复核根据工具完成顺序、回执和 `image_ref` 检查每轮是否只有一张当前图。辅助文本摘要不带图。
 
 服务端在单题结束、采样停止并完成反馈关联后，将首帧和后续 PNG 原样写入单题目录的 `media/frame_000000.png` 等文件。文件按首次出现顺序编号，内容相同的画面共用文件。`result.json` 的 `png_count` 表示文件数。请求中的图片出现次数和顺序仍由每条消息的内容块表示。
 
