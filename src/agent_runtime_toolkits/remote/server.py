@@ -61,6 +61,7 @@ class Run:
             self.host.service_key,
             timeout=165,
         )
+        self.termination_reason = lease.get("termination_reason")
         self.description = lease["description"]
         self.action = lease["fixture"]
         self.prompt = lease["prompt"]
@@ -99,6 +100,9 @@ class Run:
             self.tools = result["tools"]
             self.network.extend(result["network"])
             self.final = result["final"]
+            if (self.w == "tau2-bench" and not self.plan["calibration"] and not self.termination_reason
+                    and self.requests and self.requests[-1].get("ok")):
+                self.failure = self.failure or "dialogue_interrupted"
             if any(t.get("fatal") for t in self.tools):
                 self.failure = self.failure or "environment"
         except (ConfigError, OSError):
@@ -110,9 +114,8 @@ class Run:
                 self.failure = self.failure or "session_cleanup"
         for row in self.requests:
             if "input" in row and row.get("role") != "auxiliary":
-                row["feedback"] = [
-                    t["receipt"] for t in self.tools if t["receipt"] in str(row["input"]["messages"])
-                ]
+                messages = str(row["input"]["messages"])
+                row["feedback"] = [t["receipt"] for t in self.tools if t["receipt"] in messages]
 
 
 def agent_trace(requests):
@@ -122,7 +125,7 @@ def agent_trace(requests):
         if row.get("role") == "auxiliary":
             continue
         usage = row.get("usage") or {}
-        calls = row.get("calls", [])
+        calls = row.get("delivered_calls", row.get("calls", []))
         turns.append(
             dict(
                 text=row.get("text", ""),

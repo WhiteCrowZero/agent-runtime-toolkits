@@ -54,6 +54,7 @@ class Session:
             prompt=self.prompt,
             image=self.image,
             fixture=self.fixture,
+            termination_reason=getattr(self, "termination_reason", None),
         )
 
     def invoke(self, action):

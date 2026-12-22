@@ -165,13 +165,13 @@ class Session(Base):
         if not getattr(self, "finalized", False):
             self.orch._cleanup()
 
-    @staticmethod
-    def fixture_user_turn(message, state):
+    def fixture_user_turn(self, message, state):
         """Exercise the native dialogue without sending a customer request."""
         from tau2.data_model.message import UserMessage
 
         state.messages.extend(getattr(message, "tool_messages", [message]))
-        answer = UserMessage.text("Hello, I need help with my request.")
+        # The fixture includes a second customer reply before a native stop signal.
+        answer = UserMessage.text("###STOP###" if self.history else "Hello, I need help with my request.")
         state.messages.append(answer)
         return answer, state
 
@@ -189,6 +189,8 @@ class Session(Base):
             orch.step()
             orch._check_termination()
         self.done = orch.done
+        if self.done:
+            self.termination_reason = orch.termination_reason.value
         return visible(orch.message)
 
     def step(self, action):
@@ -211,8 +213,6 @@ class Session(Base):
         from tau2.runner.elicitation import sample_run_complication
 
         orch, cfg = self.orch, self.config
-        if not orch.done and trace["answer"]:
-            self.step(json.dumps({"name": "respond", "arguments": {"text": trace["answer"]}}))
         if not orch.done:
             orch.done = True
             orch.termination_reason = TerminationReason.AGENT_STOP

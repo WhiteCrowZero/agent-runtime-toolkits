@@ -57,3 +57,5 @@
 新批次的 `result.json`、索引和 `workload/episode.json` 保存 `termination_reason`，详细报告显示终止原因。ALFWorld 的 `step_limit` 代表耗尽环境步数，`environment` 代表环境原生结束，成功看原生 `won` 和评分。自然回答与无回答退出分别标为 `agent_answer` 和 `agent_exit`。环境结束后网关只在本地应答 SDK 的收尾请求，不再转发模型或执行新动作，不伪造模型用量。
 
 `tools.jsonl` 和 `links.jsonl` 中的 `feedback_status` 为 `linked`、`no_next_request` 或 `missing`。最后一次有效 Agent 请求发起的调用已有结果、回执及关联且没有下一轮时，允许 `feedback_request=null`，标记为 `no_next_request`，不计为丢失。存在下一轮时仍检查回执及视觉图片。旧归档复核沿用写入时的规则。
+
+τ² 的 `requests.jsonl` 保留上游原始 `text`、`calls`、`finish_reason`。程序将客服回复转成工具调用时，额外用 `delivered_calls` 关联 MCP 执行回执。推理增量直接发送，文本和工具参数在确认回复类型后发送。分析时可对比上游首内容时间和下发时间。上游请求和响应长度为 `request_bytes` 和 `response_bytes`，网关收到的请求长度为 `received_bytes`，内部重试记零。发生响应转换时用 `delivered_bytes` 记录实际下发长度。

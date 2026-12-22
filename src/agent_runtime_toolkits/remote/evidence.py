@@ -68,7 +68,7 @@ def chain(requests, tools):
         for req in requests:
             if req["start_ns"] > tool["start_ns"] or not req["ok"]:
                 continue
-            for call in req.get("calls", []):
+            for call in req.get("delivered_calls", req.get("calls", [])):
                 if not call["name"].lower().endswith("workload") or not call["id"] or call["id"] in used:
                     continue
                 if tool["native_id"] and tool["native_id"] != call["id"]:
@@ -628,7 +628,8 @@ def metrics(edge, fast, details, req, network, system_rows, seconds):
         "harness_wall_ns": wall or None,
         "mean_cores": cpu * 1000 / wall if cpu is not None and wall > 0 else None,
         "application_bytes_at_server": {
-            name: {"rx": sum(r["request_bytes"] for r in rows), "tx": sum(r["response_bytes"] for r in rows)}
+            name: {"rx": sum(r.get("received_bytes", r["request_bytes"]) for r in rows),
+                   "tx": sum(r.get("delivered_bytes", r["response_bytes"]) for r in rows)}
             for name, rows in (("model", req), ("tool", tools))
             if rows
         },
