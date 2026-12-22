@@ -9,16 +9,9 @@ allow_http = true
 # 实验控制服务的认证密钥文件（和模型key不同）
 control_key_file = ".runtime/remote-v6.key"
 harnesses = "all"
-workloads = ["simuhome"]
+workloads = ["alfworld-visual"]
 model = "real"
 order = "serial"
-
-# 模拟模型配置
-[models.fixture]
-mode = "fixed_sse"
-vision = true
-gateway_url = "http://192.168.136.1:18500/v1"
-fixture_url = "http://192.168.136.1:18501/v1"
 
 # 真实模型配置
 [models.real]
@@ -30,11 +23,11 @@ name_env = "MODEL_NAME"
 base_url_env = "MODEL_BASE_URL"
 key_selector_env = "MODEL_API_KEY_ENV"
 
-[workloads.simuhome]
-task_set = "snapshot"
+[workloads.alfworld-visual]
+task_set = "visual_eval"
 evaluation = "native"
-base_url = "http://192.168.136.1:18101"
-tasks = ["qt3_feasible_seed_1"]
+base_url = "http://192.168.136.1:18103"
+tasks = ["valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790"]
 
 [collection]
 harness_interval_ms = 200
@@ -47,8 +40,8 @@ overhead_limit_pct = 5
 [model_trace]
 route = "gateway"
 gateway_capture = true
-retry_owner = "sdk"
-max_extra_attempts = 3
+retry_owner = "gateway"
+max_extra_attempts = 2
 
 [deployment.edge]
 harness_root = "../harnesses"
@@ -57,7 +50,7 @@ spool = "runs/spool"
 [deployment.server]
 workload_root = "../workloads"
 shader_cache = ".runtime/mesa"
-output_root = "runs/server-smoke-single"
+output_root = "runs/server-smoke-real"
 bind_address = "127.0.0.1"
 control_port = 17400
 model_port = 17500

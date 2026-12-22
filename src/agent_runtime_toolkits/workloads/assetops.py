@@ -13,7 +13,7 @@ import tempfile
 import time
 from urllib.request import urlopen
 
-from ..edge.model import MAX_RETRIES
+from ..retry import MAX_RETRIES
 from .base import Session as Base, action_json, files, outcome, read, scene
 
 ROOT = "assetopsbench"

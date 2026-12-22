@@ -7,6 +7,7 @@ import re
 from urllib.parse import urlsplit
 
 from agent_runtime_toolkits.config import ConfigError
+from agent_runtime_toolkits.retry import MAX_RETRIES as MAX_RETRIES
 
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
@@ -15,8 +16,6 @@ _OFFICIAL = {
     "bigmodel": "https://open.bigmodel.cn/api/paas/v4",
     "deepseek": "https://api.deepseek.com/v1",
 }
-
-MAX_RETRIES = 2  # Three total attempts including the initial call.
 
 # Budget estimates in USD per million tokens. Gateway prices can differ.
 _RATES = {

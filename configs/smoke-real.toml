@@ -9,16 +9,9 @@ allow_http = true
 # 实验控制服务的认证密钥文件（和模型key不同）
 control_key_file = ".runtime/remote-v6.key"
 harnesses = "all"
-workloads = "all"
+workloads = ["simuhome", "alfworld-visual", "assetopsbench"]
 model = "real"
 order = "serial"
-
-# 模拟模型配置
-[models.fixture]
-mode = "fixed_sse"
-vision = true
-gateway_url = "http://192.168.136.1:18500/v1"
-fixture_url = "http://192.168.136.1:18501/v1"
 
 # 真实模型配置
 [models.real]

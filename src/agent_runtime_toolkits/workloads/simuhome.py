@@ -10,7 +10,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from ..edge.model import MAX_RETRIES
+from ..retry import MAX_RETRIES
 from .base import Session as Base, action_json, files, outcome, read, scene
 
 ROOT = "simuhome"

@@ -5,7 +5,7 @@ import json
 import time
 from uuid import uuid4
 
-from ..edge.model import MAX_RETRIES
+from ..retry import MAX_RETRIES
 from .base import Session as Base, action_json, files, outcome, read, scene
 
 ROOT = "tau2-bench"
