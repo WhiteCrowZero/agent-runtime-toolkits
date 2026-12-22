@@ -190,6 +190,65 @@ label input {
 .filters b {
   color: #273e60;
 }
+.one {
+  --ink: #006751;
+  --tint: #d8f7ec;
+  --mark: #0da781;
+}
+.zero {
+  --ink: #b42340;
+  --tint: #ffe3e7;
+  --mark: #e2415a;
+}
+.other {
+  --ink: #8c4907;
+  --tint: #ffedce;
+  --mark: #ec971a;
+}
+.none {
+  --ink: #596983;
+  --tint: #edf1f6;
+  --mark: #9eafc4;
+}
+.score-filters {
+  margin: -4px 0 16px;
+  gap: 8px;
+  font-size: 13px;
+  color: #43546d;
+}
+.score-filters button {
+  height: 31px;
+  padding: 0 11px;
+  gap: 7px;
+  color: var(--ink, #415270);
+}
+.score-filters b {
+  font-size: 14px;
+}
+.score-filters button[aria-pressed=true] {
+  background: var(--tint, #e6edff);
+  border-color: var(--mark, #7d9ef4);
+  color: var(--ink, #244fc9);
+}
+.score-filters i,
+.breakdown i {
+  display: inline-block;
+  background: var(--mark);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.score-strip {
+  display: flex;
+  overflow: hidden;
+  margin-left: 10px;
+  border-radius: 5px;
+  width: min(22vw, 340px);
+}
+.score-strip i {
+  border-radius: 0;
+  width: 0;
+}
 section {
   background: white;
   border: 1px solid var(--line);
@@ -313,6 +372,81 @@ tr[data-act] {
 }
 tr:hover td {
   background: #f3f7ff;
+}
+.points {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tint);
+  color: var(--ink);
+  border: 1px solid transparent;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  min-width: 44px;
+  padding: 0 9px;
+  height: 26px;
+  border-radius: 6px;
+  vertical-align: middle;
+}
+button.points:hover {
+  background: var(--tint);
+  color: var(--ink);
+  border-color: var(--mark);
+}
+.run-table :is(td, th):last-child {
+  position: sticky;
+  right: 0;
+  text-align: center;
+  box-shadow: -1px 0 #e5ebf4;
+}
+.run-table th:last-child {
+  z-index: 2;
+}
+.run-table th:last-child button {
+  margin: auto;
+}
+.run-table tr:not(:hover) td:last-child {
+  background: white;
+}
+.run-table tr:has(:checked) td,
+.run-table tr:has(:checked) td:last-child {
+  background: #ebf1ff;
+}
+.score-grid {
+  max-height: 267px;
+}
+.score-grid :is(th, td) {
+  text-align: center;
+  padding: 6px 9px;
+}
+.score-grid :is(th, td):first-child {
+  text-align: left;
+  padding-left: 20px;
+}
+.score-grid .points {
+  width: 100%;
+  max-width: 152px;
+}
+.breakdown {
+  display: inline-flex;
+  gap: 8px;
+  border-color: transparent;
+  padding: 0 4px;
+  height: 26px;
+  font-size: 12px;
+}
+.breakdown span {
+  color: var(--ink);
+}
+.breakdown i {
+  margin-right: 4px;
+}
+.score-notes {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
 }
 .dot {
   display: inline-block;
@@ -491,6 +625,54 @@ img {
     padding: 10px 7px;
   }
 }
+.frames {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 10px 0;
+}
+.thumbnail {
+  height: auto;
+  justify-content: flex-start;
+  flex: 0 0 195px;
+  flex-direction: column;
+  align-items: stretch;
+  white-space: normal;
+  text-align: left;
+  cursor: zoom-in;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.thumbnail img {
+  width: 100%;
+  flex-shrink: 0;
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+.missingFrame {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#preview {
+  width: min(760px, 88vw);
+}
+#frameView {
+  text-align: center;
+  margin: 16px 0;
+}
+#frameView img {
+  width: 100%;
+  height: min(62vh, 640px);
+  max-height: none;
+  object-fit: contain;
+  background: #101b2b;
+}
+#frameTitle, #frameView p {
+  overflow-wrap: anywhere;
+}
+#preview > .row:last-child {
+  justify-content: center;
+}
 </style>
 <body>
 <header><div class="wrap row"><strong class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#5be1bd"/><path d="M5 17h5l3-9 5 16 3-10 2 3h4" stroke="#13283a" stroke-width="2.4" fill="none" stroke-linejoin="round"/></svg> Runtime Viewer</strong>
@@ -498,6 +680,11 @@ img {
 <input id="picker" type="file" webkitdirectory multiple hidden>
 <main class="wrap" id="main"></main>
 <dialog><div class="row"><h2></h2><button class="push" id="close">关闭 ×</button></div><article></article></dialog>
+<dialog id="preview" aria-labelledby="frameTitle">
+  <div class="row"><h2 id="frameTitle"></h2><button class="push" data-act="dismiss">关闭 ×</button></div>
+  <div id="frameView"></div>
+  <div class="row"><button data-act="previous">← 上一张</button><span id="framePosition"></span><button data-act="next">下一张 →</button></div>
+</dialog>
 <div id="loading" hidden role="status"></div>
 <script type="application/json" id="archive"><!--ARCHIVE--></script>
 <script>
@@ -635,7 +822,17 @@ function score(r, group) {
       r.reports.at(-1)?.status ||
       (r.invalid ? 'invalid' : r.blocked ? 'blocked' : 'pending')
   r.selected = selected
-  r.value = m?.reward ?? m?.average_points ?? m?.score?.score ?? m?.score
+  const value = m?.reward ?? m?.average_points ?? m?.score
+  r.value = num(value) ? value : null
+}
+function scoreBand(value) {
+  if (!num(value)) return 'none'
+  return value === 1 ? 'one' : value === 0 ? 'zero' : 'other'
+}
+function scoreCounts(rows) {
+  const counts = { one: 0, zero: 0, other: 0, none: 0 }
+  for (const row of rows) counts[scoreBand(row.value)]++
+  return counts
 }
 function sameSource(r, s) {
   return [
@@ -910,6 +1107,28 @@ const metrics = {
 const metric = (r, k) => (k.endsWith('Bytes') ? bytes(r[k]) : fmt(r[k], k === 'cost' ? 6 : 2))
 const rowName = (r) => r.harness + ' · ' + r.workload + ' · ' + r.case_id.split('-')[0]
 const tag = (s, cls = '') => '<span class="badge ' + cls + '">' + esc(s) + '</span>'
+const scoreNames = { one: '1 分', zero: '0 分', other: '其他分数', none: '无分数' }
+const scoreStatus = (r) => (r.selected ? tag('已完成') : badge(r.evaluation))
+function scoreBadge(r, clickable = false) {
+  const text = num(r.value) ? String(r.value) : '—'
+  const cls = 'points ' + scoreBand(r.value)
+  const label = num(r.value) ? text + ' 分' : '无数值评分'
+  if (!clickable || !r.run_id) return '<span class="' + cls + '">' + text + '</span>'
+  const title = esc(rowName(r) + ' · ' + label + ' · 查看任务与评分')
+  return (
+    '<button class="' +
+    cls +
+    '" data-act="grade" data-v="' +
+    r.id +
+    '" title="' +
+    title +
+    '" aria-label="' +
+    title +
+    '">' +
+    text +
+    '</button>'
+  )
+}
 const btn = (t, action, value = '', cls = '') =>
   '<button class="' + cls + '" data-act="' + action + '" data-v="' + esc(value) + '">' + t + '</button>'
 const select = (key, options, current, label) =>
@@ -1008,6 +1227,8 @@ const initial = () => ({
   w: '',
   q: '',
   status: '',
+  band: '',
+  plot: '',
   sort: 'case_id',
   desc: false,
   group: 'harness',
@@ -1032,20 +1253,24 @@ const statuses = {
   score: ['已评分', (r) => r.selected],
   pending: ['无有效评分', (r) => !r.selected],
 }
-function filter() {
+function filterScope() {
   const s = state
-  return batch.rows
-    .filter(
-      (r) =>
-        (!s.h || r.harness === s.h) &&
-        (!s.w || r.workload === s.w) &&
-        (!s.status || statuses[s.status][1](r)) &&
-        [r.case_id, r.run_id, r.task_id, r.harness, r.workload].some((x) =>
-          String(x ?? '')
-            .toLowerCase()
-            .includes(s.q.trim().toLowerCase()),
-        ),
-    )
+  return batch.rows.filter(
+    (r) =>
+      (!s.h || r.harness === s.h) &&
+      (!s.w || r.workload === s.w) &&
+      (!s.status || statuses[s.status][1](r)) &&
+      [r.case_id, r.run_id, r.task_id, r.harness, r.workload].some((x) =>
+        String(x ?? '')
+          .toLowerCase()
+          .includes(s.q.trim().toLowerCase()),
+      ),
+  )
+}
+function filterScores(rows) {
+  const s = state
+  return rows
+    .filter((r) => !s.band || scoreBand(r.value) === s.band)
     .sort((a, b) => {
       const x = a[s.sort],
         y = b[s.sort]
@@ -1090,7 +1315,48 @@ function mount(html) {
   if (plots.some((p) => p.link)) echarts.connect('time')
 }
 window.onresize = () => charts.forEach((x) => x.resize())
-function pageHeader() {
+function scoreFilters(scoreScope) {
+  const counts = scoreCounts(scoreScope)
+  const buttons = Object.entries({ '': scoreScope.length, ...counts }).map(
+    ([key, count]) =>
+      '<button class="' +
+      key +
+      '" data-act="band" data-v="' +
+      key +
+      '" aria-pressed="' +
+      (state.band === key) +
+      '">' +
+      (key ? '<i></i>' + scoreNames[key] : '全部') +
+      ' <b>' +
+      count +
+      ' 条</b></button>',
+  )
+  const strip = Object.entries(counts).map(
+    ([key, count]) =>
+      '<i class="' +
+      key +
+      '" style="flex:' +
+      count +
+      '" title="' +
+      scoreNames[key] +
+      ' · ' +
+      count +
+      '"></i>',
+  )
+  return (
+    '<div class="row score-filters" role="group" aria-label="按原生得分筛选">' +
+    icon('award') +
+    '得分' +
+    buttons.join('') +
+    '<div class="score-strip">' +
+    strip.join('') +
+    '</div>' +
+    '<span class="muted" title="1 分记录数除以有数值得分的记录数">1 分占比 ' +
+    pct(counts.one, scoreScope.length - counts.none) +
+    '</span></div>'
+  )
+}
+function pageHeader(scoreScope) {
   const s = state,
     p = batch.plan,
     mode = p.mode === 'fixed_sse' ? '固定 SSE · 仅链路验证' : p.mode || '未载入计划'
@@ -1128,7 +1394,43 @@ function pageHeader() {
     filtered.length +
     '</b> / ' +
     batch.rows.length +
-    ' 项</span></div>'
+    ' 项</span></div>' +
+    scoreFilters(scoreScope)
+  )
+}
+function scoreMatrix(rows) {
+  const workloads = uniq(rows.map((r) => r.workload))
+  const groups = Object.groupBy(rows, (r) => JSON.stringify([r.harness, r.workload]))
+  return table(
+    ['Harness', ...workloads.map(esc)],
+    uniq(rows.map((r) => r.harness)).map((h) =>
+      tr([
+        dot(h),
+        ...workloads.map((w) => {
+          const group = groups[JSON.stringify([h, w])]
+          if (!group) return '—'
+          if (group.length === 1) return scoreBadge(group[0], true)
+          const labels = Object.entries(scoreCounts(group))
+            .filter(([, count]) => count)
+            .map(([key, count]) => {
+              const label = scoreNames[key] + ' · ' + count + ' 条'
+              return (
+                '<span class="' +
+                key +
+                '" title="' +
+                label +
+                '" aria-label="' +
+                label +
+                '"><i></i>' +
+                count +
+                ' 条</span>'
+              )
+            })
+          return btn(labels.join(''), 'cell', group[0].id, 'breakdown')
+        }),
+      ]),
+    ),
+    'score-grid',
   )
 }
 function overview() {
@@ -1250,49 +1552,63 @@ function overview() {
     options,
   )
   const xy = rows.filter((r) => num(r.wall) && num(r.peak))
-  const scatter = panel(
-    '耗时与内存分布',
-    xy.length
-      ? chart(
-          {
-            legend: {
-              bottom: 0,
-              itemWidth: 9,
-              itemHeight: 9,
-              icon: 'circle',
-              textStyle: { color: '#64748b' },
+  const plot = state.plot || (batch.rows.some((r) => num(r.value)) ? 'scores' : 'scatter')
+  const distribution = panel(
+    plot === 'scores' ? '得分矩阵' : '耗时与内存分布',
+    plot === 'scores'
+      ? scoreMatrix(rows)
+      : xy.length
+        ? chart(
+            {
+              legend: {
+                bottom: 0,
+                itemWidth: 9,
+                itemHeight: 9,
+                icon: 'circle',
+                textStyle: { color: '#64748b' },
+              },
+              grid: { left: 55, top: 34, right: 54, bottom: 55 },
+              xAxis: { ...axis, type: 'value', name: '耗时 s' },
+              yAxis: { ...axis, type: 'value', name: '峰值 MiB' },
+              tooltip: {
+                formatter: (p) =>
+                  rowName(batch.rows[p.value[2]]) +
+                  '\n' +
+                  fmt(p.value[0]) +
+                  ' s    ' +
+                  fmt(p.value[1]) +
+                  ' MiB',
+              },
+              series: uniq(xy.map((r) => r.harness)).map((h) => ({
+                type: 'scatter',
+                name: h,
+                symbolSize: 12,
+                itemStyle: { color: color(h), opacity: 0.85, borderColor: 'white', borderWidth: 1 },
+                data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r.peak, r.id]),
+              })),
             },
-            grid: { left: 55, top: 34, right: 54, bottom: 55 },
-            xAxis: { ...axis, type: 'value', name: '耗时 s' },
-            yAxis: { ...axis, type: 'value', name: '峰值 MiB' },
-            tooltip: {
-              formatter: (p) =>
-                rowName(batch.rows[p.value[2]]) +
-                '\n' +
-                fmt(p.value[0]) +
-                ' s    ' +
-                fmt(p.value[1]) +
-                ' MiB',
-            },
-            series: uniq(xy.map((r) => r.harness)).map((h) => ({
-              type: 'scatter',
-              name: h,
-              symbolSize: 12,
-              itemStyle: { color: color(h), opacity: 0.85, borderColor: 'white', borderWidth: 1 },
-              data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r.peak, r.id]),
-            })),
-          },
-          (p) => run(p.value[2]),
-          233,
-        )
-      : empty('没有同时具备耗时和内核峰值的记录'),
-    '<small>点击散点查看运行</small>',
+            (p) => run(p.value[2]),
+            233,
+          )
+        : empty('没有同时具备耗时和内核峰值的记录'),
+    '<small>' +
+      (plot === 'scores' ? '点击得分查看明细' : '点击散点查看运行') +
+      '</small>' +
+      select(
+        'plot',
+        [
+          ['scores', '原生得分'],
+          ['scatter', '耗时与内存'],
+        ],
+        plot,
+        '总览图表',
+      ),
   )
   return (
     cards +
     '<div class="pair">' +
     bar +
-    scatter +
+    distribution +
     '</div>' +
     hint(
       '统计包含筛选范围内有记录的失败项，缺失值不参与计算。点击条形可筛选分组。' +
@@ -1320,9 +1636,9 @@ function list(scores = false) {
     sort('execution_status', '执行'),
     '采集',
     ...columns.map((k) => sort(k, metrics[k].filter(Boolean).join(' / '))),
+    ...(scores ? ['报告数'] : []),
     sort('evaluation', '评分'),
-    ...(scores ? [sort('value', '原生值'), '报告数'] : []),
-    '',
+    sort('value', '得分'),
   ]
   const page = rows.slice(s.offset, s.offset + 50)
   const max = stats(
@@ -1358,15 +1674,16 @@ function list(scores = false) {
                   '</span>'
                 : metric(r, k),
             ),
-            badge(r.evaluation),
-            ...(scores ? [esc(typeof r.value === 'object' ? null : r.value), r.reports.length] : []),
-            '›',
+            ...(scores ? [r.reports.length] : []),
+            scoreStatus(r),
+            scoreBadge(r, true),
           ],
           r.id,
         ),
       ),
+      'run-table',
     ) +
-      '<div class="row pager"><small>勾选运行加入对比 · 点击行打开详情</small><div class="push row">' +
+      '<div class="row pager"><small>勾选运行加入对比 · 点击行打开详情 · 点击得分查看评分依据</small><div class="push row">' +
       (s.offset ? btn('上一页', 'offset', -50) : '') +
       fmt(s.offset + (rows.length ? 1 : 0)) +
       ' – ' +
@@ -1502,10 +1819,13 @@ function scoring() {
   )
 }
 function render() {
+  if (!detailData) releaseFrames()
   serial++
   plots = []
   expanded = []
-  filtered = filter()
+  const scope = filterScope()
+  filtered = filterScores(scope)
+  if (state.offset >= filtered.length) state.offset = 0
   $('#nav').innerHTML = tabs
     .map((t, i) =>
       btn(
@@ -1522,7 +1842,7 @@ function render() {
     return
   }
   const content = [() => overview() + list() + matrix(), () => list(), comparison, scoring, info]
-  mount(pageHeader() + content[state.page]())
+  mount(pageHeader(scope) + content[state.page]())
 }
 function change(key, v) {
   if (key === 'batch') {
@@ -1548,7 +1868,8 @@ async function loadArchive(entries, append) {
   try {
     const next = new Map(append ? files : [])
     for (const [path, f] of entries)
-      if (/\.jsonl?$/.test(path) && !path.split('/').some((s) => s.startsWith('.'))) next.set(path, f)
+      if ((/\.jsonl?$/.test(path) || framePath.test(path)) && !path.split('/').some((s) => s.startsWith('.')))
+        next.set(path, f)
     const result = await indexFiles(next, busy)
     if (!result.batches.length)
       throw Error('没有找到 v7 计划或运行。请选择包含 plan.json 的批次，或运行和 scores 的共同父目录。')
@@ -1588,7 +1909,8 @@ function start() {
       '使用指南',
       `<h3>01　打开本地数据</h3><p>选择批次与 scores 的共同父目录，或先打开批次，再追加评分目录。支持直接拖入多个目录。打开目录会替换当前工作区。所有数据只在本页读取。</p>
  <h3>02　从总体到单题</h3><p>按 / 搜索，点击对比条形筛选，点击散点或表格行打开运行。勾选多条运行后进入对比。详情中可用 ← → 切换，Esc 返回。拖动图表底部滑块缩放，双击重置。</p>
- <h3>03　理解数据</h3><p>每次只汇总一个批次。缺失显示 —，有效零值保留。平均内存按有效覆盖时长加权，CPU 核数由 CPU 时间除以运行耗时得到。时间曲线以各端本地时钟为准。模型首内容包含正文或工具增量。固定 SSE 只用于链路验证。</p>` +
+ <h3>03　查看得分</h3><p>绿色为 1 分，红色为 0 分，橙色为其他分数，灰色表示无数值得分。点击顶部分数筛选，再次点击取消。矩阵单条显示得分，多条显示各颜色的记录数。点击得分查看评分依据，点击记录数打开对应列表。各任务计分规则可能不同。</p>
+ <h3>04　理解数据</h3><p>每次只汇总一个批次。缺失显示 —，有效零值保留。平均内存按有效覆盖时长加权，CPU 核数由 CPU 时间除以运行耗时得到。时间曲线以各端本地时钟为准。模型首内容包含正文或工具增量。固定 SSE 只用于链路验证。</p>` +
         btn('打开演示数据', 'demo'),
     )
   $('#close').onclick = () => dialog.close()
@@ -1634,7 +1956,7 @@ function start() {
       const scroller = t.closest('.scroll'),
         { scrollLeft, scrollTop } = scroller
       render()
-      const next = $('.scroll')
+      const next = $('.run-table')
       if (next) {
         next.scrollTop = scrollTop
         next.scrollLeft = scrollLeft
@@ -1661,6 +1983,12 @@ function start() {
       case 'run':
         run(+v)
         break
+      case 'grade':
+        run(+v, 7)
+        break
+      case 'band':
+        change('band', state.band === v ? '' : v)
+        break
       case 'page':
         detailData = null
         state.run = null
@@ -1670,7 +1998,7 @@ function start() {
         scrollTo(0, 0)
         break
       case 'reset':
-        Object.assign(state, { q: '', h: '', w: '', status: '', offset: 0 })
+        Object.assign(state, { q: '', h: '', w: '', status: '', band: '', offset: 0 })
         render()
         break
       case 'cell': {
@@ -1687,7 +2015,7 @@ function start() {
       case 'offset':
         state.offset += +v
         render()
-        $('.scroll')?.parentElement.scrollIntoView()
+        $('.run-table')?.parentElement.scrollIntoView()
         break
       case 'back':
         back()
@@ -1705,6 +2033,18 @@ function start() {
         state.chosen.clear()
         render()
         break
+      case 'requestFrame':
+      case 'preview':
+        gallery = act === 'requestFrame' ? requestFrames : observations
+        previewFrame(+v)
+        break
+      case 'previous':
+      case 'next':
+        previewFrame(frameIndex + (act === 'next' ? 1 : -1))
+        break
+      case 'dismiss':
+        preview.close()
+        break
       case 'file':
         showFile(+v)
         break
@@ -1714,6 +2054,13 @@ function start() {
     }
   }
   document.onkeydown = (e) => {
+    if (preview.open) {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault()
+        previewFrame(frameIndex + (e.key === 'ArrowLeft' ? -1 : 1))
+      }
+      return
+    }
     if (dialog.open || !$('#loading').hidden || e.target.matches('input,select,textarea')) return
     if (e.key === 'Enter' && e.target.tagName === 'TR') e.target.click()
     if (e.key === '/' && $('#query')) {
@@ -1730,12 +2077,105 @@ function start() {
       JSON.parse(payload).map(([p, b]) => [
         p,
         {
+          ...(framePath.test(p) ? { png: b } : {}),
           size: (b.length * 3) / 4 - (b.endsWith('==') ? 2 : b.endsWith('=') ? 1 : 0),
           text: async () => new TextDecoder().decode(Uint8Array.from(atob(b), (c) => c.charCodeAt(0))),
         },
       ]),
     )
   else demo()
+}
+
+// Only resolve exact frame names in the active run. Never load a URL from archive text.
+const framePath = /(?:^|\/)media\/frame_[0-9]{6}\.png$/
+const inlineImage = /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i
+const preview = $('#preview')
+const frameUrls = new Map()
+const frameGroups = new Map()
+let observations = [], requestFrames = [], gallery = [], frameIndex = 0
+
+function releaseFrames() {
+  if (preview.open) preview.close()
+  for (const url of frameUrls.values()) URL.revokeObjectURL(url)
+  $('#frameView').replaceChildren()
+  frameUrls.clear()
+  frameGroups.clear()
+  observations = []
+  requestFrames = []
+  gallery = []
+}
+
+function imageSources(value, out = []) {
+  if (typeof value === 'string' && inlineImage.test(value)) out.push(value)
+  else if (value && typeof value === 'object') {
+    if (typeof value.image_ref === 'string') out.push(value.image_ref)
+    else if (value.type === 'image' && value.data) imageSources('data:' + value.mimeType + ';base64,' + value.data, out)
+    else for (const child of Object.values(value)) imageSources(child, out)
+  }
+  return out
+}
+
+function indexFrames(d) {
+  releaseFrames()
+  function add(row, value, title, list, feedback = '') {
+    const start = list.length
+    for (const source of imageSources(value)) list.push({ source, title, feedback, index: list.length, model: list === requestFrames })
+    if (list.length > start) frameGroups.set(row, list.slice(start))
+  }
+  add(d.task, d.task.image, '初始场景', observations)
+  d.t.forEach((x, i) => add(x, x.observation, '动作 ' + (i + 1) + ' · ' + x.action, observations, x.observation?.feedback))
+  d.q.forEach((x, i) => add(x, x.input?.messages, '模型输入 · 请求 #' + (i + 1), requestFrames))
+}
+
+function frameSrc(source) {
+  if (inlineImage.test(source)) return source
+  if (!/^media\/frame_[0-9]{6}\.png$/.test(source)) return ''
+  const file = batch.rows[state.run].files.get(source)
+  if (!file) return ''
+  if (file.png) return /^[a-z0-9+/=]+$/i.test(file.png) ? 'data:image/png;base64,' + file.png : ''
+  if (!(file instanceof Blob)) return ''
+  if (!frameUrls.has(source)) frameUrls.set(source, URL.createObjectURL(file))
+  return frameUrls.get(source)
+}
+
+function frameImage(frame) {
+  const src = frameSrc(frame.source)
+  return src ? '<img loading="lazy" alt="' + esc(frame.title) + '" src="' + src + '">' :
+    '<span class="missingFrame">未找到图片 · ' + esc(frame.source) + '</span>'
+}
+
+function thumbnail(frame) {
+  return btn(frameImage(frame) + '<span>' + esc(frame.title) + '</span>',
+    frame.model ? 'requestFrame' : 'preview', frame.index, 'thumbnail')
+}
+
+function thumbnails(row) {
+  const frames = frameGroups.get(row)
+  return frames ? '<div class="frames">' + frames.map(thumbnail).join('') + '</div>' : ''
+}
+
+function filmstrip() {
+  if (!observations.length) return ''
+  return panel('环境画面 · ' + observations.length,
+    hint('按动作顺序排列。点击图片放大，用左右键查看相邻画面与反馈。') +
+    '<div class="frames">' + observations.map(thumbnail).join('') + '</div>')
+}
+
+function previewFile(name) {
+  gallery = rawFiles.filter(([path]) => framePath.test(path)).map(([source]) => ({ source, title: source }))
+  previewFrame(gallery.findIndex((f) => f.source === name))
+}
+
+function previewFrame(index) {
+  if (index < 0 || index >= gallery.length) return
+  frameIndex = index
+  const frame = gallery[index]
+  $('#frameTitle').textContent = frame.title
+  $('#frameView').innerHTML = frameImage(frame) + '<p>' + esc(frame.feedback || '') + '</p>'
+  $('#framePosition').textContent = (index + 1) + ' / ' + gallery.length
+  $('#preview [data-act="previous"]').disabled = index === 0
+  $('#preview [data-act="next"]').disabled = index === gallery.length - 1
+  if (!preview.open) preview.showModal()
 }
 
 const detailTabs = [
@@ -1766,10 +2206,12 @@ const fileNames = [
   'workload/requests.jsonl',
   'workload/evaluation-input.json',
 ]
-async function run(id) {
+let returnScroll = []
+async function run(id, tab) {
   if (state.run == null) {
     backY = scrollY
-    state.tab = state.page === 3 ? 7 : 0
+    returnScroll = [...main.querySelectorAll('.scroll')].map((el) => [el.scrollLeft, el.scrollTop])
+    state.tab = tab ?? (state.page === 3 ? 7 : 0)
   }
   const r = batch.rows[id]
   if (!r) return
@@ -1800,6 +2242,7 @@ async function run(id) {
       sec: sec || [],
       links: links || [],
     }
+    indexFrames(detailData)
     state.run = id
     render()
     scrollTo(0, 0)
@@ -1811,6 +2254,9 @@ function back() {
   state.run = null
   detailData = null
   render()
+  main.querySelectorAll('.scroll').forEach((el, i) => {
+    if (returnScroll[i]) el.scrollTo(...returnScroll[i])
+  })
   scrollTo(0, backY)
 }
 function neighbors() {
@@ -1836,6 +2282,7 @@ function drawDetail() {
     '</h1>' +
     badge(r.execution_status) +
     badge(r.collection_status) +
+    scoreBadge(r) +
     tag(
       batch.demo
         ? '合成演示'
@@ -1954,7 +2401,7 @@ function summary(r, d) {
       panel(
         '任务与回答',
         promptView(d) + fold('最终回答', d.ep.answer),
-        btn('评分 ' + badge(r.evaluation) + ' ›', 'tab', 7, 'link'),
+        btn('评分 ' + scoreStatus(r) + ' ›', 'tab', 7, 'link'),
       ),
       panel('交互轨迹 · B 端', events(d, 6), btn('全部轨迹 ›', 'tab', 4, 'link')),
     ) +
@@ -2195,6 +2642,7 @@ function requestView(x) {
     }) +
     '<h3>网关时间点 · 距请求开始 ms</h3>' +
     kv(Object.fromEntries(stages.map((k) => [k, fmt(ms(x[k + '_ns'], x.start_ns), 3)]))) +
+    thumbnails(x) +
     '<h3>模型可见输出</h3>' +
     pre(x.text) +
     fold('工具调用', x.calls) +
@@ -2353,7 +2801,7 @@ function events(d, limit) {
           ? '<h3>动作</h3>' +
             pre(action) +
             '<h3>返回</h3>' +
-            images(x.observation) +
+            thumbnails(x) +
             pre(x.observation) +
             fold('调用与回执', x)
           : requestView(x)
@@ -2382,6 +2830,7 @@ function events(d, limit) {
 }
 function trajectory(r, d) {
   return (
+    filmstrip() +
     panel(
       '模型与工具时间轴',
       hint('B 端本地时间。点击事件查看输入与输出，关联列显示来源请求和反馈进入的下一次请求。') +
@@ -2394,7 +2843,7 @@ function trajectory(r, d) {
         ['调用', '操作', '状态', 'B 端耗时 ms', '参数', '返回', '回执', '进入下一请求'],
         d.t.map((x, i) =>
           tr([
-            eventLink('工具 #' + (i + 1), () => pre(x), '#' + (i + 1)),
+            eventLink('工具 #' + (i + 1), () => thumbnails(x) + pre(x), '#' + (i + 1)),
             esc(parse(x.action)?.name ?? parse(x.action)?.tool),
             badge(x.ok ? 'ok' : 'failed'),
             fmt(duration(x), 3),
@@ -2580,22 +3029,35 @@ function quality(r, d) {
     )
   )
 }
-function images(o) {
-  const found = []
-  function visit(x) {
-    if (typeof x === 'string' && /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(x)) found.push(x)
-    else if (x && typeof x === 'object') {
-      if (x.type === 'image' && x.data) visit('data:' + x.mimeType + ';base64,' + x.data)
-      else Object.values(x).forEach(visit)
+const promptView = (d) =>
+  '<div class="long">' + esc(parse(d.task.prompt)?.query ?? d.task.prompt) + '</div>' + thumbnails(d.task)
+function scoreNotes(metrics) {
+  const notes = []
+  if (Array.isArray(metrics.required_actions)) {
+    for (const action of metrics.required_actions)
+      if (action?.invoked === false)
+        notes.push('未执行必需调用　' + action.tool + ' ' + JSON.stringify(action.params ?? {}))
+  }
+  if (Array.isArray(metrics.targets_eval)) {
+    for (const target of metrics.targets_eval) {
+      if (target?.ok !== false || !Array.isArray(target.diffs)) continue
+      for (const diff of target.diffs)
+        if (diff)
+          notes.push(
+            target.device_id +
+              ' · ' +
+              diff.attribute +
+              '　期望 ' +
+              JSON.stringify(diff.expected) +
+              '，实际 ' +
+              JSON.stringify(diff.actual),
+          )
     }
   }
-  visit(o)
-  return uniq(found)
-    .map((src) => '<img alt="环境图像" src="' + src + '">')
-    .join('')
+  return notes.length
+    ? '<div class="score-notes bad"><b>未满足的评分条件</b><br>' + notes.map(esc).join('<br>') + '</div>'
+    : ''
 }
-const promptView = (d) =>
-  '<div class="long">' + esc(parse(d.task.prompt)?.query ?? d.task.prompt) + '</div>' + images(d.task.image)
 function taskScore(r, d) {
   const groups = uniq(r.reports.filter((a) => a.status === 'completed').map((a) => a.group))
   const selected = r.selected
@@ -2604,20 +3066,17 @@ function taskScore(r, d) {
   const fields = Object.entries(m).filter(([, v]) => v == null || typeof v !== 'object')
   const parts = Object.entries(m).filter(([, v]) => v != null && typeof v === 'object')
   return (
-    pair(
-      panel('原生任务', promptView(d) + fold('完整题面', d.task) + fold('评测入口', d.evaluation)),
-      panel('最终回答', pre(d.ep.answer) + fold('动作与环境', d.ep)),
-    ) +
     panel(
-      '原生评分 ' + badge(r.evaluation),
-      hint(
-        '评分完成不代表任务成功。' +
-          (r.invalid ? '有 ' + r.invalid + ' 条报告来源不符，已排除。' : '') +
-          (batch.plan.mode === 'fixed_sse' ? '固定响应仅用于链路验证。' : ''),
-      ) +
+      '原生评分 ' + scoreStatus(r) + scoreBadge(r),
+      scoreNotes(m) +
+        hint(
+          '评分完成不代表任务成功。' +
+            (r.invalid ? '有 ' + r.invalid + ' 条报告来源不符，已排除。' : '') +
+            (batch.plan.mode === 'fixed_sse' ? '固定响应仅用于链路验证。' : ''),
+        ) +
         (selected
           ? kv({
-              主指标: typeof r.value === 'object' ? '见下方分项' : r.value,
+              主指标: r.value ?? '见下方分项',
               '评测耗时 ms': fmt(ms(selected.finished_ns, selected.started_ns)),
               需要模型判分: r.requires_llm_judge ?? d.task.judge,
               '评测 ID': selected.evaluation_id,
@@ -2641,6 +3100,10 @@ function taskScore(r, d) {
             selected?.group || '',
           )
         : '',
+    ) +
+    pair(
+      panel('原生任务', promptView(d) + fold('完整题面', d.task) + fold('评测入口', d.evaluation)),
+      panel('最终回答', pre(d.ep.answer) + fold('动作与环境', d.ep)),
     )
   )
 }
@@ -2658,6 +3121,7 @@ function raw(r) {
 }
 async function showFile(i) {
   const [name, file] = rawFiles[i]
+  if (framePath.test(name)) return previewFile(name)
   try {
     modal(name, '<div id="rawNav" class="row"></div><div id="rawText">正在读取…</div>')
     const target = $('#rawText')
@@ -2745,6 +3209,7 @@ function comparison() {
             '执行 / 采集',
             ...rows.map((r) => badge(r.execution_status) + ' ' + badge(r.collection_status)),
           ]),
+          tr(['评分 / 得分', ...rows.map((r) => scoreStatus(r) + ' ' + scoreBadge(r, true))]),
           ...Object.entries(metrics).map(([k, [title, unit]]) =>
             tr([title + ' ' + unit, ...rows.map((r) => metric(r, k))]),
           ),
@@ -2758,13 +3223,13 @@ function comparison() {
 // Synthetic data stays in memory and is replaced when a directory is opened.
 function demo() {
   const rows = [],
-    workloads = ['simuhome', 'tau2-bench', 'alfworld-visual', 'assetopsbench']
-  for (let i = 0; i < 48; i++) {
+    workloads = ['simuhome', 'tau2-bench', 'alfworld-visual']
+  for (let i = 0; i < 36; i++) {
     const j = i % 6,
       harness = ['pi', 'openhands', 'dsh', 'oh-my-pi', 'zeroclaw', 'picoclaw'][j],
-      workload = workloads[Math.floor(i / 6) % 4]
+      workload = workloads[Math.floor(i / 6) % workloads.length]
     const id = String(i + 1).padStart(3, '0'),
-      task_id = 'example_' + workload + '_' + (i < 24 ? 1 : 2)
+      task_id = 'example_' + workload + '_' + (i < 18 ? 1 : 2)
     const r = {
       id: i,
       case_id: id + '-demo',
@@ -2899,17 +3364,17 @@ function demo() {
       r.reports.push({
         status: 'completed',
         evaluation_id: 'demo-' + i,
-        native_metrics: { score: i % 5 ? 1 : 0 },
+        native_metrics: { score: i % 5 === 0 ? 0 : i % 7 === 0 ? 0.5 : 1 },
       })
     score(r)
     summarize(r, m, sec, q, tools, n)
     rows.push(r)
   }
   batch = {
-    name: '演示批次 · 48 条运行',
+    name: '演示批次 · 36 条运行',
     demo: true,
     id: 'demo',
-    plan: { mode: 'demo', count: 48 },
+    plan: { mode: 'demo', count: 36 },
     rows,
     aggregates: [],
   }

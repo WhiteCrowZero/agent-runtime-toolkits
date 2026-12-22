@@ -23,7 +23,7 @@ from .comparison import COMPARISON_FAILURES, verify_frame
 from .evidence import seal
 from .resume import restore
 from .evaluation import publish_online
-from .plan import IDLE_TIMEOUT_SECONDS, model_env, node, plan, preview_summary, provider, request, settings, selected
+from .plan import IDLE_TIMEOUT_SECONDS, node, plan, preview_summary, provider, request, settings, selected
 from .scenes import Worker, freeze
 
 
@@ -124,7 +124,7 @@ class Run:
             self.final = result["final"]
             if (self.w == "tau2-bench" and not self.plan["calibration"] and not self.termination_reason
                     and self.requests and self.requests[-1].get("ok")):
-                self.failure = self.failure or "dialogue_interrupted"
+                self.failure = self.failure or "agent_exit"
             if any(t.get("fatal") for t in self.tools):
                 self.failure = self.failure or "environment"
             elif (self.w == "alfworld-visual" and not self.plan["calibration"]
@@ -196,7 +196,7 @@ class Session:
         source = Path(host.plan["catalogs"][role]["source"])
         try:
             self.worker = Worker(
-                role, Path(self.tmp.name), source, context, host.server.get("shader_cache"), host.user_env
+                role, Path(self.tmp.name), source, context, host.server.get("shader_cache")
             )
         except Exception:
             self.tmp.cleanup()
@@ -299,7 +299,7 @@ class Host:
         self.cfg = cfg = settings(args, server=True)
         self.server = cfg["deployment"]["server"]
         self.provider = provider(cfg, args.env_file)
-        model, api_key = self.provider
+        model, _ = self.provider
         self.base = dict(
             cfg["base"],
             model=model.name if model else "gpt-4o",
@@ -312,13 +312,6 @@ class Host:
             }
             self.base["provider_url"] = model.base_url
             self.base["provider_protocol"] = model.protocol
-        self.user_env = {}
-        if model is None:
-            self.base["user_model"] = "fixture"
-        elif "tau2-bench" in self.base["workloads"]:
-            self.base["user_model"] = model.name
-            # Only the simulator worker receives these. Keep credentials out of the plan.
-            self.user_env = model_env(model, api_key)
         self.key = cfg["control_key"]
         self.service_key = secrets.token_hex(32)
         self.ports = {

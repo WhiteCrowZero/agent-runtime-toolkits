@@ -219,10 +219,9 @@ def publish(folder, src, evaluator, execute, *, paid=False, scope="episode"):
 
 def evaluator_info(plan, row, index, judge, current=None):
     catalog = plan["catalogs"][row["workload"]]
-    self_judge = row["workload"] == "assetopsbench" and bool(judge)
     return dict(
-        type="fixture" if judge and judge["simulated"] else "self_judged" if self_judge else "native",
-        entry="evaluation.scorers.llm_judge.LLMJudgeScorer" if self_judge else catalog["entry"],
+        type="fixture" if judge and judge["simulated"] else "native",
+        entry=catalog["entry"],
         mode=index["mode"],
         task_set=catalog["task_set"],
         judge=judge,
@@ -290,6 +289,8 @@ def evaluate_one(args, plan, path, scores, row, cache):
     name = row["workload"]
     adapter = REGISTRY[name]
     root = args.workload_root.resolve()
+    if name == "tau2-bench" and (row["task_set"] not in adapter.SETS or index["judge"]):
+        return dict(status="unsupported", error="Telecom Solo requires a new batch with telecom_solo_base")
     online = index["mode"] == "online"
     judge = judge_settings(plan) if index["judge"] else None
     paid = bool(judge and not judge["simulated"])
@@ -431,6 +432,9 @@ def build_aggregates(args, plan, path, rows, scores, cache):
             batch_id=plan["batch_id"], workload=w, harness=h, domain=domain, split=split, planned=len(cases)
         )
         adapter = REGISTRY[w]
+        if w == "tau2-bench" and plan["task_sets"][w] not in adapter.SETS:
+            output.append(dict(desc, status="unsupported", error="Legacy dialogue batch"))
+            continue
         if not hasattr(adapter, "aggregate"):
             output.append(dict(desc, status="unsupported"))
             continue
@@ -486,8 +490,6 @@ def build_aggregates(args, plan, path, rows, scores, cache):
             info["judge"] = json.loads(next(iter(judges)))
             if info["judge"].get("simulated"):
                 info["type"] = "fixture"
-            elif info["judge"].get("self_judging") and w == "assetopsbench":
-                info["type"] = "self_judged"
         folder = scores / "_aggregate"
         src = dict(desc, members=identities)
         with locked(folder):

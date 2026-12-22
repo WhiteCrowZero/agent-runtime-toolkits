@@ -22,6 +22,16 @@ def _issue(row):
             or row["evaluation_status"] in {"failed", "blocked", "unsupported"})
 
 
+def _score(row):
+    status = row["evaluation_status"]
+    if status != "completed" or "native_metrics" not in row:
+        return status
+    metrics = row["native_metrics"]
+    key = {"alfworld-visual": "average_points", "tau2-bench": "reward"}.get(row["workload"], "score")
+    value = metrics.get(key)
+    return "-" if value is None else value
+
+
 def print_report(report, details, page):
     width = min(120, get_terminal_size().columns)
     judge = "returned" in report
@@ -44,18 +54,18 @@ def print_report(report, details, page):
     if not rows:
         return
 
-    def line(harness, workload, task, run, score):
-        cells = zip((harness, workload, task, run, score), (13, 14, max(8, width - 55), 11, 13))
+    def line(harness, workload, task, run, score, termination):
+        cells = zip((harness, workload, task, run, score, termination),
+                    (10, 15, max(8, width - 68), 10, 11, 17))
         print(" ".join(_cell(value, size) for value, size in cells).rstrip())
 
-    line("Harness", "Workload", "Trial / task", "Run", "Score")
+    line("Harness", "Workload", "Trial / task", "Run", "Score", "Termination")
     for row in rows[(page - 1) * 10:page * 10]:
         run = row.get("status") or row.get("execution_status") or "-"
         if run == "ok" and not row.get("collection_complete"):
             run = "incomplete"
-        line(row["harness"], row["workload"], f"{row['trial']} / {row['task_id']}", run, row["evaluation_status"])
-        if details and row.get("termination_reason"):
-            print("  终止原因", row["termination_reason"])
+        line(row["harness"], row["workload"], f"{row['trial']} / {row['task_id']}", run,
+             _score(row), row.get("termination_reason") or "-")
     if pages > 1:
         hint = f"  下一页 --page {page + 1}" if page < pages else ""
         print(f"第 {page}/{pages} 页，共 {len(rows)} 项{hint}")

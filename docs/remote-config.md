@@ -2,7 +2,7 @@
 
 [全量配置](../configs/remote.toml) · [Smoke 配置](../configs/smoke.toml) · [两端启动指南](edge-matrix.md) · [采集数据字段](data-contract.md)
 
-两端使用同一份实验配置。下表以 `remote.toml` 为主。当前 `smoke.toml` 选择六个 Harness，分别跑一道 SimuHome、ALFWorld 和 AssetOpsBench 题，默认共 18 项。直接运行见第 6 节。
+两端使用同一份实验配置。下表以 `remote.toml` 为主。当前 `smoke.toml` 选择六个 Harness，分别跑一道 SimuHome、τ² Telecom Solo 和 ALFWorld Visual 题，默认共 18 项。直接运行见第 6 节。
 
 **只换本次实验的对象或题号，直接用命令行。** 长期改变实验范围、采样频率或网络拓扑时，再改 TOML。更换供应商、模型 ID 或密钥时，通常只改宿主机的 `.env`。
 
@@ -30,7 +30,7 @@
 | `allow_http` | `true` | `true` 允许内部服务使用 HTTP，`false` 仅允许 HTTPS。改为 false 前先部署 HTTPS 并更新所有相关 URL。 |
 | `control_key_file` | `".runtime/remote-v6.key"` | 本地密钥文件路径。两端内容一致，独立随机生成，去除首尾空白后为 32～128 位英文字母、数字、下划线或短横线。与模型密钥分开。 |
 | `harnesses` | 下列六项 | `"all"` 或非空、不重复的名称数组。可选 `zeroclaw`、`picoclaw`、`pi`、`openhands`、`dsh`、`oh-my-pi`。 |
-| `workloads` | 下列四项 | `"all"` 或非空、不重复的名称数组。可选 `simuhome`、`tau2-bench`、`alfworld-visual`、`assetopsbench`。 |
+| `workloads` | 全部三项 | `"all"` 或非空、不重复的名称数组。可选 `simuhome`、`tau2-bench`、`alfworld-visual`。 |
 | `model` | `"fixture"` | 引用已定义的模型配置名。当前可选 `"fixture"`、`"real"`，可被 `--model` 覆盖。建议默认模拟。 |
 | `order` | `"serial"` | 仅支持串行。依次遍历 Harness → Workload → 题号，按选定列表的顺序执行。 |
 
@@ -43,11 +43,10 @@
 | Workload | remote 题集 | smoke 题集 | smoke 预设任务 ID |
 |---|---|---|---|
 | SimuHome | `snapshot` | `snapshot` | `qt3_feasible_seed_1` |
-| τ²-Bench | `text_nontrain` | `three_domain_test` | `retail/5` |
+| τ² Telecom Solo | `telecom_solo_base` | `telecom_solo_base` | `telecom/[mobile_data_issue]airplane_mode_on\|user_abroad_roaming_enabled_off[PERSONA:None]` |
 | ALFWorld Visual | `visual_eval` | `visual_eval` | `valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790` |
-| AssetOpsBench | `suite_all` | `suite_open` | `1` |
 
-`remote.toml` 对四个环境均选 `tasks = "all"`，总数由实际清单决定。`smoke.toml` 为每个环境预设一道题，只有列入 `[experiment].workloads` 的环境才会执行。
+`remote.toml` 默认启用全部三个环境，各环境均选 `tasks = "all"`，总数由实际清单决定。`smoke.toml` 为每个环境预设一道题，只有列入 `[experiment].workloads` 的环境才会执行。
 
 ```toml
 # 在 smoke.toml 的 [experiment] 中修改以下字段
@@ -57,7 +56,7 @@ trials = 1
 seed = 42
 ```
 
-在该配置中将 `workloads` 改为 `"all"` 可选中四个环境，单轮共 24 项。两端同步后重启服务。命令行只能缩小配置范围。`--task` 会同时应用到所选环境，按 ID 选单题时请一并指定 `--workload`。
+在该配置中将 `workloads` 改为 `"all"` 可选中三个环境，单轮共 18 项。两端同步后重启服务。命令行只能缩小配置范围。`--task` 会同时应用到所选环境，按 ID 选单题时请一并指定 `--workload`。
 
 ## 3. 模型 [models.fixture] 与 [models.real]
 
@@ -76,14 +75,14 @@ seed = 42
 
 ### 统一切换模型模式
 
-| 两端启动参数 | Agent | τ² 用户模拟器 | 需要模型的 Judge |
+| 两端启动参数 | Agent | τ² Telecom Solo | 需要模型的 Judge |
 |---|---|---|---|
-| 默认配置，无额外参数 | 固定 SSE | 本地固定回复 | 本地固定判定，仅用于检查流程 |
-| `--model real --live` | 真实推理 | 复用 Agent 的模型、地址和凭据 | 运行 `evaluate` 时复用同一配置 |
+| 默认配置，无额外参数 | 固定 SSE | 查网络状态后结束 | 本地固定判定，仅用于检查流程 |
+| `--model real --live` | 真实推理 | Agent 独立操作，无用户模型 | 运行 `evaluate` 时复用同一配置 |
 
-`serve` 和 `edge` 同时切换。独立评分从归档计划继承模式，无需再次传模型开关。真实批次的三个角色均可能产生费用，缺少必要凭据的任务或评分会被阻止。固定响应只验证交互链路，无法证明模型能看懂图片或完成任务。
+`serve` 和 `edge` 同时切换。独立评分从归档计划继承模式，无需再次传模型开关。真实批次的 Agent 和模型判分均可能产生费用，缺少必要凭据的任务或评分会被阻止。固定响应只验证交互链路，无法证明模型能看懂图片或完成任务。
 
-真实模式下，宿主机的 `serve` 和 `evaluate` 默认读取源码项目根目录的 `.env`。可用 `--env-file 路径` 替换默认文件。系统环境变量优先，也可以只用环境变量。Agent、τ² 用户模拟器和 Judge 共用一份配置。运行 `evaluate` 时使用同一份环境文件，不需要单独设置 Judge。SimuHome 的三票使用同一模型，AssetOpsBench 的模型自评单独标识。详见[费用和失败处理](edge-matrix.md#费用和失败处理)。
+真实模式下，宿主机的 `serve` 和 `evaluate` 默认读取源码项目根目录的 `.env`。可用 `--env-file 路径` 替换默认文件。系统环境变量优先，也可以只用环境变量。Agent 和 Judge 共用一份配置。运行 `evaluate` 时使用同一份环境文件，不需要单独设置 Judge。SimuHome 的三票使用同一模型。详见[费用和失败处理](edge-matrix.md#费用和失败处理)。
 
 ### 宿主机的 DeepSeek 配置示例
 
@@ -153,7 +152,6 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 | `deployment.server.ports` | `simuhome` | 17101 | 18101 | `workloads.simuhome.base_url` |
 | `deployment.server.ports` | `tau2-bench` | 17102 | 18102 | `workloads.tau2-bench.base_url` |
 | `deployment.server.ports` | `alfworld-visual` | 17103 | 18103 | `workloads.alfworld-visual.base_url` |
-| `deployment.server.ports` | `assetopsbench` | 17104 | 18104 | `workloads.assetopsbench.base_url` |
 
 - **换端口**：若 `control_port = 17410`，默认偏移下就写 `control_url = "http://192.168.136.1:18410"`，并重启转发和 serve。
 - **换网段**：更新表中所有外部 URL 的主机地址。转发命令的 `--bind` 填 Windows 面向虚拟机的地址，`--peer` 填虚拟机地址。只有虚拟机 IP 变化时，通常只需调整 peer。
@@ -169,7 +167,7 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 xvfb-run -a .venv/bin/art serve --config configs/smoke.toml
 ```
 
-虚拟机先预览计划。默认应看到 `count = 12`，确认 `blocked = 0` 再执行。每次使用新的输出名。
+虚拟机先预览计划。默认应看到 `Total: 18`，确认 `Blocked: 0` 再执行。每次使用新的输出名。
 
 ```bash
 .venv/bin/art edge --config configs/smoke.toml --plan-only

@@ -6,9 +6,10 @@ import re
 from pathlib import Path
 
 
-def files(root):
+def files(root, *, frames=False):
     for path in sorted(root.rglob("*")):
-        if path.suffix not in (".json", ".jsonl") or not path.is_file():
+        frame = frames and re.fullmatch(r"[^/]+/[^/]+/media/frame_[0-9]{6}\.png", path.relative_to(root).as_posix())
+        if not (frame or path.suffix in (".json", ".jsonl")) or not path.is_file():
             continue
         if path.resolve() != path or any(s.startswith(".") for s in path.relative_to(root).parts):
             continue
@@ -23,7 +24,7 @@ def collect(directory, scores=None):
     batch = meta.get("batch_id")
     if meta.get("layout_version") != 7 or not isinstance(batch, str) or not re.fullmatch(r"[\w-]+", batch):
         raise ValueError("需要有效的 Edge v7 批次")
-    for path in files(directory):
+    for path in files(directory, frames=True):
         rel = path.relative_to(directory)
         if rel.as_posix() in ("plan.json", "batch.jsonl") or (
             len(rel.parts) >= 3 and rel.parts[0] in meta["cases"]
@@ -59,6 +60,8 @@ METADATA_IN_TEXT = re.compile(r"(?:commit|sha\d|md5|hash|digest|fingerprint|chec
 
 
 def payload(file):
+    if file.suffix == ".png":
+        return file.read_bytes()
     raw = file.read_text(encoding="utf-8")
     records = raw.splitlines() if file.suffix == ".jsonl" else [raw]
     return "\n".join(

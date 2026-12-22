@@ -1,4 +1,4 @@
-"""Chat Completions gateway with streaming observation and native dialogue routing."""
+"""Chat Completions gateway with streaming observation."""
 
 import http.client
 import json
@@ -80,65 +80,6 @@ class Events:
         self.row.update(text="".join(self.text), calls=list(self.calls.values()))
 
 
-class Dialogue(Events):
-    """Translate a complete customer-facing turn into an MCP action before SDK exit."""
-
-    def __init__(self, row, body):
-        super().__init__(row)
-        self.name = next((t["function"]["name"] for t in body.get("tools", [])
-                          if t["function"]["name"].lower().endswith("workload")), None)
-        if not self.name:
-            raise ConfigError("Missing tau2 workload tool")
-        self.out = bytearray()
-
-    def translate(self, block, received):
-        self.out.clear()
-        done = self.row.get("done")
-        self.feed(block, received, None)
-        if not done and self.row.get("done"):
-            self.out.extend(b"data: [DONE]\n\n")
-        return bytes(self.out)
-
-    def event(self, event, received, written):
-        super().event(event, received, written)
-        for choice in event.get("choices", []):
-            delta = choice.setdefault("delta", {})
-            # Forward reasoning immediately. Only text/tool fragments need disambiguation.
-            delta.pop("content", None)
-            delta.pop("tool_calls", None)
-            reason = choice.get("finish_reason")
-            if not reason:
-                continue
-            text = "".join(self.text)
-            calls = list(self.calls.values())
-            message = None
-            if reason == "stop" and not calls:
-                message = text
-            elif len(calls) == 1 and calls[0]["name"] == "finish" and reason in ("stop", "tool_calls"):
-                message = json.loads(calls[0]["arguments"])["message"]
-            if message is not None:
-                if not isinstance(message, str) or not message.strip():
-                    raise ValueError("Empty tau2 response")
-                action = json.dumps({"name": "respond", "arguments": {"text": message}}, ensure_ascii=False)
-                calls = [dict(id="call_" + uuid4().hex, name=self.name, arguments=json.dumps({"action": action}))]
-                self.row["delivered_calls"] = calls
-                choice["finish_reason"] = "tool_calls"
-            elif text:
-                delta["content"] = text
-            if calls:
-                delta["tool_calls"] = [
-                    dict(index=i, id=c["id"], type="function",
-                         function=dict(name=c["name"], arguments=c["arguments"]))
-                    for i, c in enumerate(calls)
-                ]
-                # SDKs may stop consuming deltas as soon as finish_reason is set.
-                chunk = dict(event, choices=[dict(choice, finish_reason=None)])
-                chunk.pop("usage", None)
-                self.out.extend(b"data: " + encode(chunk) + b"\n\n")
-                choice["delta"] = {}
-        self.out.extend(b"data: " + encode(event) + b"\n\n")
-
-
 def auxiliary(run, body):
     # The native OpenHands condenser sends a tool-free JSON completion.
     return run.h == "openhands" and not body.get("tools") and body.get("stream", False) is False
@@ -153,7 +94,10 @@ def fixture(handler, run, body):
             "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
         })
     final = any("receipt" in str(m) and re.search(r"[a-f0-9]{32}", str(m)) for m in body["messages"])
-    chunks = fixed(body, run.action, final)
+    if final and run.w == "tau2-bench" and not run.plan.get("calibration"):
+        chunks = fixed(body, '{"name":"done"}', False)
+    else:
+        chunks = fixed(body, run.action, final)
     raw = b"".join(b"data: " + encode(c) + b"\n\n" for c in chunks) + b"data: [DONE]\n\n"
     handler.reply(raw, kind="text/event-stream")
 
@@ -297,10 +241,8 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         headers["Authorization"] = "Bearer " + secret
     blocks = queue.Queue(128)
     payload = bytearray()
-    dialogue = (Dialogue(row, body) if not plain and getattr(run, "w", None) == "tau2-bench"
-                and not run.plan.get("calibration") else None)
     observer = (threading.Thread(target=Events(row).consume, args=(blocks,))
-                if capture and not plain and not dialogue else None)
+                if capture and not plain else None)
     if observer:
         observer.start()
     if not run.connection:
@@ -340,14 +282,7 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
             received = now()
             if block.strip() and not block.lstrip().startswith(b":"):
                 run.last_progress = received / 1e9
-            wire = block
-            if dialogue and response.status == 200:
-                try:
-                    wire = dialogue.translate(block, received)
-                except (ValueError, KeyError, TypeError, AttributeError) as exc:
-                    raise http.client.HTTPException("Invalid dialogue stream") from exc
-            if wire:
-                handler.wfile.write(b"%x\r\n" % len(wire) + wire + b"\r\n")
+            handler.wfile.write(b"%x\r\n" % len(block) + block + b"\r\n")
             written = now()
             row.setdefault("first_block_ns", received)
             row.update(
@@ -355,11 +290,7 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
                 blocks=row["blocks"] + 1,
                 response_bytes=row["response_bytes"] + len(block),
             )
-            if dialogue and response.status == 200:
-                row["delivered_bytes"] = row.get("delivered_bytes", 0) + len(wire)
-                if row.get("finish_reason") and row.get("first_content_written_ns") is None:
-                    row["first_content_written_ns"] = written
-            elif plain and capture and response.status == 200:
+            if plain and capture and response.status == 200:
                 payload.extend(block)
             elif capture and response.status == 200:
                 try:
@@ -384,8 +315,6 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         handler.close_connection = True
     finally:
         row["end_ns"] = now()
-        if dialogue:
-            row.update(text="".join(dialogue.text), calls=list(dialogue.calls.values()))
         if observer:
             blocks.put(None)
             observer.join()

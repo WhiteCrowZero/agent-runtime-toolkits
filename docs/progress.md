@@ -1,13 +1,21 @@
 # 实施进度和验证记录
 
+## 2026-12-22 · τ² Telecom Solo 本地接入与验证
+
+`tau2-bench` 切换到英文 `telecom_solo_base`，选用 114 道工单。由外部 Harness 操作原生 Solo 工具，离线严格回放环境断言和动作检查，无用户模型和 Judge。详见[选题范围](experiment-method.md)和[运行命令](edge-matrix.md#单独运行-τ²-telecom-solo)。
+
+- 本地 `art edge --plan-only` 预检六个 Harness 共 684 项，阻塞 0 项。两道工单分别覆盖两种奖励依据，用临时 `local_http` 配置、固定 SSE 和 `--diagnostic-root-pid` 各跑六个 Harness。`art evaluate --missing-only --aggregate` 和 `art edge-report --details` 核对 12 项执行、归档、评分和分组汇总。固定动作只查询网络状态随后结束，均为 0 分。未使用正式 cgroup 采样，不能用于性能比较。
+- 在 τ² 虚拟环境中逐题回放，固定查询后结束的 114 题均得 0 分，上游参考动作的 114 题均得 1 分，496 个预期写操作全部匹配。两组均跳过数据库比较。参考动作仅用于验证评分，未提供给 Harness。
+- `ART_REMOTE_HTTP_TEST=1 .venv/bin/python -m unittest discover -s tests` 共 177 项，171 项通过、6 项跳过。未运行付费模型或虚拟机实验。
+
 ## 2026-12-22 · 受控对比组，待运行验证
 
 四份清单共用 [controlled.toml](../configs/controlled.toml)，统一六个 Harness 的上下文、决策预算和模型生成参数。ALFWorld 固定为当前单帧和原生文本历史，保存原始观测，环境限 50 步。加入依赖预检、边缘端单帧转发、网关检查和归档复核。未运行回归测试或模型实验，尚未确认端点参数兼容性、六个 Harness 的实际表现及新增观察开销。
 
 ## 2026-12-21 · Edge v7 原生评分接入，待验收
 
-已改动原生清单、会话、归档、独立评分和报告接口。四个适配器的具体入口见[数据契约](data-contract.md)，使用方式及模型配置见[运行指南](edge-matrix.md)。六个 Harness 均已接入首帧和 MCP 工具返回图像。Pi 使用项目适配，其余使用原生 MCP 客户端。第一阶段模型采集统一走 Gateway。τ² 范围为英文文本。AssetOpsBench 以公开场景所需的工具为接入范围，完整场景包及其他工具未验收。无旧版兼容路径。
+已改动原生清单、会话、归档、独立评分和报告接口。三个适配器的具体入口见[数据契约](data-contract.md)，使用方式及模型配置见[运行指南](edge-matrix.md)。六个 Harness 均已接入首帧和 MCP 工具返回图像。Pi 使用项目适配，其余使用原生 MCP 客户端。第一阶段模型采集统一走 Gateway。τ² 范围为英文文本。无旧版兼容路径。
 
-此次收尾仅静态核对代码，未追加测试或实验。A01–A04、N01–N05 均未验证，未生成评分样例或差异报告。Runtime Viewer 未改动，V01–V08 未执行。采集完整性与开销均待验证。
+此次收尾仅静态核对代码，未追加测试或实验。A01–A03、N01–N05 均未验证，未生成评分样例或差异报告。Runtime Viewer 未改动，V01–V08 未执行。采集完整性与开销均待验证。
 
 v5、v6 的运行记录可查阅 Git 历史，旧归档需使用对应版本复核。

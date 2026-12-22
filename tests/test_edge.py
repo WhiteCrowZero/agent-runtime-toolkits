@@ -188,7 +188,7 @@ class MatrixIntegrity(unittest.TestCase):
 
     def test_current_matrix_and_minimal_dsh(self):
         self.assertEqual(set(runner.HARNESSES), {"pi", "openhands", "dsh", "oh-my-pi", "zeroclaw", "picoclaw"})
-        self.assertEqual(set(runner.WORKLOADS), {"simuhome", "tau2-bench", "alfworld-visual", "assetopsbench"})
+        self.assertEqual(set(runner.WORKLOADS), {"simuhome", "tau2-bench", "alfworld-visual"})
         cmd = runner.harness("dsh", self.path, self.path, {"model": "test", "url": "http://localhost"}, {})
         self.assertEqual(cmd[-1], "sdk-minimal")
         patch = json.loads((self.path / "profile.yml").read_text())

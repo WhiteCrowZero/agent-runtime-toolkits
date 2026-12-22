@@ -29,4 +29,4 @@
 
 直接使用 `.venv/bin/python -m agent_runtime_toolkits.collectors --output /tmp/art-meter --interval-ms 200 -- sleep 1` 可诊断一个本地根进程。独立采集与 Edge v7 的 Harness 组测量有不同边界。
 
-`scripts/calibrate_collectors.py` 使用[随包提供的负载与验证器](../src/agent_runtime_toolkits/calibration)进行 Docker 校准。亦可通过 `art calibrate PATH --benchmark-root DIR` 使用 `DIR/calibration/` 下的同名脚本。`scripts/measure_gateway.py`、`scripts/measure_claws.py` 和 `scripts/claw_report.py` 保留常驻开销对照。各自的参数请用 `--help` 查看。项目也保留 [eBPF 读取器](../ebpf/README.md) 及公共容器采集实现。AssetOpsBench 的临时 CouchDB 容器由 B 管理，不纳入 A 的计量组。
+`scripts/calibrate_collectors.py` 使用[随包提供的负载与验证器](../src/agent_runtime_toolkits/calibration)进行 Docker 校准。亦可通过 `art calibrate PATH --benchmark-root DIR` 使用 `DIR/calibration/` 下的同名脚本。`scripts/measure_gateway.py`、`scripts/measure_claws.py` 和 `scripts/claw_report.py` 保留常驻开销对照。各自的参数请用 `--help` 查看。项目也保留 [eBPF 读取器](../ebpf/README.md) 及公共容器采集实现。

@@ -63,7 +63,7 @@ class EdgeScope(unittest.TestCase):
             controllers.write_text("memory cpu")
             run.return_value = dict(ok=True)
             self.assertEqual(runner.main(self.args), 0)
-        self.assertEqual(run.call_count, 24)
+        self.assertEqual(run.call_count, 18)
         plan = json.loads((self.output / "plan.json").read_bytes())
         self.assertEqual((plan["scope"], plan["layout_version"]), ("cgroup_v2", VERSION))
 

@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from agent_runtime_toolkits.cli import main
+from agent_runtime_toolkits.remote.display import _score
 
 
 class ReportDisplayTest(unittest.TestCase):
@@ -24,10 +25,22 @@ class ReportDisplayTest(unittest.TestCase):
         self.assertEqual(len(self.render().splitlines()), 3)
         lines = self.render("--details").splitlines()
         self.assertEqual(len(lines), 15)
+        self.assertEqual(lines[3].split(), "Harness Workload Trial / task Run Score Termination".split())
         self.assertIn("absent", lines[4])
+        self.assertTrue(lines[4].endswith("not_started -"))
         self.assertIn("…", lines[5])
         self.assertIn("--page 2", lines[-1])
         self.assertEqual(len(self.render("--page", "3").splitlines()), 6)
+
+    def test_native_scores(self):
+        for workload, metrics, score in [
+            ("simuhome", {"score": 0}, 0),
+            ("tau2-bench", {"reward": 0.5}, 0.5),
+            ("alfworld-visual", {"average_points": 1.0}, 1.0),
+        ]:
+            row = dict(workload=workload, native_metrics=metrics, evaluation_status="completed")
+            self.assertEqual(_score(row), score)
+            self.assertEqual(_score(dict(row, evaluation_status="failed")), "failed")
 
     def test_json(self):
         self.assertNotIn("cases", json.loads(self.render("--json")))

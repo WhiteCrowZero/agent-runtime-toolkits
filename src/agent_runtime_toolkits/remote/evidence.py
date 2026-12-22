@@ -564,9 +564,6 @@ def real_judge_decision(mode, record):
             str(check.get("justification", "")).startswith("[llm_judge]")
             for check in metrics.get("communicate_checks") or []
         )
-    if record["workload"] == "assetopsbench":
-        score = metrics.get("score") or {}
-        return score.get("scorer") in ("self_judge", "llm_judge") and bool(score.get("details"))
     return False
 
 

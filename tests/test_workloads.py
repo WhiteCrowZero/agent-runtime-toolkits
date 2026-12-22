@@ -29,16 +29,30 @@ class Workloads(unittest.TestCase):
             self.assertEqual({r["task"] for r in rows}, {"x_125", "x_2"})
             self.assertTrue(all(r["online"] and not r["judge"] for r in rows))
 
-    def test_split_and_training_exclusion(self):
+    def test_telecom_base_includes_train_and_test_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for domain in ("retail", "airline", "telecom"):
-                folder = root / "data/tau2/domains" / domain
-                folder.mkdir(parents=True)
-                (folder / "tasks.json").write_text('[{"id":"1"},{"id":"01"},{"id":"2"}]')
-                (folder / "split_tasks.json").write_text('{"test":["01"],"train":["1"]}')
-            rows = list(tau2.catalog(root, "three_domain_test", {}))
-            self.assertEqual({r["task"] for r in rows}, {"retail/01", "airline/01", "telecom/01"})
+            folder = root / tau2.DATA
+            folder.mkdir(parents=True)
+            ids = [str(i) for i in range(114)]
+            splits = dict(base=ids, train=ids[:74], test=ids[74:])
+            tasks = [dict(id=i, ticket="fix", evaluation_criteria=dict(
+                reward_basis=["ENV_ASSERTION"], env_assertions=[{}])) for i in ids + ["extra"]]
+            tasks[1]["evaluation_criteria"]["reward_basis"].append("DB")
+            tasks[2]["ticket"] = None
+            (folder / "tasks.json").write_text(json.dumps(tasks))
+            (folder / "split_tasks.json").write_text(json.dumps(splits))
+            excluded = {}
+            rows = list(tau2.catalog(root, "telecom_solo_base", excluded))
+            self.assertEqual([r["task"] for r in rows], ["telecom/" + i for i in ids])
+            self.assertEqual(sum(r["partition"] == "train" for r in rows), 74)
+            self.assertEqual(list(excluded), ["telecom/extra"])
+            self.assertTrue(all(r["solo_mode"] and not r["judge"] for r in rows))
+            self.assertTrue(rows[1]["unsupported"])
+            self.assertIn("Telecom ticket", rows[2]["missing"])
+            self.assertFalse(list(tau2.catalog(root, tau2.SETS[0], {}, ["telecom/extra"])))
+            with self.assertRaises(ValueError):
+                list(tau2.catalog(root, "text_nontrain", {}))
 
     def test_new_workload_and_large_plan(self):
         ids = ["a/中文/" + str(i) for i in range(501)]

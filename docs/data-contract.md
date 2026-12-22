@@ -37,7 +37,7 @@
 
 ## 原生评测输入与独立评分
 
-`workload/task.json` 保存任务标识、展示给 Agent 的题面和可用的初始图像。`episode.json` 保存动作、回答和终结窗口。`requests.jsonl` 在该子目录内单独记录用户模拟器的可观测请求。受限的 `native/input.json` 包含上游重放输入或在线评测原件。`evaluation-input.json` 使用 schema 1，记录 mode、judge、文件路径、原生入口、身份和阻塞原因。执行失败时仍保留可获取的证据。
+`workload/task.json` 保存任务标识、展示给 Agent 的题面和可用的初始图像。`episode.json` 保存动作、回答和终结窗口。受限的 `native/input.json` 包含上游重放输入或在线评测原件。`evaluation-input.json` 使用 schema 1，记录 mode、judge、文件路径、原生入口、身份和阻塞原因。执行失败时仍保留可获取的证据。
 
 评分位于 `scores/<batch_id>/<run_id>/<evaluation_id>/`。评分进程在单个运行目录加文件锁，创建隐藏尝试目录，写入来源和尝试记录后调用评测器。所有文件完成后原子改名发布。只读时从正式目录重建索引。评分分组使用按键排序的评测配置 JSON。
 
@@ -57,14 +57,13 @@
 
 `requires_llm_judge` 来自冻结的题目规则 `scene.judge`，随新批次写入 `batch.jsonl` 和 `result.json`。复核旧版 v7 批次时按计划恢复。运行后的 `evaluation-input.json` 中 `judge` 表示这次评分准备走的分支，可能因提前结束而改变。
 
-`edge-report` 的 `llm_judge_tasks` 按 Workload 和任务 ID 去重，`llm_judge_cases` 按计划项计数。`llm_judge_decisions` 是可抽查的真实判定项数，每项标记 `llm_judge_decision`。证据包括 SimuHome 三张有效选票、τ² 非空自然语言断言判定或语义检查依据、AssetOpsBench 模型评分细项。一次运行多张票只计一项。该标记不能用来推算模型请求量或费用。
+`edge-report` 的 `llm_judge_tasks` 按 Workload 和任务 ID 去重，`llm_judge_cases` 按计划项计数。`llm_judge_decisions` 是可抽查的真实判定项数，每项标记 `llm_judge_decision`。证据包括 SimuHome 三张有效选票。一次运行多张票只计一项。该标记不能用来推算模型请求量或费用。
 
 ### 上游入口
 
 - ALFWorld 在关闭 Thor 前保存每步 get_results，使用记录序列调用 evaluate_vision_dagger，保留 res_points、res_gcs、res_steps 及官方平均值。环境结束后不可重新取状态。
 - SimuHome 通过注册表指定 evaluate。qt2 和 qt4 的 feasible 使用活动 client，其他分支冻结 episode、终态、工具与策略产物。原生 aggregate_results_for_dir 按组汇总。
-- τ² 将外部动作交给文本 Orchestrator，保存 Task、SimulationRun、TextRunConfig。离线 evaluate_simulation 使用 ALL、strict_replay 和原生 communicate_scoring。分域使用 compute_metrics，不生成官方多语言 benchmark frame 成绩。
-- AssetOpsBench 由 load_scenarios 解析题面与评分方式，规则题用 PersistedTrajectory 调用 Evaluator.evaluate。模型题直接使用 LLMJudgeScorer，真实批次标记 self_judged。两者均核对 ScenarioResult，保留 EvalReport。分组调用 build_report。
+- τ² Telecom Solo 冻结英文 Task、SimulationRun 和回放所需的 TextRunConfig 字段。计划记录 `split=base`、`partition=train/test`、`solo_mode=true` 和 `reward_basis`。离线在独立进程调用原生 `evaluate_simulation` 的 ALL 模式，仅替换环境判定步骤，严格回放后逐项调用原生 `run_env_assertion`。动作检查、提前终止判定、奖励组合和 `compute_metrics` 汇总沿用上游。未执行数据库比较，逐题无 `db_check`，汇总计入 `db_not_checked`。超出环境断言和可选动作检查的评分依据会阻止派发。
 
 ## 终止与末轮反馈
 
@@ -72,7 +71,7 @@
 
 `tools.jsonl` 和 `links.jsonl` 中的 `feedback_status` 为 `linked`、`no_next_request` 或 `missing`。最后一次有效 Agent 请求发起的调用已有结果、回执及关联且没有下一轮时，允许 `feedback_request=null`，标记为 `no_next_request`，不计为丢失。存在下一轮时仍检查回执及视觉图片。旧归档复核沿用写入时的规则。
 
-τ² 的 `requests.jsonl` 保留上游原始 `text`、`calls`、`finish_reason`。程序将客服回复转成工具调用时，额外用 `delivered_calls` 关联 MCP 执行回执。推理增量直接发送，文本和工具参数在确认回复类型后发送。分析时可对比上游首内容时间和下发时间。上游请求和响应长度为 `request_bytes` 和 `response_bytes`，网关收到的请求长度为 `received_bytes`，内部重试记零。发生响应转换时用 `delivered_bytes` 记录实际下发长度。
+Solo 的 `requests.jsonl` 保留上游原始 `text`、`calls`、`finish_reason`。用原始工具调用关联 MCP 回执。历史对话归档中的 `delivered_calls` 仅用于读取当时的转换记录。上游请求和响应长度为 `request_bytes` 和 `response_bytes`，网关收到的请求长度为 `received_bytes`，内部重试记零。
 
 ### 执行失败的诊断
 

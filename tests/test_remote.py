@@ -123,7 +123,9 @@ class RemotePlan(unittest.TestCase):
     def test_complete_unique_and_secret_free(self):
         cfg = settings(self.args, server=True)
         doc = plan(synthetic_catalog(cfg["base"], ["A/001", "中文"]), {})
-        self.assertEqual(len(set(map(tuple, doc["cases"].values()))), 48)
+        self.assertEqual(cfg["base"]["workloads"], ["simuhome", "tau2-bench", "alfworld-visual"])
+        self.assertEqual(cfg["base"]["task_sets"]["tau2-bench"], "telecom_solo_base")
+        self.assertEqual(len(set(map(tuple, doc["cases"].values()))), 36)
         self.assertNotIn(cfg["control_key"], json.dumps(doc))
         self.assertEqual(provider(cfg, Path("/does-not-exist")), (None, None))
 

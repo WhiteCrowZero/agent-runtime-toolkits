@@ -4,15 +4,15 @@
 
 | 接手范围 | 从这里开始 |
 |---|---|
-| 四库数据盘点、训练排除、`all` 范围与清单摘要 | 第 15.4 节 |
+| 三库数据盘点、训练排除、`all` 范围与清单摘要 | 第 15.4 节 |
 | 原生分数、运行时指标、评测开销的归属和验收 | 第 14.4 节 |
 | 实施顺序、现有代码改动点 | 第十三章 T01–T09 |
 | 运行和评分文件、补评与恢复 | 第十四章 |
-| 四个原生适配器、官方结果对照 | 第十五章 A01–A04、N01–N05 |
+| 三个原生适配器、官方结果对照 | 第十五章 A01–A03、N01–N05 |
 | 查看器、扩展性与对比测试 | 第十六章 V01–V08 |
 | 回归和交付记录 | 第十七章 |
 
-**全量前的判断**。四个上游都有原生评测实现，当前工具集仍只执行 smoke。原生评分尚未端到端验收。按第 15.4 节的主批规则，每个 Harness 单次完整目标为 3,779 项。AssetOpsBench 仅有 3/232 份场景目录，不能宣称四库全量已就绪。下文示例界面中的数字不参与选题。
+**历史方案**。第 15.4 节按当时的三个上游快照估算任务数。当前选题见[实验方法](experiment-method.md)。
 
 # 一、首先明确项目的职责边界
 
@@ -67,7 +67,6 @@
 | SimuHome | Episode 评分、任务成功情况等 | `episode_evaluator.py` |
 | τ²-Bench | Reward、环境状态、操作行为、交互要求等 | `evaluate_simulation()` |
 | ALFWorld | `won`、`goal_condition_success_rate` 等 | 原生环境及评测程序 |
-| AssetOpsBench | 场景评分、代码评分、语义评分、LLM Judge 等 | `evaluation/evaluator.py` |
 
 这里有几个明确要求：
 
@@ -113,13 +112,13 @@ feedback, _, commands, *_ = env.get_results()
 
 以上是目标指标范围，部分已经实现，部分需要继续完善。
 
-这里也要注意，部分 Workload 自己就包含耗时、Token、费用等指标。例如 AssetOpsBench 原生实现中就有独立的运行指标统计。
+这里也要注意，部分 Workload 自己就包含耗时、Token、费用等指标。
 
 即使字段重名，也需要保留各自的来源。
 
 ```text
 Workload 原生指标
-└── AssetOpsBench
+└── 上游评测器
     └── 原生统计的 Token 和费用
 
 Runtime 观测指标
@@ -174,9 +173,7 @@ src/agent_runtime_toolkits/
 │   │   └── adapter.py
 │   ├── tau2_bench/
 │   │   └── adapter.py
-│   ├── alfworld/
-│   │   └── adapter.py
-│   └── assetopsbench/
+│   └── alfworld/
 │       └── adapter.py
 │
 ├── edge/
@@ -228,12 +225,6 @@ class WorkloadAdapter:
 
 ```python
 evaluate_simulation(...)
-```
-
-AssetOpsBench 已经提供的：
-
-```python
-Evaluator.evaluate(...)
 ```
 
 我们负责准备它们需要的输入，并保留输出。
@@ -288,14 +279,9 @@ evaluation = "native"
 task_set = "visual_eval"
 tasks = "all"
 evaluation = "native"
-
-[workloads.assetopsbench]
-task_set = "suite_all"
-tasks = "all"
-evaluation = "native"
 ```
 
-以上仅展示拟新增的选择字段，保留原服务地址等配置。该示例预览应报告 AssetOpsBench 缺 229 项。仅验证公开场景时显式改为 `suite_open`。各清单的边界与验收数见第 15.4 节。
+以上仅展示拟新增的选择字段，保留原服务地址等配置。各清单的边界与验收数见第 15.4 节。
 
 原来的三道操作样例可以保留在 `smoke` 模式下，专门用于快速检查部署和采集链路。
 
@@ -322,7 +308,7 @@ evaluation = "native"
 
 # 四、原生评分应该什么时候执行？
 
-四个 Workload 的评分方式并不完全相同，不能统一要求全部在归档之后运行。
+三个 Workload 的评分方式并不完全相同，不能统一要求全部在归档之后运行。
 
 我查阅实际源码后，建议支持三种评测时机。
 
@@ -330,7 +316,7 @@ evaluation = "native"
 |---|---|---|
 | 环境实时评测 | 任务交互过程中或结束时 | ALFWorld |
 | 单题离线评测 | 单题执行结束并保存必要证据后 | 经原生输入重放验证的 SimuHome、τ²-Bench 分支 |
-| 批量离线评测 | 一批实验完成后 | AssetOpsBench、原生批次统计等 |
+| 批量离线评测 | 一批实验完成后 | 原生批次统计等 |
 
 具体采用哪种方式，由原生评测协议决定。
 
@@ -509,7 +495,7 @@ scores/
 
 ## 5.3 原生评分文件怎么设计？
 
-我不建议给四个 Workload 强行设计固定的业务评分字段。
+我不建议给三个 Workload 强行设计固定的业务评分字段。
 
 可以统一外层结构，内部保留原生指标。
 
@@ -965,7 +951,7 @@ Step 7  提交最终结果
 | 第三阶段 | 接入一个完整 Workload | 能执行真实原生任务，评测结果与原生程序一致 |
 | 第四阶段 | 独立评分与归档 | 支持补评、历史评分、评分版本追踪 |
 | 第五阶段 | 扩展现有 Runtime Viewer | 支持 v6 归档、原生指标、动态展示 |
-| 第六阶段 | 接入其余 Workload | 四个 Workload 均具备可验证的原生评测流程 |
+| 第六阶段 | 接入其余 Workload | 三个 Workload 均具备可验证的原生评测流程 |
 | 第七阶段 | 对比分析与性能验收 | 支持公平比较、采集开销验证和数据导出 |
 
 建议第三阶段先选择 ALFWorld。它的环境本身已经能返回明确的任务完成状态和目标完成率，比较适合验证从原生任务加载、Agent 多轮交互、任务完成到评分归档的完整流程。
@@ -1000,9 +986,9 @@ Step 7  提交最终结果
 | T04 | T02 | 实现独立评分存储、索引重建、`art evaluate`、`edge-report` 只读关联及失败恢复 | 见 14.3 和 15.3，重复补评不重复执行，原运行文件不变 |
 | T05 | T03、T04 | ALFWorld 首条真实流程，接入环境结果及原生汇总，交付一个成功和一个未完成的原生对照 | A01、N01–N05 适用项通过，附轨迹、原生输出和差异报告 |
 | T06 | T02 | 现有 Runtime Viewer 接入新版运行和评分，支持独立导入、关联、版本选择、通用指标组件和打包 | V01–V05 通过，用 T05 产物复核一次。T05 与 T06 联合验收后再推广 |
-| T07a/b/c | T05 | 分别接入 SimuHome、τ²-Bench、AssetOpsBench。每个适配器独立交付、独立列明支持范围 | 分别通过 A02、A03、A04 和 N 系列。只完成某个域时只声明该域 |
+| T07a/b | T05 | 分别接入 SimuHome、τ²-Bench。每个适配器独立交付、独立列明支持范围 | 分别通过 A02、A03 和 N 系列。只完成某个域时只声明该域 |
 | T08 | T06、至少两个真实适配器 | 实现同题对比、原生汇总、筛选后的统计、原始证据定位及导出 | V06–V08 通过，界面与导出可逐行复算 |
-| T09 | T07a/b/c、T08 | 运行回归矩阵，更新 README、两端部署、配置、数据契约、查看器使用与进度文档 | 提交第十七章验收记录，分别列出通过、失败、阻塞、未测 |
+| T09 | T07a/b、T08 | 运行回归矩阵，更新 README、两端部署、配置、数据契约、查看器使用与进度文档 | 提交第十七章验收记录，分别列出通过、失败、阻塞、未测 |
 
 每项独立交付可运行代码、自动化测试、样本及复核命令。不要把所有验证推迟到 T09。跨任务共用 T02 的样本与契约，修改契约时同步更新生产端、报告端、查看器、打包器和兼容测试。
 
@@ -1067,7 +1053,7 @@ Step 7  提交最终结果
 
 - 每个模型请求记录角色、请求 ID、尝试序号、起止时间和用量来源。用户模拟器和 Judge 即使与 Agent 共用网关也分别统计。网关记录与上游报告重复描述同一笔费用时保留两列，不相加。用量缺失显示未知。
 - 单独记录 Harness 启停、环境交互、在线评分、离线评分、上传的时间窗口。在线评分阻塞 Agent 时保留其实际经历的墙钟等待，注明重叠。并行区间不重复相加，不从总耗时中猜减。离线重评只增加评分开销。
-- 计划覆盖率与上游成绩分母分别显示。例：3 份有效报告对应 232 个计划 ID 时，覆盖为 3/232。分数只按上游允许的集合与规则计算。若协议要求齐套，显示“未满足汇总条件”。采集不完整不删除有效原生分数，评分失败也不抹去性能证据。
+- 计划覆盖率与上游成绩分母分别显示。例：3 份有效报告对应 600 个计划 ID 时，覆盖为 3/600。分数只按上游允许的集合与规则计算。若协议要求齐套，显示“未满足汇总条件”。采集不完整不删除有效原生分数，评分失败也不抹去性能证据。
 
 | 回归输入 | 预期结果 |
 |---|---|
@@ -1085,7 +1071,7 @@ Step 7  提交最终结果
 
 下列为本次查看本地源码的定位点，短提交号用于定位。实施时重新记录完整提交、未提交差异和数据版本。文件路径相对于各 Workload 仓库。
 
-## 15.2 四份实施任务卡
+## 15.2 三份实施任务卡
 
 ### A01 · ALFWorld Visual（本地版本 aaba687）
 
@@ -1111,12 +1097,6 @@ Step 7  提交最终结果
 - 构造可由上游读回的 `SimulationRun` 和 `Task`，调用 `src/tau2/evaluator/evaluator.py:evaluate_simulation()`。保留 EvaluationType、reward_basis、solo_mode、domain、通信模式、strict_replay、communicate_scoring 以及原始 RewardInfo。不得由框架自行乘算奖励。批次汇总按选定协议检查 `src/tau2/metrics/benchmark.py` 等官方入口。
 - **验收**。覆盖奖励依据不同的两题、需要多轮用户交互的轨迹、环境重放不一致、重复试验缺失。与原生输入逐条比对调用及消息顺序，逐项核对 RewardInfo。原生要求多个 trial 时，单次运行不生成该批次指标。用户模拟器、Agent、Judge 的消耗分别归属。
 
-### A04 · AssetOpsBench（本地版本 b63a5bc）
-
-- 按 `src/evaluation/loader.py` 加载原生 Scenario，保存符合 `PersistedTrajectory` 的任务输入、执行轨迹、最终回答、场景和运行身份。工单 CSV 行不能代表原生场景。执行前检查场景依赖及可用工具。
-- 调用 `src/evaluation/evaluator.py:Evaluator.evaluate()`，由原生加载器关联场景和轨迹，沿用场景 scoring_method、默认 scorer 与 Judge 限制。保存 ScenarioResult、EvalReport 及原生 ops。逐项检查提交场景与返回场景，防止 join 丢项或同场景多次试验串配。
-- **验收**。选择本地支持的确定性 scorer 和 Judge scorer 各一例，另测缺轨迹、重复场景及错配 ID。核对原生选用的 scorer、结果明细、报告分母及官方汇总。未授权 Judge 时只运行确定性部分，另列未评场景。原生估价与网关费用不得互相覆盖。
-
 ## 15.3 原生等价性测试
 
 所有适配器用同一批**冻结输入**走两条独立路径。路径 A 直接运行上游，不能导入本项目适配器。路径 B 使用本项目适配器。先核对任务、输入和协议，再核对输出。不得把适配器产物复制成预期结果，也不能以两次独立随机生成的 Agent 轨迹判定评分器是否等价。
@@ -1133,7 +1113,7 @@ Step 7  提交最终结果
 
 ## 15.4 数据范围与全量计划（2026-12-21 核验）
 
-**当前结论**。上游评分入口均可在源码定位。Edge v6 仍按 `remote/plan.py` 的 1–3 和 `remote/scenes.py` 的固定取样执行，`edge/worker.py` 分别查房间、查商品、执行 look、读工单。`remote/evidence.py` 仍写入 `benchmark_scored = False`。四条原生链路均待接入和 N01–N05 对照，不能把已完成的 72 项 smoke 当作任何一项原生成绩。下列数字是数据核验结果，不代表已成功运行或评分。
+**当前结论**。上游评分入口均可在源码定位。Edge v6 仍按 `remote/plan.py` 的 1–3 和 `remote/scenes.py` 的固定取样执行，`edge/worker.py` 分别查房间、查商品、执行 look。`remote/evidence.py` 仍写入 `benchmark_scored = False`。三条原生链路均待接入和 N01–N05 对照，不能把已完成的 历史 smoke 当作任何一项原生成绩。下列数字是数据核验结果，不代表已成功运行或评分。
 
 ### 15.4.1 选择规则
 
@@ -1149,9 +1129,8 @@ Step 7  提交最终结果
 | SimuHome | `snapshot` 600 | 600 | 加载对应 episode，保留策略产物和必要的模拟器状态，满足分支所需 Judge |
 | τ²-Bench | `text_nontrain` 2,568 | 2,568 个基础域 ID | 分域启动用户模拟器、工具和原生评价，明确策略、协议与 Judge |
 | ALFWorld Visual | `visual_eval` 379 | 506 条验证轨迹中 379 条满足默认视觉筛选 | 传递真实图像，在线保留每步结果及终态 |
-| AssetOpsBench | `suite_all` 232 | 仅 `suite_open` 3 份场景目录，缺 229 份 | 校验场景三件套、引用数据、服务和 scorer，按场景隔离状态 |
 
-完整目标为 **3,779** 项，六个 Harness 一次各跑全部为 **22,674** 项，目前受 AssetOpsBench 缺包等条件限制。显式改用 `suite_open` 时，本地有材料的候选数为 **3,550**，六个 Harness 为 **21,300**。两组均未扣除能力限制，均非成功数、可直接派发数或 API 请求次数。若只比较 τ² 三域标准 test，替换为 `three_domain_test` 后配合 `suite_open` 为 600 + 100 + 379 + 3 = **1,082** 项。三道公开场景只能用于接线验证，单独标注，不用于推断全套表现。
+按上表历史范围，每个 Harness 共 3,547 项，六个 Harness 单轮共 21,282 项。该数字未扣除能力限制。
 
 ### 15.4.2 SimuHome 与 ALFWorld
 
@@ -1180,23 +1159,11 @@ Step 7  提交最终结果
 - **单独的多语言实验**。按 `benchmarks/text.json`、`task_subsets/*_50.json` 和语言包的 canonical_task_id 关联。官方 text-v1 为 en、es、pt、hi、zh、ko 六种语言 × 三域 × 50 = 900 个语言化案例。已逐组核对 18 份映射。每种语言有 30、28、27 个基础 ID 属于旧版三域 train，严格排除后为 (20 + 22 + 23) × 6 = **390**。使用独立清单 `text_i18n_nontrain`，保留语言、绑定版本、原始 ID 和本地化 ID。不得将此子集称作完整 text-v1，也不把它直接加到基础题数。
 - **语音实验**。保留 voice-v1、voice-v2、banking、entity 等清单来源，主批不启用。启用需单独确认模型、用户模拟器、语音能力、训练交集和对应评价协议。ASR、语音合成及评审费用分别记录。
 
-### 15.4.4 AssetOpsBench 的三种来源
-
-固定 [b63a5bc2bd426aedfb0b5e2fd8da6dd0327b2108](https://github.com/IBM/AssetOpsBench/tree/b63a5bc2bd426aedfb0b5e2fd8da6dd0327b2108/benchmarks/scenario_suite)。
-
-| 清单 | 来源和验证 | 可以声明的结果 |
-|---|---|---|
-| `suite_all` | `benchmarks/scenario_suite/all.yaml` 含 232 个唯一 ID。逐 ID 在场景根目录核验，完整包单独分发 | 本地覆盖 3/232。列出其余 229 个缺失 ID，禁止按连续编号生成、补零或改算 3/3 |
-| `suite_open` | `open.yaml` 的 1、2、3 对应 `src/couchdb/scenarios_data/scenario_<id>/`，三者均有 question.txt、manifest.json、groundtruth.txt | 仅用于验证原生场景接入。与 v6 读取工单前三行是不同任务 |
-| `hf_scenarios` | [IBM 公开快照](https://huggingface.co/datasets/ibm-research/AssetOpsBench/tree/5e25bb7f2cd37fb68b9a9e1f99d170ca5be7ce17/data/scenarios) 的 `data/assetopsbench-hf/data/scenarios/all_utterance.jsonl`，109,050 字节，152 个唯一 ID，SHA-256 为 `1e015de054b6e4f493bbceca2d5ebd7b464c91b7271cb3804679e2d40b56770a` | HF 发布名为 train，主批排除。公开题面可用于另立的探索实验。文件缺少逐场景环境清单与标准答案，既不抵扣 229，也不增加 232 |
-
-上游 `load_scenarios()` 可读取 JSONL，但能解析题面不证明可运行对应环境或等价判分。目录模式逐项校验 manifest 引用的共享文件、独立数据和初始库状态。由 loader 读取可选评分元数据。当前 3 个场景未指定额外评分方法，目录加载按 `static_json` 处理。不能因 Evaluator 的兜底为 llm_judge 而改用 Judge。若要验收 Judge，另选上游支持并具备依据的场景，未具备时记录阻塞。
-
-### 15.4.5 冻结、复核和数据变更
+### 15.4.4 冻结、复核和数据变更
 
 B 在计划中保存 `task_set`、上游版本、split、语言、模态、题目 ID 列表、筛选条件、排除原因、缺失 ID、文件相对路径和内容摘要。每次选题保存候选、实际入选以及执行顺序。派发前复核，内容变化必须另建计划。对照以下预期值测试枚举器，禁止把数值写成运行时上限。
 
-以下 SHA-256 仅核验 **ID 集合**。按本节 ID 规则产生字符串，先检查重复，再按 Unicode 码点升序排列，每个 ID 末尾追加一个 LF，拼接后取 UTF-8 无 BOM 字节。AssetOps 用原始十进制字符串。相同 ID 的题面、初态或评分器变更仍须由独立内容摘要检测。
+以下 SHA-256 仅核验 **ID 集合**。按本节 ID 规则产生字符串，先检查重复，再按 Unicode 码点升序排列，每个 ID 末尾追加一个 LF，拼接后取 UTF-8 无 BOM 字节。相同 ID 的题面、初态或评分器变更仍须由独立内容摘要检测。
 
 | task_set | ID 数 | ID 集合 SHA-256 |
 |---|---:|---|
@@ -1204,8 +1171,6 @@ B 在计划中保存 `task_set`、上游版本、split、语言、模态、题�
 | visual_eval | 379 | `391f6033dcee6655be580949a2a941da089608ae81a83f32658c37511e972a9a` |
 | three_domain_test | 100 | `a23e281316a77b85ec388e6e4ef70ccff813b979b364cf22c16c5ad2c0adce9a` |
 | text_nontrain | 2,568 | `f255ea04fd7e78e2a2f78f8b171960353376d586e646ca95292784321c5ef4e6` |
-| suite_open | 3 | `14c5e74c4b96ccef41cd94db73a9ec3348038ac094feca4fd897cecffa07cdae` |
-| suite_all | 232 | `1694ce13748391f290f7c66a80caf2aeb6282b9517676041d1df7214f6fc79dc` |
 
 # 十六、Runtime Viewer 扩展实施方案
 

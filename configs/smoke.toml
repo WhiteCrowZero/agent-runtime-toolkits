@@ -10,7 +10,7 @@ allow_http = true
 # 实验控制服务的认证密钥文件（和模型key不同）
 control_key_file = ".runtime/remote-v6.key"
 harnesses = "all"
-workloads = ["simuhome", "alfworld-visual", "assetopsbench"]
+workloads = ["simuhome", "tau2-bench", "alfworld-visual"]
 model = "fixture"
 order = "serial"
 
@@ -37,10 +37,10 @@ evaluation = "native"
 base_url = "http://192.168.136.1:18101"
 tasks = ["qt3_feasible_seed_1"]
 [workloads.tau2-bench]
-task_set = "three_domain_test"
+task_set = "telecom_solo_base"
 evaluation = "native"
 base_url = "http://192.168.136.1:18102"
-tasks = ["retail/5"]
+tasks = ["telecom/[mobile_data_issue]airplane_mode_on|user_abroad_roaming_enabled_off[PERSONA:None]"]
 [workloads.alfworld-visual]
 task_set = "visual_eval"
 use_gt_relations = true
@@ -48,11 +48,6 @@ carrying_horizon = 45
 evaluation = "native"
 base_url = "http://192.168.136.1:18103"
 tasks = ["valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790"]
-[workloads.assetopsbench]
-task_set = "suite_open"
-evaluation = "native"
-base_url = "http://192.168.136.1:18104"
-tasks = ["1"]
 
 [collection]
 harness_interval_ms = 200
@@ -85,4 +80,3 @@ fixture_port = 17501
 simuhome = 17101
 tau2-bench = 17102
 alfworld-visual = 17103
-assetopsbench = 17104

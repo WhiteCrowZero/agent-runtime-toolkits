@@ -65,6 +65,8 @@ async function test() {
   assert.equal(row.missing, 1)
   assert.equal(row.invalid, 1)
   assert.equal(row.evaluation, 'selection_required')
+  assert.equal(row.value, null)
+  assert.equal(missing.value, null)
   score(row, 'g')
   assert.equal(row.selected.evaluation_id, 'two')
   assert.equal(row.value, 0)
@@ -72,3 +74,63 @@ async function test() {
   console.log('v7 data checks passed')
 }
 test()
+
+const ui = { window: {}, document: { querySelector: () => null } }
+for (const file of ['data.js', 'app.js', 'detail.js'])
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'src', file), 'utf8'), ui)
+const samples = [
+  { score: 0 },
+  { average_points: 1 },
+  { reward: 0.375 },
+  { score: 1 },
+  { score: { passed: false } },
+  { score: null },
+]
+ui.rows = samples.map((native_metrics, id) => {
+  const row = {
+    id,
+    run_id: 'run' + id,
+    case_id: String(id),
+    harness: 'pi',
+    workload: 'test',
+    issues: [],
+    reports: [{ status: 'completed', native_metrics }],
+  }
+  ui.score(row)
+  return row
+})
+assert.deepEqual(
+  ui.rows.map((r) => r.value),
+  [0, 1, 0.375, 1, null, null],
+)
+assert.deepEqual({ ...ui.scoreCounts(ui.rows) }, { one: 2, zero: 1, other: 1, none: 2 })
+const inUI = (code) => vm.runInNewContext(code, ui)
+inUI("batch = {rows}; state = initial(); state.sort = 'value'; filtered = filterScores(filterScope())")
+assert.deepEqual([...inUI('filtered.map(r => r.value)')], [0, 0.375, 1, 1, null, null])
+assert.match(ui.list(), /class="points zero"[^>]*>0<\/button>/)
+assert.match(ui.list(true), /class="points other"[^>]*>0.375<\/button>/)
+inUI("state.desc = true; state.band = 'zero'")
+assert.deepEqual([...ui.filterScores(ui.rows)], [ui.rows[0]])
+inUI("state.band = ''")
+assert.deepEqual(
+  ui.filterScores(ui.rows).map((r) => r.value),
+  [1, 1, 0.375, 0, null, null],
+)
+assert.match(ui.scoreNotes({ required_actions: [{ invoked: false, tool: '<device>' }] }), /&lt;device&gt;/)
+assert.equal(ui.scoreNotes({ targets_eval: [{ ok: true }] }), '')
+
+const media = {
+  $: () => ({ replaceChildren() {} }),
+  batch: { rows: [{ files: new Map() }] },
+  state: { run: 0 },
+}
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'src/media.js'), 'utf8'), media)
+const ref = { image_ref: 'media/frame_000000.png' }
+const inline = 'data:image/png;base64,AA=='
+const source = { type: 'image', mimeType: 'image/png', data: 'AA==' }
+assert.deepEqual([...media.imageSources([source, { image_url: ref }])], [inline, ref.image_ref])
+assert.equal(media.frameSrc(ref.image_ref), '')
+media.batch.rows[0].files.set(ref.image_ref, { png: 'AA==' })
+assert.equal(media.frameSrc(ref.image_ref), inline)
+assert.equal(media.frameSrc('../' + ref.image_ref), '')
+assert.equal(media.frameSrc('https://example.com/' + ref.image_ref), '')

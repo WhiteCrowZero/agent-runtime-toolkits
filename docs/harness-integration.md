@@ -44,9 +44,9 @@ ZeroClaw 原生 MCP 客户端截短长描述后，Gateway 在发送前用当前�
 
 Pi 和 Oh My Pi 的接入关闭了自动重试或将次数设为零，DSH provider 的 `maxRetries=0`，OpenHands 的 `num_retries=1` 计入首次尝试。ZeroClaw 的 provider_retries 和 PicoClaw 的 MaxLLMRetries 上游默认均为 2。真实请求由 Gateway 统一总计最多尝试 3 次（首次加两次重试），耗尽后本题不再转发，避免叠加 SDK 重试。每次尝试独立记录，共用 turn_id。已开始下发的回复不在网关重放。
 
-## τ² 多轮对话
+## τ² Telecom Solo
 
-常规批次中，Gateway 把助手的普通文本回答和单独的 OpenHands `finish` 消息转成当前 Harness 已注册的 Workload 工具调用，动作是 `respond`。原生 τ² Orchestrator 处理这条客服消息，模拟用户的回复通过 MCP 返回同一个会话。显式领域工具和已有的 `respond` 照常执行。结束归档时不再补发客服消息。若环境尚未结束，Harness 在最后一次有效请求后提前退出，标记 `dialogue_interrupted`。固定回复校准组保留单次工具交互。
+工单和 Solo 策略随初始提示发送，运营商侧和设备侧工具通过同一个 `workload` 接口暴露。每次传入一个 JSON 字符串动作，例如 `{"name":"check_network_status"}`，最后调用 `{"name":"done"}` 触发原生 `agent_stop`。Gateway 直接转发文本和工具增量，不再把普通回答或 OpenHands 的 `finish` 转成客服消息。环境尚未终止时提前退出记为 `agent_exit`。固定 SSE 常规批次先查询再结束，校准组保留单次工具交互。
 
 ### DeepSeek 工具轮与慢启动
 

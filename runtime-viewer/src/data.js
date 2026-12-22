@@ -85,7 +85,17 @@ function score(r, group) {
       r.reports.at(-1)?.status ||
       (r.invalid ? 'invalid' : r.blocked ? 'blocked' : 'pending')
   r.selected = selected
-  r.value = m?.reward ?? m?.average_points ?? m?.score?.score ?? m?.score
+  const value = m?.reward ?? m?.average_points ?? m?.score
+  r.value = num(value) ? value : null
+}
+function scoreBand(value) {
+  if (!num(value)) return 'none'
+  return value === 1 ? 'one' : value === 0 ? 'zero' : 'other'
+}
+function scoreCounts(rows) {
+  const counts = { one: 0, zero: 0, other: 0, none: 0 }
+  for (const row of rows) counts[scoreBand(row.value)]++
+  return counts
 }
 function sameSource(r, s) {
   return [

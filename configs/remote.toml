@@ -10,7 +10,7 @@ allow_http = true
 # 实验控制服务的认证密钥文件（和模型key不同）
 control_key_file = ".runtime/remote-v6.key"
 harnesses = ["zeroclaw", "picoclaw", "pi", "openhands", "dsh", "oh-my-pi"]
-workloads = ["simuhome", "tau2-bench", "alfworld-visual", "assetopsbench"]
+workloads = ["simuhome", "tau2-bench", "alfworld-visual"]
 model = "fixture"
 order = "serial"
 
@@ -37,7 +37,7 @@ evaluation = "native"
 base_url = "http://192.168.136.1:18101"
 tasks = "all"
 [workloads.tau2-bench]
-task_set = "text_nontrain"
+task_set = "telecom_solo_base"
 evaluation = "native"
 base_url = "http://192.168.136.1:18102"
 tasks = "all"
@@ -47,11 +47,6 @@ use_gt_relations = true
 carrying_horizon = 45
 evaluation = "native"
 base_url = "http://192.168.136.1:18103"
-tasks = "all"
-[workloads.assetopsbench]
-task_set = "suite_all"
-evaluation = "native"
-base_url = "http://192.168.136.1:18104"
 tasks = "all"
 
 [collection]
@@ -85,4 +80,3 @@ fixture_port = 17501
 simuhome = 17101
 tau2-bench = 17102
 alfworld-visual = 17103
-assetopsbench = 17104

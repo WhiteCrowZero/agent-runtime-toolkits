@@ -19,7 +19,6 @@ class RemoteTimeoutTests(unittest.TestCase):
     @patch("agent_runtime_toolkits.remote.scenes.EXCHANGE_SECONDS", 0.1)
     def test_blocked_worker_is_killed(self):
         worker = Worker.__new__(Worker)
-        worker.live_user = True
         with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker.process:
             with self.assertRaises(TimeoutError):

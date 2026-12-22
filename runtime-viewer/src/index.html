@@ -11,6 +11,11 @@
 <input id="picker" type="file" webkitdirectory multiple hidden>
 <main class="wrap" id="main"></main>
 <dialog><div class="row"><h2></h2><button class="push" id="close">关闭 ×</button></div><article></article></dialog>
+<dialog id="preview" aria-labelledby="frameTitle">
+  <div class="row"><h2 id="frameTitle"></h2><button class="push" data-act="dismiss">关闭 ×</button></div>
+  <div id="frameView"></div>
+  <div class="row"><button data-act="previous">← 上一张</button><span id="framePosition"></span><button data-act="next">下一张 →</button></div>
+</dialog>
 <div id="loading" hidden role="status"></div>
 <script type="application/json" id="archive"><!--ARCHIVE--></script>
 <script>/*CHART*/</script>
@@ -18,6 +23,7 @@
 'use strict';
 /*DATA*/
 /*APP*/
+/*MEDIA*/
 /*DETAIL*/
 /*DEMO*/
 start()

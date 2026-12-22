@@ -1,322 +1,230 @@
-"""Half-duplex text. Only the agent turn is external to the native orchestrator."""
+"""Telecom Base tickets, with the external Harness driving the native Solo agent."""
 
-from contextlib import contextmanager
 import json
+from pathlib import Path
 import time
 from uuid import uuid4
 
-from ..retry import MAX_RETRIES
 from .base import Session as Base, action_json, files, outcome, read, scene
 
 ROOT = "tau2-bench"
-SETS = ("three_domain_test", "text_nontrain")
+SETS = ("telecom_solo_base",)
 ENTRY = "tau2.evaluator.evaluator.evaluate_simulation"
 AGGREGATE_ENTRY = "tau2.metrics.agent_metrics.compute_metrics"
-REQUIRES = {"user_simulator"}
+REQUIRES = set()
+DATA = Path("data/tau2/domains/telecom")
+DOMAIN = "telecom"
 
 
-@contextmanager
-def transport_retries():
-    """One retry owner in this isolated worker, avoiding nested LiteLLM and SDK retries."""
-    from tau2.utils import llm_utils
-
-    original = llm_utils.completion
-
-    def bounded(**kwargs):
-        kwargs["num_retries"] = 0
-        for attempt in range(MAX_RETRIES + 1):
-            try:
-                return original(**kwargs)
-            except Exception as exc:
-                code = getattr(exc, "status_code", None)
-                transient = isinstance(exc, (OSError, llm_utils.litellm.APIConnectionError)) or (
-                    code in (408, 409, 425, 429) or isinstance(code, int) and 500 <= code < 600
-                )
-                if not transient or attempt == MAX_RETRIES:
-                    raise
-                time.sleep(0.5 * 2 ** attempt)
-
-    llm_utils.completion = bounded
-    try:
-        yield
-    finally:
-        llm_utils.completion = original
-
-
-def needs_judge(criteria, semantic=True):
-    basis = criteria.get("reward_basis", ["DB", "COMMUNICATE"]) or []
-    return bool(
-        ("NL_ASSERTION" in basis and criteria.get("nl_assertions"))
-        or (semantic and "COMMUNICATE" in basis and criteria.get("communicate_info"))
-    )
+def supported(criteria):
+    return (set(criteria.get("reward_basis") or []) in ({"ENV_ASSERTION"}, {"ENV_ASSERTION", "ACTION"})
+            and bool(criteria.get("env_assertions")))
 
 
 def catalog(root, task_set, excluded, wanted=None):
-    domains = ["airline", "retail", "telecom"]
-    if task_set == "text_nontrain":
-        domains.extend(["banking_knowledge", "intake"])
-    for domain in domains:
-        selected_ids = None if wanted is None else {
-            task.split("/", 1)[1] for task in wanted if task.startswith(domain + "/")
-        }
-        if selected_ids == set():
+    if task_set not in SETS:
+        raise ValueError("Expected telecom_solo_base")
+    folder = root / DATA
+    tasks = read(folder / "tasks.json")
+    splits = read(folder / "split_tasks.json")
+    base = splits["base"]
+    by_id = {item["id"]: item for item in tasks}
+    if len(tasks) != len(by_id) or len(base) != 114 or len(set(base)) != len(base):
+        raise ValueError("Expected unique Telecom IDs and 114 Base tickets")
+    train, test = set(splits["train"]), set(splits["test"])
+    if train & test or train | test != set(base):
+        raise ValueError("Invalid Telecom Base partition")
+    shared = files(root, [folder / name for name in (
+        "tasks.json", "split_tasks.json", "db.toml", "user_db.toml", "main_policy_solo.md", "tech_support_manual.md"
+    )])
+    for uid in sorted(by_id.keys() - set(base)):
+        if wanted is None or "telecom/" + uid in wanted:
+            excluded["telecom/" + uid] = "outside Telecom Base"
+    for uid in base:
+        task = "telecom/" + uid
+        if wanted is not None and task not in wanted:
             continue
-        folder = root / "data/tau2/domains" / domain
-        path = folder / "tasks.json"
-        tasks = read(path)
-        if domain == "intake":
-            tasks = tasks["tasks"]
-        split_path = folder / "split_tasks.json"
-        standard = domain in ("airline", "retail", "telecom")
-        splits = read(split_path) if standard else {}
-        shared = files(root, [path, split_path] if standard else [path])
-        train, test = set(splits.get("train", [])), set(splits.get("test", []))
-        if train & test:
-            raise ValueError("Overlapping train/test IDs")
-        by_id = {str(t["id"]): t for t in tasks}
-        if len(by_id) != len(tasks):
-            raise ValueError("Duplicate tau2 id")
-        ids = by_id.keys() | test
-        if selected_ids is not None:
-            ids.intersection_update(selected_ids)
-        for uid in sorted(ids):
-            task = domain + "/" + uid
-            if uid in train:
-                excluded[task] = "train"
-                continue
-            if standard and uid not in test and not (task_set == "text_nontrain" and domain == "telecom"):
-                excluded[task] = "outside test"
-                continue
-            split = "test" if uid in test else "extension" if standard else "base"
-            extra = files(root, [folder / "tasks" / (uid + ".json")]) if domain == "banking_knowledge" else {}
-            item = scene(
-                task,
-                split,
-                shared | extra,
-                domain=domain,
-                native_id=uid,
-                judge=needs_judge(by_id.get(uid, {}).get("evaluation_criteria") or {}),
-            )
-            if uid not in by_id:
-                item["missing"].append("task definition")
-            yield item
-
-
-def visible(message):
-    if hasattr(message, "tool_messages"):
-        return [visible(m) for m in message.tool_messages]
-    return {k: getattr(message, k, None) for k in ("role", "content", "name", "error")}
+        raw = by_id.get(uid, {})
+        criteria = raw.get("evaluation_criteria") or {}
+        item = scene(task, "base", shared, domain=DOMAIN, native_id=uid, solo_mode=True,
+                     partition="train" if uid in train else "test", reward_basis=criteria.get("reward_basis"))
+        if not raw.get("ticket"):
+            item["missing"].append("Telecom ticket")
+        if not supported(criteria) or (raw.get("initial_state") or {}).get("message_history"):
+            item["unsupported"] = ["Expected assertion-based Solo ticket with no initial dialogue"]
+        yield item
 
 
 class Session(Base):
-    fixture = '{"name":"respond","arguments":{"text":"How can I help?"}}'
+    fixture = '{"name":"check_network_status"}'
 
     def start(self):
         from tau2.data_model.simulation import TextRunConfig
-        from tau2.multilingual.runtime import pin_language_artifacts
-        from tau2.runner.build import build_text_orchestrator
-        from tau2.utils.utils import get_now
+        from tau2.data_model.tasks import Task
+        from tau2.domains.telecom.environment import get_environment
+        from tau2.orchestrator.orchestrator import Orchestrator
+        from tau2.runner.build import build_agent
+        from tau2.user.user_simulator import DummyUser
 
-        domain = self.scene["domain"]
-        split = {"test": "test", "extension": "full", "base": "base"}[self.scene["split"]]
-        options = {"elicitation": {"strategy": "scaffolded"}} if domain == "intake" else {}
-        fixture_user = self.ctx["model_mode"] == "fixed_sse"
-        # LiteLLM strips the provider prefix and sends the Agent's exact model ID.
-        options["llm_user"] = "fixture" if fixture_user else "openai/" + self.ctx["model"]
-        options["communicate_scoring"] = dict(
-            scorer="semantic", judge=dict(model=options["llm_user"], model_args={})
-        )
+        # Read the English source directly. The multilingual runner pins artifacts
+        # even for English and its user persona assignment is irrelevant to Solo.
+        uid = self.scene["native_id"]
+        raw = next(t for t in read(DATA / "tasks.json") if t["id"] == uid)
+        if (not self.scene.get("solo_mode") or self.task != "telecom/" + uid or not raw.get("ticket")
+                or (raw.get("initial_state") or {}).get("message_history")
+                or not supported(raw["evaluation_criteria"])
+                or raw["evaluation_criteria"]["reward_basis"] != self.scene["reward_basis"]):
+            raise ValueError("Telecom Solo task changed")
+        task = Task.model_validate(raw)
         cfg = self.config = TextRunConfig(
-            domain=domain,
-            task_split_name=split,
-            seed=self.ctx["seed"],
-            llm_agent=self.ctx["model"],
-            task_ids=[self.scene["native_id"]],
-            **options,
+            domain=DOMAIN, task_split_name="base", task_ids=[uid], seed=self.ctx["seed"],
+            agent="llm_agent_solo", user="dummy_user", llm_agent=self.ctx["model"], llm_user="dummy",
+            communicate_scoring={"scorer": "substring"},
         )
-        if not fixture_user:
-            self.stack.enter_context(transport_retries())
-            cfg.llm_args_user = dict(cfg.llm_args_user or {}, timeout=30, num_retries=0)
-        loaded = pin_language_artifacts(cfg)
-        task = loaded.task_index[self.scene["native_id"]]
-        orch = self.orch = build_text_orchestrator(cfg, task, simulation_id=self.ctx["run_id"])
-        # No local agent generation, even when the customer or a tool responds multiple times.
-        orch.agent.generate_next_message = self.agent_turn
-        if fixture_user:
-            orch.user.generate_next_message = self.fixture_user_turn
-        self.pending = None
-        orch._run_start_time = get_now()
-        orch._run_start_perf = time.perf_counter()
-        orch.initialize()
+        env = get_environment(solo_mode=True)
+        agent = build_agent(cfg.agent, env, task=task, llm=cfg.llm_agent, solo_mode=True)
+        self.orch = Orchestrator(
+            domain=DOMAIN, agent=agent, user=DummyUser(), environment=env, task=task,
+            max_steps=cfg.effective_max_steps, max_errors=cfg.max_errors, seed=cfg.seed, solo_mode=True,
+            simulation_id=self.ctx["run_id"], validate_communication=cfg.enforce_communication_protocol,
+            timeout=cfg.timeout,
+        )
         self.stack.callback(self.cleanup)
-        self.advance()
-        self.names = {t.name for t in orch.agent.tools}
-        self.description += (
-            ' Use "respond" with {"text":"..."} to speak to the user. '
-            "Continue until done. Domain tools: " + json.dumps([t.openai_schema for t in orch.agent.tools])
+        agent.generate_next_message = self.agent_turn
+        self.started = False
+        self.names = {t.name for t in agent.tools}
+        self.description += ' Call {"name":"done"} to end the ticket. Available actions: ' + json.dumps(
+            [t.openai_schema for t in agent.tools]
         )
-        self.prompt = (
-            orch.agent.system_prompt
-            + "\n"
-            + json.dumps([visible(m) for m in orch.agent_state.messages] + [visible(orch.message)])
+        self.prompt = agent.system_prompt + (
+            '\nUse the workload tool for each action. Pass a JSON string in action, e.g. '
+            '{"name":"check_network_status"}. End with {"name":"done"}. There is no user to ask.'
         )
 
     def cleanup(self):
         if not getattr(self, "finalized", False):
             self.orch._cleanup()
 
-    def fixture_user_turn(self, message, state):
-        """Exercise the native dialogue without sending a customer request."""
-        from tau2.data_model.message import UserMessage
-
-        state.messages.extend(getattr(message, "tool_messages", [message]))
-        # The fixture includes a second customer reply before a native stop signal.
-        answer = UserMessage.text("###STOP###" if self.history else "Hello, I need help with my request.")
-        state.messages.append(answer)
-        return answer, state
-
     def agent_turn(self, message, state):
-        if self.pending is None:
-            raise RuntimeError("Missing external agent turn")
-        answer, self.pending = self.pending, None
-        state.messages.extend(getattr(message, "tool_messages", [message]))
+        if message is not None:
+            state.messages.extend(getattr(message, "tool_messages", [message]))
+        answer = self.orch.agent._check_if_stop_toolcall(self.pending)
         state.messages.append(answer)
         return answer, state
 
-    def advance(self):
+    def step(self, action):
+        from tau2.data_model.message import AssistantMessage, ToolCall
+        from tau2.utils.utils import get_now
+
+        name, args = action_json(action)
+        if name not in self.names:
+            raise ValueError("Unknown Solo tool")
         orch = self.orch
-        while not orch.done and orch.to_role.value != "agent":
+        self.pending = AssistantMessage(role="assistant", tool_calls=[
+            ToolCall(id=uuid4().hex, name=name, arguments=args)
+        ])
+        # Solo initialize() synchronously requests the very first agent turn.
+        if not self.started:
+            orch._run_start_time = get_now()
+            orch._run_start_perf = time.perf_counter()
+            orch.initialize()
+            self.started = True
+        else:
+            orch.step()
+        orch._check_termination()
+        if not orch.done and orch.to_role.value == "env":
             orch.step()
             orch._check_termination()
         self.done = orch.done
         if self.done:
             self.termination_reason = orch.termination_reason.value
-        return visible(orch.message)
-
-    def step(self, action):
-        from tau2.data_model.message import AssistantMessage, ToolCall
-
-        name, args = action_json(action)
-        if name == "respond":
-            self.pending = AssistantMessage.text(args["text"])
-        elif name in self.names:
-            call = ToolCall(id=uuid4().hex, name=name, arguments=args)
-            self.pending = AssistantMessage(role="assistant", tool_calls=[call])
-        else:
-            raise ValueError("Unknown domain tool")
-        self.orch.step()
-        self.orch._check_termination()
-        return self.advance()
+        messages = getattr(orch.message, "tool_messages", [orch.message])
+        visible = [{k: getattr(m, k, None) for k in ("role", "content", "name", "error")} for m in messages]
+        return visible[0] if len(visible) == 1 else visible
 
     def finalize(self, trace):
         from tau2.data_model.simulation import TerminationReason
-        from tau2.runner.elicitation import sample_run_complication
 
-        orch, cfg = self.orch, self.config
+        orch = self.orch
+        if not self.started:
+            raise ValueError("No Telecom action")
         if not orch.done:
             orch.done = True
-            orch.termination_reason = TerminationReason.AGENT_STOP
+            orch.termination_reason = TerminationReason.AGENT_ERROR
         result = orch._finalize()
         self.finalized = True
         result.trial = self.ctx["trial"]
-        result.language_context = orch.call_context.language
-        result.complication = sample_run_complication(cfg, orch.task)
         result.policy = orch.environment.get_policy()
-        task = orch.task.model_dump(mode="json")
-        criteria = task.get("evaluation_criteria") or {}
         return dict(
-            task=task,
-            simulation=result.model_dump(mode="json"),
-            config=cfg.model_dump(mode="json"),
+            task=orch.task.model_dump(mode="json"), simulation=result.model_dump(mode="json", exclude_none=True),
+            config=self.config.model_dump(mode="json", include={
+                "domain", "task_split_name", "task_ids", "seed", "agent", "user", "llm_agent", "llm_user",
+                "max_steps", "max_errors", "timeout", "enforce_communication_protocol", "communicate_scoring",
+            }),
             evaluation_type="all",
-            solo_mode=False,
-            strict_replay=True,
-            domain=cfg.domain,
-            mode=result.mode,
-            reward_basis=criteria.get("reward_basis"),
-            judge=(
-                result.termination_reason in (TerminationReason.USER_STOP, TerminationReason.AGENT_STOP)
-                and needs_judge(criteria, cfg.communicate_scoring.scorer == "semantic")
-            ),
-            communicate_scoring=cfg.communicate_scoring.model_dump(mode="json"),
-            nl_model=cfg.llm_user,
+            solo_mode=True, strict_replay=True, domain=DOMAIN, mode=result.mode,
+            reward_basis=self.scene["reward_basis"], judge=False,
         )
 
 
+class AssertionEvaluator:
+    """Telecom subset of EnvironmentEvaluator: strict replay and native assertions only."""
+
+    @staticmethod
+    def calculate_reward(*, environment_constructor, task, full_trajectory, solo_mode, env_kwargs, strict_replay):
+        from tau2.data_model.simulation import EnvAssertionCheck, RewardInfo
+        from tau2.data_model.tasks import RewardType
+
+        env = environment_constructor(solo_mode=solo_mode, **env_kwargs)
+        state = task.initial_state
+        env.set_state(
+            initialization_data=state.initialization_data if state else None,
+            initialization_actions=state.initialization_actions if state else None,
+            message_history=list(full_trajectory), strict=strict_replay,
+        )
+        checks = []
+        for assertion in task.evaluation_criteria.env_assertions:
+            met = env.run_env_assertion(assertion, raise_assertion_error=False)
+            checks.append(EnvAssertionCheck(env_assertion=assertion, met=met, reward=float(met)))
+        reward = float(all(c.met for c in checks))
+        return RewardInfo(reward=reward, env_assertions=checks, reward_basis=task.evaluation_criteria.reward_basis,
+                          reward_breakdown={RewardType.ENV_ASSERTION: reward})
+
+
 def evaluate(data, options):
-    if options and not options["simulated"]:
-        with transport_retries():
-            return _evaluate(data, options)
-    return _evaluate(data, options)
-
-
-def _evaluate(data, options):
     from tau2.data_model.tasks import Task
     from tau2.data_model.simulation import SimulationRun, TextRunConfig
-    from tau2.evaluator.evaluator import EvaluationType, evaluate_simulation
-    from tau2.multilingual.runtime import task_context
-    from tau2.orchestrator.modes import CommunicationMode
-    from tau2.runner.build import _build_env_kwargs
+    from tau2.evaluator import evaluator
 
+    if (not data.get("solo_mode") or data["domain"] != DOMAIN or not data["strict_replay"]
+            or not supported(data["task"]["evaluation_criteria"])):
+        raise ValueError("Expected Telecom Solo assertion-based evaluation")
     cfg = TextRunConfig.model_validate(data["config"])
     task = Task.model_validate(data["task"])
     simulation = SimulationRun.model_validate(data["simulation"])
-    if simulation.task_id != task.id or data["domain"] != cfg.domain:
+    if (simulation.task_id != task.id or cfg.task_ids != [task.id] or cfg.domain != DOMAIN
+            or cfg.task_split_name != "base" or data["reward_basis"] != data["task"]["evaluation_criteria"]["reward_basis"]
+            or cfg.agent != "llm_agent_solo" or cfg.user != "dummy_user"):
         raise ValueError("Simulation identity mismatch")
-    if options:
-        configure_judges(cfg, task, options)
-    context = task_context(cfg, task, context=simulation.language_context)
-    reward = evaluate_simulation(
-        simulation,
-        task,
-        EvaluationType.ALL,
-        False,
-        cfg.domain,
-        mode=CommunicationMode.HALF_DUPLEX,
-        strict_replay=True,
-        communicate_scoring=cfg.communicate_scoring,
-        customer_language=context.provider_language,
-        env_kwargs=_build_env_kwargs(cfg, task, language_context=context),
-    )
-    return outcome(reward.model_dump(mode="json"))
-
-
-def configure_judges(cfg, task, options):
-    """Each offline evaluation runs in a fresh worker, including replays of older inputs."""
-    from tau2.evaluator import evaluator_communicate as comm
-    from tau2.evaluator import evaluator_nl_assertions as nl
-
-    model = "fixture" if options["simulated"] else "openai/" + options["model"]
-    if cfg.communicate_scoring.judge is not None:
-        cfg.communicate_scoring.judge.model = model
-        cfg.communicate_scoring.judge.model_args = {}
-    # The native NL evaluator reads module constants rather than the run configuration.
-    nl.DEFAULT_LLM_NL_ASSERTIONS = model
-    nl.DEFAULT_LLM_NL_ASSERTIONS_ARGS = {}
-    if options["simulated"]:
-        from types import SimpleNamespace
-
-        def fixture_reply(*, call_name, **kwargs):
-            if call_name == "communicate_info_eval":
-                reply = dict(met=False, reasoning="fixture")
-            elif call_name == "nl_assertions_eval":
-                reply = dict(results=[
-                    dict(expectedOutcome=item, metExpectation=False, reasoning="fixture")
-                    for item in task.evaluation_criteria.nl_assertions
-                ])
-            else:
-                raise ValueError("Unexpected fixture judge call")
-            return SimpleNamespace(content=json.dumps(reply))
-
-        comm.generate = nl.generate = fixture_reply
+    # One isolated process per evaluation. Keep the native ALL dispatcher,
+    # termination rules, action checks and combination of reward components.
+    original = evaluator.EnvironmentEvaluator
+    try:
+        evaluator.EnvironmentEvaluator = AssertionEvaluator
+        reward = evaluator.evaluate_simulation(
+            simulation, task, evaluator.EvaluationType.ALL, solo_mode=True, domain=DOMAIN,
+            strict_replay=True, communicate_scoring=cfg.communicate_scoring,
+        )
+    finally:
+        evaluator.EnvironmentEvaluator = original
+    return outcome(reward.model_dump(mode="json", exclude_none=True))
 
 
 def aggregate(members):
-    """Native per-domain agent metrics, never a benchmark-frame submission."""
-    from tau2.data_model.simulation import Results, RewardInfo, SimulationRun, TextRunConfig
+    from tau2.data_model.simulation import AgentInfo, Info, Results, RewardInfo, SimulationRun, TextRunConfig, UserInfo
     from tau2.data_model.tasks import Task
+    from tau2.environment.environment import EnvironmentInfo
     from tau2.metrics.agent_metrics import compute_metrics
-    from tau2.runner.helpers import get_info
 
     tasks, simulations = {}, []
     for member in members:
@@ -326,9 +234,14 @@ def aggregate(members):
         simulation = SimulationRun.model_validate(data["simulation"])
         simulation.reward_info = RewardInfo.model_validate(member["metrics"])
         simulations.append(simulation)
-    config = TextRunConfig.model_validate(members[0]["input"]["config"])
-    config.task_ids = list(tasks)
-    config.num_trials = len(simulations) // len(tasks)
-    info = get_info(config, tasks=list(tasks.values()))
+    cfg = TextRunConfig.model_validate(members[0]["input"]["config"])
+    # Native Results requires an in-memory Info. Avoid get_info's Git and pack lookup.
+    info = Info(
+        git_commit="", seed=cfg.seed, num_trials=len(simulations) // len(tasks),
+        max_steps=cfg.effective_max_steps, max_errors=cfg.max_errors,
+        user_info=UserInfo(implementation=cfg.user), agent_info=AgentInfo(implementation=cfg.agent, llm=cfg.llm_agent),
+        environment_info=EnvironmentInfo(domain_name=DOMAIN, policy=simulations[0].policy),
+    )
     result = Results(info=info, tasks=list(tasks.values()), simulations=simulations)
-    return outcome(compute_metrics(result).model_dump(mode="json"))
+    # Without model billing data avg_agent_cost is NaN. Serialize it as JSON null.
+    return outcome(json.loads(compute_metrics(result).model_dump_json()))

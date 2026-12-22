@@ -26,10 +26,12 @@ const fileNames = [
   'workload/requests.jsonl',
   'workload/evaluation-input.json',
 ]
-async function run(id) {
+let returnScroll = []
+async function run(id, tab) {
   if (state.run == null) {
     backY = scrollY
-    state.tab = state.page === 3 ? 7 : 0
+    returnScroll = [...main.querySelectorAll('.scroll')].map((el) => [el.scrollLeft, el.scrollTop])
+    state.tab = tab ?? (state.page === 3 ? 7 : 0)
   }
   const r = batch.rows[id]
   if (!r) return
@@ -60,6 +62,7 @@ async function run(id) {
       sec: sec || [],
       links: links || [],
     }
+    indexFrames(detailData)
     state.run = id
     render()
     scrollTo(0, 0)
@@ -71,6 +74,9 @@ function back() {
   state.run = null
   detailData = null
   render()
+  main.querySelectorAll('.scroll').forEach((el, i) => {
+    if (returnScroll[i]) el.scrollTo(...returnScroll[i])
+  })
   scrollTo(0, backY)
 }
 function neighbors() {
@@ -96,6 +102,7 @@ function drawDetail() {
     '</h1>' +
     badge(r.execution_status) +
     badge(r.collection_status) +
+    scoreBadge(r) +
     tag(
       batch.demo
         ? '合成演示'
@@ -214,7 +221,7 @@ function summary(r, d) {
       panel(
         '任务与回答',
         promptView(d) + fold('最终回答', d.ep.answer),
-        btn('评分 ' + badge(r.evaluation) + ' ›', 'tab', 7, 'link'),
+        btn('评分 ' + scoreStatus(r) + ' ›', 'tab', 7, 'link'),
       ),
       panel('交互轨迹 · B 端', events(d, 6), btn('全部轨迹 ›', 'tab', 4, 'link')),
     ) +
@@ -455,6 +462,7 @@ function requestView(x) {
     }) +
     '<h3>网关时间点 · 距请求开始 ms</h3>' +
     kv(Object.fromEntries(stages.map((k) => [k, fmt(ms(x[k + '_ns'], x.start_ns), 3)]))) +
+    thumbnails(x) +
     '<h3>模型可见输出</h3>' +
     pre(x.text) +
     fold('工具调用', x.calls) +
@@ -613,7 +621,7 @@ function events(d, limit) {
           ? '<h3>动作</h3>' +
             pre(action) +
             '<h3>返回</h3>' +
-            images(x.observation) +
+            thumbnails(x) +
             pre(x.observation) +
             fold('调用与回执', x)
           : requestView(x)
@@ -642,6 +650,7 @@ function events(d, limit) {
 }
 function trajectory(r, d) {
   return (
+    filmstrip() +
     panel(
       '模型与工具时间轴',
       hint('B 端本地时间。点击事件查看输入与输出，关联列显示来源请求和反馈进入的下一次请求。') +
@@ -654,7 +663,7 @@ function trajectory(r, d) {
         ['调用', '操作', '状态', 'B 端耗时 ms', '参数', '返回', '回执', '进入下一请求'],
         d.t.map((x, i) =>
           tr([
-            eventLink('工具 #' + (i + 1), () => pre(x), '#' + (i + 1)),
+            eventLink('工具 #' + (i + 1), () => thumbnails(x) + pre(x), '#' + (i + 1)),
             esc(parse(x.action)?.name ?? parse(x.action)?.tool),
             badge(x.ok ? 'ok' : 'failed'),
             fmt(duration(x), 3),
@@ -840,22 +849,35 @@ function quality(r, d) {
     )
   )
 }
-function images(o) {
-  const found = []
-  function visit(x) {
-    if (typeof x === 'string' && /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(x)) found.push(x)
-    else if (x && typeof x === 'object') {
-      if (x.type === 'image' && x.data) visit('data:' + x.mimeType + ';base64,' + x.data)
-      else Object.values(x).forEach(visit)
+const promptView = (d) =>
+  '<div class="long">' + esc(parse(d.task.prompt)?.query ?? d.task.prompt) + '</div>' + thumbnails(d.task)
+function scoreNotes(metrics) {
+  const notes = []
+  if (Array.isArray(metrics.required_actions)) {
+    for (const action of metrics.required_actions)
+      if (action?.invoked === false)
+        notes.push('未执行必需调用　' + action.tool + ' ' + JSON.stringify(action.params ?? {}))
+  }
+  if (Array.isArray(metrics.targets_eval)) {
+    for (const target of metrics.targets_eval) {
+      if (target?.ok !== false || !Array.isArray(target.diffs)) continue
+      for (const diff of target.diffs)
+        if (diff)
+          notes.push(
+            target.device_id +
+              ' · ' +
+              diff.attribute +
+              '　期望 ' +
+              JSON.stringify(diff.expected) +
+              '，实际 ' +
+              JSON.stringify(diff.actual),
+          )
     }
   }
-  visit(o)
-  return uniq(found)
-    .map((src) => '<img alt="环境图像" src="' + src + '">')
-    .join('')
+  return notes.length
+    ? '<div class="score-notes bad"><b>未满足的评分条件</b><br>' + notes.map(esc).join('<br>') + '</div>'
+    : ''
 }
-const promptView = (d) =>
-  '<div class="long">' + esc(parse(d.task.prompt)?.query ?? d.task.prompt) + '</div>' + images(d.task.image)
 function taskScore(r, d) {
   const groups = uniq(r.reports.filter((a) => a.status === 'completed').map((a) => a.group))
   const selected = r.selected
@@ -864,20 +886,17 @@ function taskScore(r, d) {
   const fields = Object.entries(m).filter(([, v]) => v == null || typeof v !== 'object')
   const parts = Object.entries(m).filter(([, v]) => v != null && typeof v === 'object')
   return (
-    pair(
-      panel('原生任务', promptView(d) + fold('完整题面', d.task) + fold('评测入口', d.evaluation)),
-      panel('最终回答', pre(d.ep.answer) + fold('动作与环境', d.ep)),
-    ) +
     panel(
-      '原生评分 ' + badge(r.evaluation),
-      hint(
-        '评分完成不代表任务成功。' +
-          (r.invalid ? '有 ' + r.invalid + ' 条报告来源不符，已排除。' : '') +
-          (batch.plan.mode === 'fixed_sse' ? '固定响应仅用于链路验证。' : ''),
-      ) +
+      '原生评分 ' + scoreStatus(r) + scoreBadge(r),
+      scoreNotes(m) +
+        hint(
+          '评分完成不代表任务成功。' +
+            (r.invalid ? '有 ' + r.invalid + ' 条报告来源不符，已排除。' : '') +
+            (batch.plan.mode === 'fixed_sse' ? '固定响应仅用于链路验证。' : ''),
+        ) +
         (selected
           ? kv({
-              主指标: typeof r.value === 'object' ? '见下方分项' : r.value,
+              主指标: r.value ?? '见下方分项',
               '评测耗时 ms': fmt(ms(selected.finished_ns, selected.started_ns)),
               需要模型判分: r.requires_llm_judge ?? d.task.judge,
               '评测 ID': selected.evaluation_id,
@@ -901,6 +920,10 @@ function taskScore(r, d) {
             selected?.group || '',
           )
         : '',
+    ) +
+    pair(
+      panel('原生任务', promptView(d) + fold('完整题面', d.task) + fold('评测入口', d.evaluation)),
+      panel('最终回答', pre(d.ep.answer) + fold('动作与环境', d.ep)),
     )
   )
 }
@@ -918,6 +941,7 @@ function raw(r) {
 }
 async function showFile(i) {
   const [name, file] = rawFiles[i]
+  if (framePath.test(name)) return previewFile(name)
   try {
     modal(name, '<div id="rawNav" class="row"></div><div id="rawText">正在读取…</div>')
     const target = $('#rawText')
@@ -1005,6 +1029,7 @@ function comparison() {
             '执行 / 采集',
             ...rows.map((r) => badge(r.execution_status) + ' ' + badge(r.collection_status)),
           ]),
+          tr(['评分 / 得分', ...rows.map((r) => scoreStatus(r) + ' ' + scoreBadge(r, true))]),
           ...Object.entries(metrics).map(([k, [title, unit]]) =>
             tr([title + ' ' + unit, ...rows.map((r) => metric(r, k))]),
           ),

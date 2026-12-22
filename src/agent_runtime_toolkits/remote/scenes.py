@@ -68,19 +68,16 @@ EXCHANGE_SECONDS = 145
 
 
 class Worker:
-    def __init__(self, name, home, source, context, cache, env):
+    def __init__(self, name, home, source, context, cache):
         self.stack = ExitStack()
         adapter = REGISTRY[name]
         try:
-            self.live_user = "user_simulator" in adapter.REQUIRES and bool(env)
             scene = context["scene"]
             extra = {}
             if hasattr(adapter, "worker_env"):
                 extra.update(adapter.worker_env(source, cache))
             if hasattr(adapter, "provision"):
                 extra.update(adapter.provision(self.stack, source, home))
-            if "user_simulator" in adapter.REQUIRES:
-                extra.update(env)
             log = self.stack.enter_context((home / "worker.log").open("wb"))
             self.process = subprocess.Popen(
                 [source / ".venv/bin/python", HERE / "worker.py", name],
@@ -112,7 +109,7 @@ class Worker:
             timed_out = True
             self.expire()
 
-        limit = EXCHANGE_SECONDS if body["op"] == "open" or self.live_user else IDLE_TIMEOUT_SECONDS
+        limit = EXCHANGE_SECONDS if body["op"] == "open" else IDLE_TIMEOUT_SECONDS
         timer = threading.Timer(limit, abort)
         timer.daemon = True
         timer.start()

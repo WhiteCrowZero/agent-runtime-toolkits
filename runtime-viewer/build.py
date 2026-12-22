@@ -7,6 +7,7 @@ SOURCES = {
     "STYLE": "src/style.css",
     "DATA": "src/data.js",
     "APP": "src/app.js",
+    "MEDIA": "src/media.js",
     "DETAIL": "src/detail.js",
     "DEMO": "src/demo.js",
     "CHART": "vendor/echarts.min.js",

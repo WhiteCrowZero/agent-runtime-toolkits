@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pack import collect, portable
+from pack import collect, payload, portable
 
 
 class PackTests(unittest.TestCase):
@@ -27,6 +27,17 @@ class PackTests(unittest.TestCase):
                 path.write_text("{}")
             (batch / "a/run/alias.json").symlink_to(batch / "private.json")
             self.assertEqual(set(dict(collect(batch))), set(wanted))
+            media = batch / "a/run/media"
+            media.mkdir()
+            frame = media / "frame_000000.png"
+            png = b"\x89PNG\r\n\x1a\n"
+            frame.write_bytes(png)
+            (media / "private.png").write_bytes(png)
+            (media / "frame_000001.png").symlink_to(frame)
+            packed = dict(collect(batch))
+            key = "experiment/a/run/media/frame_000000.png"
+            self.assertEqual(set(packed), set(wanted) | {key})
+            self.assertEqual(payload(packed[key]), png)
             plan["batch_id"] = ".."
             (batch / "plan.json").write_text(json.dumps(plan))
             with self.assertRaises(ValueError):

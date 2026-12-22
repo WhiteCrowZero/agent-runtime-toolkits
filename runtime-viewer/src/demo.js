@@ -1,13 +1,13 @@
 // Synthetic data stays in memory and is replaced when a directory is opened.
 function demo() {
   const rows = [],
-    workloads = ['simuhome', 'tau2-bench', 'alfworld-visual', 'assetopsbench']
-  for (let i = 0; i < 48; i++) {
+    workloads = ['simuhome', 'tau2-bench', 'alfworld-visual']
+  for (let i = 0; i < 36; i++) {
     const j = i % 6,
       harness = ['pi', 'openhands', 'dsh', 'oh-my-pi', 'zeroclaw', 'picoclaw'][j],
-      workload = workloads[Math.floor(i / 6) % 4]
+      workload = workloads[Math.floor(i / 6) % workloads.length]
     const id = String(i + 1).padStart(3, '0'),
-      task_id = 'example_' + workload + '_' + (i < 24 ? 1 : 2)
+      task_id = 'example_' + workload + '_' + (i < 18 ? 1 : 2)
     const r = {
       id: i,
       case_id: id + '-demo',
@@ -142,17 +142,17 @@ function demo() {
       r.reports.push({
         status: 'completed',
         evaluation_id: 'demo-' + i,
-        native_metrics: { score: i % 5 ? 1 : 0 },
+        native_metrics: { score: i % 5 === 0 ? 0 : i % 7 === 0 ? 0.5 : 1 },
       })
     score(r)
     summarize(r, m, sec, q, tools, n)
     rows.push(r)
   }
   batch = {
-    name: '演示批次 · 48 条运行',
+    name: '演示批次 · 36 条运行',
     demo: true,
     id: 'demo',
-    plan: { mode: 'demo', count: 48 },
+    plan: { mode: 'demo', count: 36 },
     rows,
     aggregates: [],
   }

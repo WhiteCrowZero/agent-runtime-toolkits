@@ -96,7 +96,7 @@ class TerminalTests(unittest.TestCase):
                     routes={"tau2-bench": "http://localhost:18102"})
         host = SimpleNamespace(service_key="test", cfg={"models": {"real": {"gateway_url": "http://localhost/v1"}}})
         run = SimpleNamespace(plan=plan, host=host, h="picoclaw", w="tau2-bench", case="case",
-                              id="run", session_url="local", n="retail/5", tool="tool", model="model")
+                              id="run", session_url="local", n="telecom/example", tool="tool", model="model")
         for run.h in ("picoclaw", "openhands", "oh-my-pi"):
             with self.subTest(harness=run.h):
                 cfg = Run.open(run)["cfg"]
@@ -151,9 +151,8 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("visual_feedback", assess(*args)["collection_issues"])
 
 
-class DialogueTests(unittest.TestCase):
-    def test_text_and_finish_continue_as_native_mcp_for_every_harness(self):
-        from agent_runtime_toolkits.remote.evidence import chain
+class SoloGatewayTests(unittest.TestCase):
+    def test_text_and_finish_are_not_converted_to_user_turns(self):
         from agent_runtime_toolkits.remote.server import agent_trace
         from agent_runtime_toolkits.edge.gateway import encode, fixed
         from agent_runtime_toolkits.remote.stream import Events
@@ -176,7 +175,8 @@ class DialogueTests(unittest.TestCase):
                 row = g.send()
                 self.assertTrue(row["ok"])
                 self.assertEqual(row["text"] or row["calls"][0]["name"], "finish" if harness == "openhands" else "Done")
-                self.assertIsNone(agent_trace([row])["answer"])
+                self.assertEqual(agent_trace([row])["answer"], "Done")
+                self.assertNotIn("delivered_calls", row)
                 wire = g.handler.wfile.getvalue()
                 delivered = Events({"events": 0})
                 while wire:
@@ -184,17 +184,9 @@ class DialogueTests(unittest.TestCase):
                     length = int(size, 16)
                     delivered.feed(wire[:length], 1, 2)
                     wire = wire[length+2:]
-                self.assertEqual(delivered.row["finish_reason"], "tool_calls")
+                self.assertEqual(delivered.row["finish_reason"], row["finish_reason"])
                 self.assertTrue(delivered.row["done"])
-                self.assertEqual(list(delivered.calls.values()), row["delivered_calls"])
-                call, = row["delivered_calls"]
-                self.assertEqual(call["name"], name)
-                action = json.loads(call["arguments"])["action"]
-                self.assertEqual(json.loads(action), dict(name="respond", arguments=dict(text="Done")))
-                tool = dict(native_id=None, start_ns=3, end_ns=4, receipt="a", action=action)
-                chain([row, dict(request_id="next", start_ns=5, feedback=["a"])], [tool])
-                self.assertEqual(tool["feedback_request"], "next")
-                self.assertEqual(tool["tool_call_id"], call["id"])
+                self.assertEqual(list(delivered.calls.values()), row["calls"])
 
     def test_explicit_domain_action_not_rewritten(self):
         from agent_runtime_toolkits.edge.gateway import encode, fixed
@@ -202,7 +194,7 @@ class DialogueTests(unittest.TestCase):
         g.run.w = "tau2-bench"
         body = dict(model="demo", stream=True, messages=[], tools=[dict(function=dict(name="workload"))])
         g.raw = encode(body)
-        action = '{"name":"get_order_details","arguments":{"order_id":"test"}}'
+        action = '{"name":"check_network_status"}'
         data = b"".join(b"data: " + encode(c) + b"\n\n" for c in fixed(body, action, False))
         g.response.read1.side_effect = [data + b"data: [DONE]\n\n", b""]
         row = g.send()
@@ -211,54 +203,59 @@ class DialogueTests(unittest.TestCase):
         self.assertEqual(json.loads(row["calls"][0]["arguments"])["action"], action)
 
 
-class NativeDialogueTest(unittest.TestCase):
-    def test_offline_customer_and_domain_tool_round_trip(self):
-        """Exercise the native text orchestrator when its local fixtures are available."""
+class NativeSoloTest(unittest.TestCase):
+    def test_native_solo_replay_and_aggregate(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from agent_runtime_toolkits.edge.gateway import encode, fixed
-        from agent_runtime_toolkits.remote.scenes import Worker
-        from agent_runtime_toolkits.remote.server import Session, agent_trace
-        from agent_runtime_toolkits.workloads.tau2 import catalog
+        from agent_runtime_toolkits.remote.scenes import Worker, offline
+        from agent_runtime_toolkits.workloads import tau2
 
         source = Path(__file__).resolve().parents[2] / "workloads/tau2-bench"
-        if not (source / ".venv/bin/python").exists() or not (source / "data/tau2/domains/retail/tasks.json").exists():
-            self.skipTest("Local tau2 retail fixture unavailable")
-        scene = next(catalog(source, "three_domain_test", {}, ["retail/5"]))
-        ctx = dict(scene=scene, model="demo", model_mode="fixed_sse", seed=42,
-                   run_id="offline", trial=1, harness="pi", lease_seconds=45)
-        g = gateway()
-        g.run.host.provider = (None, None)
-        g.run.w = "tau2-bench"
-        body = dict(model="demo", stream=True, messages=[], tools=[dict(function=dict(name="workload"))])
-        session = Session.__new__(Session)
-        session.run, session.id, session.tools, session.seen = g.run, "offline", [], {}
-        with TemporaryDirectory() as tmp:
-            worker = session.worker = Worker("tau2-bench", Path(tmp), source, ctx, None, {})
-            try:
-                lookup = json.dumps(dict(name="find_user_id_by_name_zip",
-                                         arguments=dict(first_name="Mei", last_name="Kovacs", zip="28236")))
-                for index, action in enumerate([None, lookup, None]):
-                    g.raw = encode(body)
-                    frames = fixed(body, action, action is None)
-                    data = b"".join(b"data: " + encode(c) + b"\n\n" for c in frames)
-                    g.response.read1.side_effect = [data + b"data: [DONE]\n\n", b""]
-                    row = g.send()
-                    call, = row.get("delivered_calls", row["calls"])
-                    result = session.call(json.loads(call["arguments"]), index)
-                    self.assertTrue(result["ok"])
-                    self.assertEqual(result["done"], index == 2)
-                    self.assertEqual(result["observation"]["role"], ["user", "tool", "user"][index])
-                    body["messages"].append(dict(role="tool", content=json.dumps(result)))
-                self.assertEqual(g.run.termination_reason, "user_stop")
-                g.raw = encode(body)
-                g.send()
-                self.assertEqual(g.conn.request.call_count, 3)
-                result = worker.exchange(op="finalize", trace=agent_trace(g.run.requests))
-                self.assertEqual(result["data"]["simulation"]["termination_reason"], "user_stop")
-                self.assertEqual(len(result["history"]), 3)
-            finally:
-                worker.close()
+        if not (source / ".venv/bin/python").exists() or not (source / tau2.DATA / "tasks.json").exists():
+            self.skipTest("Local Telecom fixture unavailable")
+        scenes = {s["task"]: s for s in tau2.catalog(source, tau2.SETS[0], {})}
+        self.assertEqual(len(scenes), 114)
+        self.assertEqual(sum("ACTION" in s["reward_basis"] for s in scenes.values()), 20)
+        members = []
+        for uid, actions in [
+            ("telecom/[mobile_data_issue]airplane_mode_on|user_abroad_roaming_enabled_off[PERSONA:None]", [("toggle_airplane_mode", {}), ("toggle_roaming", {})]),
+            ("telecom/[service_issue]airplane_mode_on|lock_sim_card_pin[PERSONA:Easy]",
+             [("transfer_to_human_agents", {"summary": "SIM locked"})]),
+        ]:
+            ctx = dict(scene=scenes[uid], model="demo", model_mode="fixed_sse", seed=42,
+                       run_id=str(len(members)), trial=1, harness="pi")
+            with TemporaryDirectory() as tmp:
+                worker = Worker("tau2-bench", Path(tmp), source, ctx, None)
+                try:
+                    self.assertIn("check_network_status", worker.spec["description"])
+                    self.assertFalse(worker.exchange(op="step", action='{"name":"respond"}')["ok"])
+                    for name, args in actions + [("done", {})]:
+                        result = worker.exchange(op="step", action=json.dumps(dict(name=name, arguments=args)))
+                        self.assertTrue(result["ok"])
+                        self.assertEqual(result["done"], name == "done")
+                    self.assertEqual(result["termination_reason"], "agent_stop")
+                    data = worker.exchange(op="finalize", trace={})["data"]
+                    self.assertIn(data["task"]["ticket"], worker.spec["prompt"])
+                    self.assertFalse(data["judge"])
+                    self.assertNotRegex(json.dumps(data), "sha256|git_commit|digest")
+                finally:
+                    worker.close()
+            result = offline(source, "tau2-bench", dict(op="evaluate", data=data, options={}), {})
+            metrics = result["native_metrics"]
+            self.assertEqual(metrics["reward"], 1)
+            self.assertEqual(set(metrics["reward_breakdown"]), set(scenes[uid]["reward_basis"]))
+            self.assertNotIn("db_check", metrics)
+            members.append(dict(input=data, metrics=metrics))
+        # Dropping the transfer must fail ACTION even if every state assertion still holds.
+        from copy import deepcopy
+        incomplete = deepcopy(members[-1]["input"])
+        incomplete["simulation"]["messages"] = incomplete["simulation"]["messages"][-1:]
+        failed = offline(source, "tau2-bench", dict(op="evaluate", data=incomplete, options={}), {})
+        self.assertEqual(failed["native_metrics"]["reward_breakdown"]["ACTION"], 0)
+        self.assertEqual(failed["native_metrics"]["reward"], 0)
+        report = offline(source, "tau2-bench", dict(op="aggregate", members=members), {})
+        self.assertEqual(report["native_metrics"]["db_not_checked"], 2)
+        self.assertEqual(report["native_metrics"]["avg_reward"], 1)
 
 
 class FailureEvidenceTests(unittest.TestCase):

@@ -1,6 +1,6 @@
 # Edge v7 两端部署与运行
 
-[A 端](../src/agent_runtime_toolkits/remote/client.py)运行原生 Harness、必要驱动和独立采集器。[B 端](../src/agent_runtime_toolkits/remote/server.py)管理计划、模型 Gateway、固定 SSE 服务和四个 Workload 服务。当前版本的 B 端由同一进程启动不同的 HTTP 监听器，环境在各自的解释器中运行。控制、工具、模型走不同路由。尚未验证将各服务拆到多台物理服务器。
+[A 端](../src/agent_runtime_toolkits/remote/client.py)运行原生 Harness、必要驱动和独立采集器。[B 端](../src/agent_runtime_toolkits/remote/server.py)管理计划、模型 Gateway、固定 SSE 服务和所选 Workload 服务。当前版本的 B 端由同一进程启动不同的 HTTP 监听器，环境在各自的解释器中运行。控制、工具、模型走不同路由。尚未验证将各服务拆到多台物理服务器。
 
 ## 清单与安装
 
@@ -12,14 +12,14 @@ mkdir -p .runtime
 ```
 
 - A 的 `deployment.edge.harness_root` 下准备六个外部项目。检查 `node -v`，本次使用 Node 24。另需 C 编译器、Linux procfs、cgroup v2。具体入口见[接入指南](harness-integration.md)。
-- B 的 `deployment.server.workload_root` 下准备四个外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。可复用 Mesa 着色器缓存，每题仍创建独立 HOME 和仿真环境。
-- 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["retail/5", "retail/9"]`。命令行只能进一步缩小范围。A 不读取题库。B 按请求枚举所选 Workload。
+- B 的 `deployment.server.workload_root` 下准备所选的外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。可复用 Mesa 着色器缓存，每题仍创建独立 HOME 和仿真环境。
+- 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["qt3_feasible_seed_1"]`。命令行只能进一步缩小范围。A 不读取题库。B 按请求枚举所选 Workload。
 - `vm_host` 表示 VM 与宿主机。A 拒绝本机、回环和通配地址。`local_http` 供同机独立端口调试。仅受控网络显式开启 `allow_http`。HTTPS 需在 B 前配置 TLS 终止和客户端信任，禁用流缓冲及路径日志。授权路由仅在对应任务有效。
 - 默认 A 请求 systemd 用户委派。也可指定 `ART_CGROUP_PARENT` 为可写的现有委派父组，预先开启 cpu、memory、pids，完整 I/O 需要 io。缺 io 时记录降级。若用户树没有 io，可在管理员授权下使用下文的临时系统服务。WSL 无委派时仅允许 `local_http` 固定模式显式传 `--diagnostic-root-pid` 做功能诊断，v7 此时没有组采样，复核不能通过 `--require-cgroup`。
 
 ### Windows + WSL
 
-示例在 WSL 监听 127.0.0.1 的 17400、17500、17501、17101～17104，Windows 在 VMnet8 接口以端口加 1000 的方式转发，仅接受指定的 VM。将两端清单里的地址换成实际值。在 Windows 使用 Python 3.11 以上运行以下命令，完成后 Ctrl+C 停止转发。无需更改系统防火墙或 SSH 配置。
+示例在 WSL 监听 127.0.0.1 的 17400、17500、17501、17101～17103，Windows 在 VMnet8 接口以端口加 1000 的方式转发，仅接受指定的 VM。将两端清单里的地址换成实际值。在 Windows 使用 Python 3.11 以上运行以下命令，完成后 Ctrl+C 停止转发。无需更改系统防火墙或 SSH 配置。
 
 ```powershell
 python.exe scripts/vm_host_relay.py configs/remote.toml --bind 192.168.136.1 --peer 192.168.136.141
@@ -56,9 +56,8 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 | Workload | task_set | 运行要求 |
 |---|---|---|
 | SimuHome | `snapshot` | 加载 `data/benchmark/*.json`。每题独立启动本地模拟器，使用上游工具。未配置付费向量检索，工具列表不含 get_cluster_doc |
-| τ²-Bench | `three_domain_test`、`text_nontrain` | 英文半双工。后者含三域 test、telecom 非训练扩展、banking_knowledge 和 intake scaffolded。用户模拟器跟随 Agent 的模型配置 |
+| τ² Telecom Solo | `telecom_solo_base` | B 端使用 `tau2-bench/data/tau2/domains/telecom` 的英文工单、策略和数据库。114 题均由 Agent 独立操作，离线规则评分 |
 | ALFWorld Visual | `visual_eval` | valid_seen、valid_unseen 视觉筛选。六个 Harness 均已接入视觉输入，需要支持图片的模型、X11 及本地 Unity。当前清单声明 `models.real.vision = true`，换模型时需核对实际能力 |
-| AssetOpsBench | `suite_all`、`suite_open` | B 需 Docker 和本机已有的 `couchdb:3.5`。每题临时创建独立数据库，使用上游加载器、只读工单、IoT 和部分 TSFM 工具。完整包另行提供，公开三题只用于接入验证 |
 
 ```bash
 # B，使用视觉任务时加 xvfb-run -a
@@ -73,6 +72,22 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 ```
 
 `art edge --plan-only` 显示总数、各 Workload 的可执行数和阻塞数，另列去重后的 LLM 判分题数，每组最多列出五种原因及代表任务。指定任务 ID 时仅构建所选场景，共享索引仍按需读取。只有选择完整题集时才统计全部候选题，按 ID 选题不满足 `--require-all`。
+
+### 单独运行 τ² Telecom Solo
+
+`tau2-bench` 只接受 `telecom_solo_base`。同一清单在两端更新，重启 B 端服务，并使用新批次名。旧对话批次保留原归档，不与 Solo 混跑或用 Solo 重评。以下命令默认走固定 SSE，单题限时 30 分钟。首次试跑一项后可续跑剩余项。
+
+```bash
+# B
+.venv/bin/art serve --config configs/remote.toml
+# A
+.venv/bin/art edge --config configs/remote.toml --workload tau2-bench --plan-only
+.venv/bin/art edge --config configs/remote.toml --workload tau2-bench --output telecom-solo --timeout 1800 --limit 1
+.venv/bin/art edge --config configs/remote.toml --workload tau2-bench --output telecom-solo --timeout 1800 --resume
+# B
+.venv/bin/art evaluate runs/run-all/telecom-solo --missing-only --aggregate
+.venv/bin/art edge-report runs/run-all/telecom-solo --details
+```
 
 ### 分批采集与断点续跑
 
@@ -92,14 +107,14 @@ A、B 两端更新到同一版本。真实和固定模式都默认续跑，未�
 - 归档复核通过且执行完成就跳过，包括评分为零、尚未评分或采集指标不完整的项。真实模式保留普通执行失败，使用 `--retry-failed` 才将失败项和损坏项与未执行项一起按原顺序派发。损坏项默认阻止真实模式启动。固定模式沿用自动重试。重试保留历史尝试，可能再次计费。
 - 采集中按一次 Ctrl+C，等待当前中断记录上传完成。中断项下次从该项开头执行。若突然断电，B 端尚未完成归档的请求可能再次计费。只有 A 端断线且 B 端仍有活动任务时，先尝试补传，或等租约到期再续跑。不要同时启动多个客户端操作同一批次。
 
-单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认选 SimuHome 和 ALFWorld Visual 各一道题，六个 Harness 单轮共 12 项。详见[配置手册](remote-config.md)。
+单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认选 SimuHome、τ² Telecom Solo 和 ALFWorld Visual 各一道题，六个 Harness 单轮共 18 项。详见[配置手册](remote-config.md)。
 
 ## 费用和失败处理
 
 - Agent 模型在 B 参照 [.env.example](../.env.example) 配置。使用真实模型时 B 在 `serve` 后追加 `--model real --live`，A 在 `edge` 后追加 `--model real --live`。401、403、404 或首次成功前的 400 会暂停派发。修复配置后重启服务再续跑。上传中断可在同一服务存活时用原配置及 `--upload-only runs/spool/对应目录` 补传。
-- Agent、τ² 用户模拟器和 Judge 共用模型设置。固定 SSE 批次的用户和 Judge 均在本地返回固定结果。真实批次使用同一模型、地址和凭据，按各角色实际发出的请求计费。规则评分保持原样。
+- Agent 和需要模型的 Judge 共用模型设置。固定 SSE 批次的 Judge 在本地返回固定结果。真实批次按实际请求计费。
 - B 端 `evaluate` 从批次计划读取模式。真实批次需要模型评分时，与 `serve` 一样默认读取项目根目录的 `.env`，系统环境变量优先。可用 `--env-file 路径` 指定其他文件。新批次会核对模型名、协议和上游地址。旧批次缺少路由信息时只能核对模型名。请保留同一份凭据，归档不保存密钥。
-- SimuHome 保留三票机制，同一模型调用三次。τ² 只在需要语义判定或自然语言断言时使用 Judge。AssetOpsBench 原生入口拒绝同模型自评，工具集直接调用其评分器并标为 `self_judged`，不可当作官方独立评审结果。模拟 Judge 标为 `fixture`，仅验证流程。
+- SimuHome 保留三票机制，同一模型调用三次。τ² Telecom Solo 无需 Judge。模拟 Judge 标为 `fixture`，仅验证流程。
 
 ## 单独查看 LLM 判分题
 
@@ -112,7 +127,7 @@ B 端可在评分前后查看清单。下例从一个已有批次中抽查 10 �
 
 - `--judge-only` 列出评分规则涉及 LLM 的全部计划项，含未执行、未评分、模拟和提前结束的项。每个 Harness、题目和 trial 各一行。加 `--json --details` 可查看题面、最终回答和已有评分。批次校验与退出码仍按整个批次计算。
 - `--sample N` 仅抽取已完成、归档有效且能从已选评分中确认真实 Judge 判定的运行，不放回，数量不足时全部返回。默认随机，指定 `--seed` 可在同一批次、同一评分选择下复现。抽样时加 `--json` 可查看完整详情，`episode_file` 可查看完整动作和反馈，`score_file` 可查看评分结果，`input_file` 指向本地受限的原生评分输入。多组评分先用 `--evaluation-group` 选择。
-- 不重新评分，不修改归档，不调用模型。仅使用用户模拟器的题目不计入 Judge 清单。
+- 不重新评分，不修改归档，不调用模型。τ² Telecom Solo 不计入 Judge 清单。
 
 ## 评分和复核
 
@@ -121,11 +136,11 @@ B 端可在评分前后查看清单。下例从一个已有批次中抽查 10 �
 - `--plan-only` 只列预期动作及 Judge 需求。默认执行策略与 `--missing-only` 相同，沿用已完成报告。缺凭据或模式不支持的任务标记 blocked，补齐条件后可再次补缺。
 - `--retry-failed` 处理失败或受阻项。若 Judge 是否扣费不明，先核对供应商账单。确认需要再次请求才用 `--run-id ID --reevaluate`。每次重评创建新 ID。在线专用题只能重新发布已保存结果。
 - `--aggregate` 按计划成员生成独立原生汇总，缺题、缺 trial 或配置不一致时不给汇总。若有多组有效结果，用 `--evaluation-group GROUP` 指定 `--json --details` 列出的 group。
-- `edge-report` 只读。默认读取计划，每个计划位置取最后一次运行，保留原始尝试数。`--require-plan` 是兼容参数。默认仅显示批次汇总。`--details` 每页显示 10 项，异常优先，`--page 2` 查看第二页。Judge 列表和抽样也分页，抽样翻页请固定 `--seed`。长字段会截断。`--json` 恢复原 JSON 输出，搭配 `--details` 获取全部记录，不分页。`--require-grid` 要求清单内所有组合，`--require-all` 还要求完整题集，`--require-cgroup` 要求控制组可验证。命令退出成功不代表题目成功或达到测量开销门槛。
+- `edge-report` 只读。默认读取计划，每个计划位置取最后一次运行，保留原始尝试数。`--require-plan` 是兼容参数。默认仅显示批次汇总。明细中 `Score` 显示原生分数（SimuHome 的 `score`、τ² 的 `reward`、ALFWorld 的 `average_points`），未完成评分时显示评分状态。`Termination` 显示终止原因，缺失值用 `-` 表示。`--details` 每页显示 10 项，异常优先，`--page 2` 查看第二页。Judge 列表和抽样也分页，抽样翻页请固定 `--seed`。长字段会截断。`--json` 恢复原 JSON 输出，搭配 `--details` 获取全部记录，不分页。`--require-grid` 要求清单内所有组合，`--require-all` 还要求完整题集，`--require-cgroup` 要求控制组可验证。命令退出成功不代表题目成功或达到测量开销门槛。
 
 ### 服务端派发超时
 
-Gateway、τ² 用户模拟器和离线 Judge 默认直连，不读取主机代理环境变量。系统级全局路由仍生效。τ² 用户模拟器向 SDK 传入 30 秒超时。传输失败时，Agent、用户模拟器和 Judge 每个模型请求均最多尝试 3 次（含首次）。每次 Workload 初始化和真实用户模拟器的单次进程通信最多等待 145 秒，包含重试。超时后服务端终止对应子进程，初始化失败时跳过评分输入收集并清理会话，A 端可继续领取下一题。该限制独立于 Harness 的 `--timeout`。
+Gateway 和离线 Judge 默认直连，不读取主机代理环境变量。系统级全局路由仍生效。传输失败时，Agent 和 Judge 每个模型请求均最多尝试 3 次（含首次）。每次 Workload 初始化最多等待 145 秒。超时后服务端终止对应子进程，初始化失败时跳过评分输入收集并清理会话，A 端可继续领取下一题。该限制独立于 Harness 的 `--timeout`。
 
 B 端创建会话的 HTTP 超时为 165 秒，A 端领取任务等待 180 秒。并发控制请求等锁超过 1 秒会收到 HTTP 409。请保留正在运行的客户端，避免重复启动同一实验。
 
