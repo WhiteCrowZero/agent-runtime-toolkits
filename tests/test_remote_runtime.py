@@ -258,3 +258,39 @@ class NativeDialogueTest(unittest.TestCase):
                 self.assertEqual(len(result["history"]), 3)
             finally:
                 worker.close()
+
+
+class FailureEvidenceTests(unittest.TestCase):
+    def test_only_proven_pre_prompt_exit_exempts_empty_trace(self):
+        from agent_runtime_toolkits.remote.evidence import assess, failure_details
+
+        plan = dict(model_trace=dict(route="gateway"))
+        edge = dict(meter=dict(exit_code=1), native_failure="missing_workload")
+        result = assess(plan, edge, [], [], [], [])
+        self.assertEqual(result["execution_status"], "failed")
+        self.assertNotIn("trace", result["collection_issues"])
+        self.assertIn("scope", result["collection_issues"])
+        self.assertEqual(failure_details(edge, [], [], "execution"), ("mcp", "missing_workload"))
+        for code in ("agent_run", None):
+            edge["native_failure"] = code
+            self.assertIn("trace", assess(plan, edge, [], [], [], [])["collection_issues"])
+
+    def test_upstream_error_and_driver_timeout(self):
+        from agent_runtime_toolkits.remote.evidence import failure_details
+
+        edge = dict(meter=dict(driver_status=124 << 8), native_failure="idle_timeout")
+        request = dict(ok=False, status=400, diagnostic="missing reasoning_content")
+        self.assertEqual(failure_details(edge, [request], [], "execution"), ("model", "missing_reasoning_content"))
+        self.assertEqual(failure_details(edge, [], [], "execution"), ("driver", "idle_timeout"))
+
+    def test_raw_error_is_never_uploaded_as_native_code(self):
+        from agent_runtime_toolkits.remote.client import failure_code
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "failure.code"
+            path.write_text("missing_workload")
+            self.assertEqual(failure_code(path.parent), "missing_workload")
+            path.write_text("missing_workload: secret")
+            self.assertIsNone(failure_code(path.parent))

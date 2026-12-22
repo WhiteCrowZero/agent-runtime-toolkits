@@ -1,5 +1,5 @@
 // The SDK client and its runtime child inherit the same Harness resource group.
-import {readFileSync} from "node:fs";
+import {readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 
@@ -16,6 +16,9 @@ try {
     const input = cfg.image ? [{type: "text", text: cfg.prompt}, cfg.image] : cfg.prompt;
     const {finishReason} = await harness.run(input);
     if (finishReason !== "completed") throw new Error(String(finishReason));
+} catch (error) {
+    writeFileSync(join(home, "failure.code"), "dsh_error");
+    throw error;
 } finally {
     await harness.close();
 }

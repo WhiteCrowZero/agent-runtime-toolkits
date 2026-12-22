@@ -39,6 +39,11 @@ class PicoDriverTest(unittest.TestCase):
                 cwd=folder, timeout=5, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, expected, result.stderr)
+            code = Path(folder, "failure.code")
+            if expected == 124:
+                self.assertEqual(code.read_text(), "idle_timeout")
+            elif not expected:
+                self.assertFalse(code.exists())
 
     def test_iteration_limit(self):
         for extra in ({}, {"context_usage": {}}, {"usage": {}}):

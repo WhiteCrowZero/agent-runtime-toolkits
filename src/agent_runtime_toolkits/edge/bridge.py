@@ -24,7 +24,11 @@ def openhands():
     server = dict(transport="streamable-http", url=config.get("tool_url", config["url"]) + "/mcp")
     agent = Agent(llm=llm, tools=[], mcp_config={"edge": server}, condenser=LLMSummarizingCondenser(llm=llm))
     # Without a consumer this SDK disables streaming. Discard deltas immediately.
-    conversation = Conversation(agent=agent, workspace=home, visualizer=None, token_callbacks=[lambda _: None])
+    try:
+        conversation = Conversation(agent=agent, workspace=home, visualizer=None, token_callbacks=[lambda _: None])
+    except Exception:
+        (home / "failure.code").write_text("session_setup")
+        raise
     try:
         content = [TextContent(text=config["prompt"])]
         if image:
@@ -40,4 +44,12 @@ def openhands():
 
 
 if __name__ == "__main__":
-    openhands()
+    try:
+        openhands()
+    except Exception as exc:
+        # Never persist raw SDK messages, which may contain credentials or prompts.
+        code = "sdk_timeout" if isinstance(exc, TimeoutError) else "openhands_error"
+        failure = Path.home() / "failure.code"
+        if not failure.exists():
+            failure.write_text(code)
+        raise

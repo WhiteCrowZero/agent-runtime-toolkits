@@ -3,7 +3,7 @@ import {resolve, join} from "node:path";
 
 const home = process.env.HOME;
 const cfg = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
-const sdk = await import(resolve("packages/coding-agent/src/index.ts"));
+let sdk, phase = "sdk_import";
 const endpoint = (cfg.tool_url ?? cfg.url) + "/mcp";
 
 // Pi has no native MCP client. Only the lab's stateless HTTP transport is needed.
@@ -34,6 +34,7 @@ async function pi() {
             return {content, details: {}};
         },
     };
+    phase = "session_setup";
     const modelsPath = join(home, "models.json");
     const provider = {baseUrl: cfg.url + "/v1", api: "openai-completions", apiKey: "$ART_PI_KEY",
         compat: {supportsStore: false, supportsDeveloperRole: false, supportsUsageInStreaming: true},
@@ -59,9 +60,12 @@ async function omp(manager) {
     // Zero waits for initial discovery instead of returning a partial UI snapshot
     // after 250 ms. The native MCP connection deadline still applies.
     const {tools, errors} = await manager.connectServers({edge: {type: "http", url: endpoint}}, {}, undefined, 0);
+    phase = "mcp_connection";
     if (errors.has("edge")) throw new Error("MCP connection failed");
     const workload = tools.find(t => t.name.endsWith("workload"));
+    phase = "missing_workload";
     if (!workload) throw new Error("Missing MCP workload tool");
+    phase = "session_setup";
     const settings = sdk.Settings.isolated({"compaction.enabled": true, "retry.maxRetries": 0});
     const authStorage = await sdk.discoverAuthStorage();
     const modelRegistry = new sdk.ModelRegistry(authStorage);
@@ -81,6 +85,8 @@ async function omp(manager) {
 
 let manager, session;
 try {
+    sdk = await import(resolve("packages/coding-agent/src/index.ts"));
+    phase = "mcp_discovery";
     if (process.argv[2] === "pi") {
         ({session} = await pi());
     } else {
@@ -88,11 +94,15 @@ try {
         manager = new MCPManager(home);
         ({session} = await omp(manager));
     }
+    phase = "agent_run";
     await session.prompt(cfg.prompt, cfg.image ? {images: [cfg.image]} : {});
     const last = session.state.messages.at(-1);
     if (last?.stopReason === "error" || last?.stopReason === "aborted") {
         throw new Error(last.errorMessage || last.stopReason);
     }
+} catch (error) {
+    writeFileSync(join(home, "failure.code"), phase);
+    throw error;
 } finally {
     await session?.dispose();
     await manager?.disconnectAll();

@@ -89,6 +89,23 @@ def launch(state, item):
     )
 
 
+# Only fixed bridge codes cross the upload boundary. Do not upload raw stderr.
+FAILURE_CODES = {
+    "sdk_import", "mcp_discovery", "missing_workload", "mcp_connection", "session_setup",
+    "agent_run", "openhands_error", "sdk_timeout", "dsh_error", "startup_timeout",
+    "idle_timeout", "channel_error", "turn_error", "iteration_limit",
+}
+
+
+def failure_code(home):
+    try:
+        with (home / "failure.code").open("rb") as source:
+            code = source.read(64).decode("ascii")
+    except (OSError, UnicodeError):
+        return None
+    return code if code in FAILURE_CODES else None
+
+
 def collect(state):
     folder = Path(state["folder"])
     scope = state["scope"]
@@ -114,6 +131,9 @@ def collect(state):
         "clock_end": node(),
         "control": state["control"],
     }
+    if meter["exit_code"] or meter.get("driver_status"):
+        if code := failure_code(folder / "home"):
+            evidence["native_failure"] = code
     if (folder / "idle.json").exists():
         evidence["idle"] = json.loads((folder / "idle.json").read_bytes())
     for name in ("fast.bin", "detail.raw"):
@@ -136,7 +156,7 @@ def upload(state, evidence):
             )
             if result["run_id"] != state["id"]:
                 raise ConfigError("Invalid server acknowledgment")
-            print(result["case"], result["status"], flush=True)
+            print(result["case"], result["status"], result.get("failure_reason", ""), flush=True)
             shutil.rmtree(folder)
             return
         except OSError:

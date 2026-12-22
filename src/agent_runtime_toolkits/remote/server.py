@@ -364,7 +364,7 @@ class Host:
                 log.write(encode(result) + b"\n")
                 log.flush()
                 os.fsync(log.fileno())
-            print(self.path.name, run.case, result["status"], flush=True)
+            print(self.path.name, run.case, result["status"], result.get("failure_reason", ""), flush=True)
             self.run = None
             if result["status"] == "interrupted":
                 self.batch = None

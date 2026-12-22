@@ -69,3 +69,9 @@
 `tools.jsonl` 和 `links.jsonl` 中的 `feedback_status` 为 `linked`、`no_next_request` 或 `missing`。最后一次有效 Agent 请求发起的调用已有结果、回执及关联且没有下一轮时，允许 `feedback_request=null`，标记为 `no_next_request`，不计为丢失。存在下一轮时仍检查回执及视觉图片。旧归档复核沿用写入时的规则。
 
 τ² 的 `requests.jsonl` 保留上游原始 `text`、`calls`、`finish_reason`。程序将客服回复转成工具调用时，额外用 `delivered_calls` 关联 MCP 执行回执。推理增量直接发送，文本和工具参数在确认回复类型后发送。分析时可对比上游首内容时间和下发时间。上游请求和响应长度为 `request_bytes` 和 `response_bytes`，网关收到的请求长度为 `received_bytes`，内部重试记零。发生响应转换时用 `delivered_bytes` 记录实际下发长度。
+
+### 执行失败的诊断
+
+新归档在执行失败时向 result.json 和 batch.jsonl 添加 failure_stage 和 failure_reason，保留原 status 和环境 termination_reason。优先报告模型请求错误，如 model / missing_reasoning_content。若驱动又发生空闲超时，native_failure 另记 idle_timeout。原生桥接仅上传允许列表中的固定错误码，不上传原始 stderr、提示词或异常栈作为诊断。无法确认具体原因的进程退出仍以阶段和退出状态为准。
+
+模型请求和工具记录均为空时，只有原生桥接明确报告调用前失败且进程或驱动异常退出，才免除 trace 缺失告警，trace_status 为 not_started。证据不足时记 unconfirmed 并保留告警。资源采样仍独立检查，执行失败不计为任务通过。旧归档保持原有判定。

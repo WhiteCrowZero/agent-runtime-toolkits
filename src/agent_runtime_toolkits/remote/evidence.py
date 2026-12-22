@@ -108,6 +108,42 @@ def terminal_result(tool, requests):
                 and last.get("start_ns", 0) <= tool.get("start_ns", -1) <= tool.get("end_ns", -2))
 
 
+PRE_MODEL_FAILURES = {"sdk_import", "mcp_discovery", "missing_workload", "mcp_connection",
+                      "session_setup", "startup_timeout"}
+
+
+def before_prompt(edge, requests, tools):
+    meter = edge.get("meter", {})
+    return (not requests and not tools and edge.get("native_failure") in PRE_MODEL_FAILURES
+            and bool(meter.get("exit_code") or meter.get("driver_status")))
+
+
+def failure_details(edge, requests, tools, status):
+    meter = edge.get("meter", {})
+    native = edge.get("native_failure")
+    if status == "timeout":
+        return "runtime", "wall_timeout"
+    if requests and not requests[-1].get("ok"):
+        last = requests[-1]
+        if last.get("status") == 400 and "reasoning_content" in last.get("diagnostic", ""):
+            return "model", "missing_reasoning_content"
+        if isinstance(last.get("status"), int) and last["status"] >= 400:
+            return "model", f"http_{last['status']}"
+        return "model", "request_failed"
+    if before_prompt(edge, requests, tools):
+        return ("mcp" if native in {"mcp_discovery", "missing_workload", "mcp_connection"}
+                else "startup"), native
+    if status.startswith(("launch:", "initialization:")):
+        return tuple(status.split(":", 1))
+    if edge.get("error") and not (native and status == "dialogue_interrupted"):
+        return "runtime", status.split(":")[0]
+    if meter.get("driver_status"):
+        return "driver", native or "driver_exit"
+    if not requests and not tools:
+        return "before_first_request", native or "no_model_request"
+    return "harness", native or "process_exit"
+
+
 def assess(plan, edge, requests, tools, fast, details):
     scope, meter = edge.get("scope", {}), edge.get("meter", {})
     end = scope.get("end", {})
@@ -134,7 +170,9 @@ def assess(plan, edge, requests, tools, fast, details):
         checks.append("system")
     if edge.get("observer", {}).get("cleanup_errno") or not edge.get("observer"):
         checks.append("observer")
-    if not requests or not all(r.get("input") and not r["dropped_bytes"] for r in requests):
+    # Only explicit pre-prompt failures prove that no model trace was expected.
+    pre_model = before_prompt(edge, requests, tools)
+    if not pre_model and (not requests or not all(r.get("input") and not r["dropped_bytes"] for r in requests)):
         checks.append("trace")
     # Legacy v7 batches recorded the old, stricter rule. Preserve their original review.
     allow_tail = plan.get("terminal_feedback", True)
@@ -263,6 +301,14 @@ def seal(run, edge):
         run_id=run.id,
         **assess(run.plan, edge, run.requests, run.tools, fast, details),
     )
+    if result["status"] != "ok":
+        stage, reason = failure_details(edge, run.requests, run.tools, result["status"])
+        result.update(failure_stage=stage, failure_reason=reason)
+        if not run.requests and not run.tools:
+            result["trace_status"] = ("not_started" if before_prompt(edge, run.requests, run.tools)
+                                      else "unconfirmed")
+        if edge.get("native_failure"):
+            result["native_failure"] = edge["native_failure"]
     for tool in run.tools:
         tool["feedback_status"] = ("linked" if tool["feedback_request"] else
                                    "no_next_request" if terminal_result(tool, run.requests) else "missing")
