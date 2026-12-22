@@ -1,0 +1,127 @@
+"""Task-local edge transport. Keep PNGs out of the six SDK conversation histories."""
+
+import ctypes
+import http.client
+import json
+import os
+import secrets
+import signal
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def attach(messages, image):
+    # A user message after the complete group of tool results preserves tool pairing.
+    part = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + image["data"]}}
+    if messages[-1]["role"] == "user":
+        content = messages[-1]["content"]
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        messages[-1]["content"] = [*content, part]
+    else:
+        messages.append({"role": "user", "content": [part]})
+
+
+class FrameHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        model = self.path == self.server.prefix + "/v1/chat/completions"
+        if not model and self.path != self.server.prefix + "/mcp":
+            return self.send_error(404)
+        size = int(self.headers.get("Content-Length", "-1"))
+        if not 0 <= size <= 64 * 1024**2:
+            return self.send_error(413)
+        raw = self.rfile.read(size)
+        url = self.server.model if model else self.server.tool
+        cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = cls(url.hostname, url.port, timeout=self.server.timeout_s)
+        try:
+            if model:
+                body = json.loads(raw)
+                # The OpenHands tool-free condenser is a text-only auxiliary request.
+                if body.get("stream") or body.get("tools"):
+                    with self.server.lock:
+                        attach(body["messages"], self.server.frame)
+                    raw = encode(body)
+            headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+            conn.request("POST", url.path, raw, headers)
+            response = conn.getresponse()
+            if model:
+                self.stream(response)
+            else:
+                self.mcp(response)
+        finally:
+            conn.close()
+
+    def mcp(self, response):
+        raw = response.read()
+        if response.status == 200:
+            reply = json.loads(raw)
+            result = reply.get("result", {})
+            if "content" in result:
+                content = []
+                for part in result["content"]:
+                    if part.get("type") != "image":
+                        content.append(part)
+                        continue
+                    # A retried old MCP invocation must not replace a newer view.
+                    step = result.pop("_meta")["frame_step"]
+                    with self.server.lock:
+                        if step > self.server.step:
+                            self.server.frame, self.server.step = part, step
+                result["content"] = content
+                raw = encode(reply)
+        self.send_response(response.status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def stream(self, response):
+        self.send_response(response.status)
+        for key in ("Content-Type", "Retry-After", "Cache-Control", "X-Request-Id"):
+            if key in response.headers:
+                self.send_header(key, response.headers[key])
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        while block := response.read1(16384):
+            self.wfile.write(b"%x\r\n" % len(block) + block + b"\r\n")
+        self.wfile.write(b"0\r\n\r\n")
+
+    def do_GET(self):
+        self.send_error(405)
+
+    do_DELETE = do_GET
+
+
+def main():
+    # The launcher execs the meter and then the collector with the same PID.
+    if ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0) or os.getppid() != int(sys.argv[1]):
+        raise SystemExit(1)
+    cfg = json.load(sys.stdin)
+    if cfg.get("observer"):
+        (Path(cfg["observer"]) / "cgroup.procs").write_text("0")
+    with ThreadingHTTPServer(("127.0.0.1", 0), FrameHandler) as server:
+        server.model = urlsplit(cfg["url"] + "/v1/chat/completions")
+        server.tool = urlsplit(cfg["tool_url"] + "/mcp")
+        server.frame, server.step = cfg.pop("image"), 0
+        server.lock = threading.Lock()
+        server.prefix = "/" + secrets.token_hex(32)
+        server.timeout_s = cfg["timeout"]
+        print(f"http://127.0.0.1:{server.server_port}{server.prefix}", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
