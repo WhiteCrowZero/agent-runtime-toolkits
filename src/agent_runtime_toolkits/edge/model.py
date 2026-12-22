@@ -16,7 +16,7 @@ _OFFICIAL = {
     "deepseek": "https://api.deepseek.com/v1",
 }
 
-MAX_RETRIES = 3
+MAX_RETRIES = 2  # Three total attempts including the initial call.
 
 # Budget estimates in USD per million tokens. Gateway prices can differ.
 _RATES = {

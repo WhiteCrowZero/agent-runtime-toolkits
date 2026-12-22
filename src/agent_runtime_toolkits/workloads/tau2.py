@@ -1,9 +1,11 @@
 """Half-duplex text. Only the agent turn is external to the native orchestrator."""
 
+from contextlib import contextmanager
 import json
 import time
 from uuid import uuid4
 
+from ..edge.model import MAX_RETRIES
 from .base import Session as Base, action_json, files, outcome, read, scene
 
 ROOT = "tau2-bench"
@@ -11,6 +13,34 @@ SETS = ("three_domain_test", "text_nontrain")
 ENTRY = "tau2.evaluator.evaluator.evaluate_simulation"
 AGGREGATE_ENTRY = "tau2.metrics.agent_metrics.compute_metrics"
 REQUIRES = {"user_simulator"}
+
+
+@contextmanager
+def transport_retries():
+    """One retry owner in this isolated worker, avoiding nested LiteLLM and SDK retries."""
+    from tau2.utils import llm_utils
+
+    original = llm_utils.completion
+
+    def bounded(**kwargs):
+        kwargs["num_retries"] = 0
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                return original(**kwargs)
+            except Exception as exc:
+                code = getattr(exc, "status_code", None)
+                transient = isinstance(exc, (OSError, llm_utils.litellm.APIConnectionError)) or (
+                    code in (408, 409, 425, 429) or isinstance(code, int) and 500 <= code < 600
+                )
+                if not transient or attempt == MAX_RETRIES:
+                    raise
+                time.sleep(0.5 * 2 ** attempt)
+
+    llm_utils.completion = bounded
+    try:
+        yield
+    finally:
+        llm_utils.completion = original
 
 
 def needs_judge(criteria, semantic=True):
@@ -105,7 +135,8 @@ class Session(Base):
             **options,
         )
         if not fixture_user:
-            cfg.llm_args_user = dict(cfg.llm_args_user or {}, timeout=30, num_retries=3)
+            self.stack.enter_context(transport_retries())
+            cfg.llm_args_user = dict(cfg.llm_args_user or {}, timeout=30, num_retries=0)
         loaded = pin_language_artifacts(cfg)
         task = loaded.task_index[self.scene["native_id"]]
         orch = self.orch = build_text_orchestrator(cfg, task, simulation_id=self.ctx["run_id"])
@@ -213,6 +244,13 @@ class Session(Base):
 
 
 def evaluate(data, options):
+    if options and not options["simulated"]:
+        with transport_retries():
+            return _evaluate(data, options)
+    return _evaluate(data, options)
+
+
+def _evaluate(data, options):
     from tau2.data_model.tasks import Task
     from tau2.data_model.simulation import SimulationRun, TextRunConfig
     from tau2.evaluator.evaluator import EvaluationType, evaluate_simulation

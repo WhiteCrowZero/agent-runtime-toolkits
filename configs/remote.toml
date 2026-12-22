@@ -63,7 +63,7 @@ overhead_limit_pct = 5
 route = "gateway"
 gateway_capture = true
 retry_owner = "gateway"
-max_extra_attempts = 3
+max_extra_attempts = 2
 
 [deployment.edge]
 harness_root = "../harnesses"

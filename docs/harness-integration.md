@@ -34,4 +34,4 @@ A 的 [启动器](../src/agent_runtime_toolkits/remote/client.py) 只读取 Harn
 
 ZeroClaw 的 `runtime_profiles.edge.max_tool_iterations` 和 PicoClaw 的 `agents.defaults.max_tool_iterations` 均设为 999。原生环境上限独立生效。ZeroClaw 原生 MCP 客户端截短长描述后，Gateway 在发送前用当前会话的完整工具定义恢复 `edge__workload` 描述，保留来源标签。归档记录恢复后的模型输入。
 
-Pi 和 Oh My Pi 的接入关闭了自动重试或将次数设为零，DSH provider 的 `maxRetries=0`，OpenHands 的 `num_retries=1` 计入首次尝试。ZeroClaw 的 provider_retries 和 PicoClaw 的 MaxLLMRetries 上游默认均为 2。真实请求由 Gateway 统一额外重试 3 次，耗尽后本题不再转发，避免叠加 SDK 重试。每次尝试独立记录，共用 turn_id。已开始下发的回复不在网关重放。
+Pi 和 Oh My Pi 的接入关闭了自动重试或将次数设为零，DSH provider 的 `maxRetries=0`，OpenHands 的 `num_retries=1` 计入首次尝试。ZeroClaw 的 provider_retries 和 PicoClaw 的 MaxLLMRetries 上游默认均为 2。真实请求由 Gateway 统一总计最多尝试 3 次（首次加两次重试），耗尽后本题不再转发，避免叠加 SDK 重试。每次尝试独立记录，共用 turn_id。已开始下发的回复不在网关重放。

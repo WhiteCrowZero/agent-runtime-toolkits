@@ -15,7 +15,7 @@ import psutil
 
 from ..config import ConfigError
 from ..edge.gateway import encode
-from ..edge.model import _dotenv, load_model
+from ..edge.model import MAX_RETRIES, _dotenv, load_model
 from ..edge.native import CLAW_TOOL_ITERATIONS, dsh_settings
 from ..edge.runner import HARNESSES, WORKLOADS
 
@@ -74,7 +74,7 @@ def settings(args, *, server=False):
         raise ConfigError("Remove collection.native_events on both endpoints. Use Gateway capture.")
     if (
         trace["retry_owner"] not in ("gateway", "sdk")
-        or trace["max_extra_attempts"] != 3
+        or trace["max_extra_attempts"] not in (MAX_RETRIES, 3)
         or trace["route"] not in ("gateway", "direct_fixture")
         or coll["edge_profile"] not in ("off", "core", "full")
         or coll["overhead_limit_pct"] != 5
@@ -124,7 +124,7 @@ def settings(args, *, server=False):
         "profile": name,
         "mode": model["mode"],
         "collection": coll,
-        "model_trace": dict(trace, retry_owner="gateway", proxy=False),
+        "model_trace": dict(trace, retry_owner="gateway", max_extra_attempts=MAX_RETRIES, proxy=False),
         "calibration": calibration,
         "routes": {w: cfg["workloads"][w]["base_url"] for w in ws}
         | {"model": model["gateway_url"], "control": exp["control_url"]},

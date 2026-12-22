@@ -13,6 +13,7 @@ import tempfile
 import time
 from urllib.request import urlopen
 
+from ..edge.model import MAX_RETRIES
 from .base import Session as Base, action_json, files, outcome, read, scene
 
 ROOT = "assetopsbench"
@@ -279,7 +280,7 @@ def self_judge_report(scenario, traj, options):
                                        clarity_and_justification=False, hallucinations=False, suggestions="fixture"))
             from openai import OpenAI
 
-            with OpenAI(max_retries=0) as client:
+            with OpenAI(max_retries=MAX_RETRIES) as client:
                 response = client.chat.completions.create(
                     model=options["model"], messages=[dict(role="user", content=prompt)]
                 )

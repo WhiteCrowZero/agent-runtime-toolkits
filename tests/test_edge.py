@@ -60,18 +60,18 @@ class StreamingBridge(unittest.TestCase):
 
     @patch.object(gateway.time, "sleep")
     @patch.object(gateway, "upstream")
-    def test_three_retries_one_execution_feedback_and_time_units(self, upstream, sleep):
+    def test_three_attempts_one_execution_feedback_and_time_units(self, upstream, sleep):
         def failed():
             yield {"choices": [dict(delta=dict(role="assistant"))]}
             raise ConnectionError("early stream failure")
 
-        upstream.side_effect = [ConnectionError(), failed(), TimeoutError(),
+        upstream.side_effect = [ConnectionError(), failed(),
                                 gateway.fixed(request(), "get_rooms", False),
                                 gateway.fixed(request(), "get_rooms", True)]
         first = list(self.g.stream(request()))
         self.assertEqual(len(first), 3)
-        self.assertEqual(sleep.call_count, 3)
-        self.assertEqual(upstream.call_count, 4)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(upstream.call_count, 3)
         self.assertEqual(len(upstream.call_args.args[2]["tools"]), 1)
         data = self.g.tool(dict(action="get_rooms"))
         req = request()
@@ -81,19 +81,19 @@ class StreamingBridge(unittest.TestCase):
         self.assertEqual((self.g.calls, self.g.feedback), (1, 1))
         self.assertTrue(self.g.finished)
         rows = [json.loads(s) for s in (self.capture.path / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([r["attempt"] for r in rows], [1, 2, 3, 4, 1])
+        self.assertEqual([r["attempt"] for r in rows], [1, 2, 3, 1])
         for row in rows:
             self.assertNotIn("private", str(row))
         spans = [json.loads(s) for s in (self.capture.path / "observer.jsonl").read_text(encoding="utf-8").splitlines()]
-        first_request = next(s for s in spans if s.get("phase") == "model_request" and s["attempt"] == 4)
-        self.assertEqual(first_request["first_content_ns"], rows[3]["first_content_ns"] - rows[3]["start_ns"])
+        first_request = next(s for s in spans if s.get("phase") == "model_request" and s["attempt"] == 3)
+        self.assertEqual(first_request["first_content_ns"], rows[2]["first_content_ns"] - rows[2]["start_ns"])
 
     @patch.object(gateway.time, "sleep")
     @patch.object(gateway, "upstream", side_effect=ConnectionError)
     def test_exhausted_does_not_execute(self, upstream, sleep):
         with self.assertRaises(ConnectionError):
             list(self.g.stream(request()))
-        self.assertEqual((upstream.call_count, sleep.call_count, self.g.calls), (4, 3, 0))
+        self.assertEqual((upstream.call_count, sleep.call_count, self.g.calls), (3, 2, 0))
 
     @patch.object(gateway, "upstream")
     def test_no_replay_after_visible_event(self, upstream):

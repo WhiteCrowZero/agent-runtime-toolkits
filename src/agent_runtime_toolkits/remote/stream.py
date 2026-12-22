@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from ..config import ConfigError
 from ..edge.gateway import encode, fixed
+from ..edge.model import MAX_RETRIES
 
 
 class Events:
@@ -169,7 +170,7 @@ def relay(handler, run, raw, body):
     retry = getattr(run, "failed_payload", None) == raw
     turn = previous["turn_id"] if retry else previous.get("turn_id", 0) + 1
     first = previous["attempt"] + 1 if retry else 1
-    limit = 1 + run.plan["model_trace"].get("max_extra_attempts", 3)
+    limit = 1 + MAX_RETRIES
     if first > limit:
         return handler.reply({"error": "attempt limit"}, 400)
     for attempt in range(first, limit + 1):

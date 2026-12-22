@@ -10,6 +10,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+from ..edge.model import MAX_RETRIES
 from .base import Session as Base, action_json, files, outcome, read, scene
 
 ROOT = "simuhome"
@@ -157,7 +158,7 @@ def evaluate(data, options, client=None):
                 api_base=os.environ["OPENAI_BASE_URL"],
                 max_retries=0,
             )
-            judge._client.max_retries = 0
+            judge._client.max_retries = MAX_RETRIES
             judges.append(judge)
     result = import_module(module).evaluate(dict(payload, client=client), judges)
     error = (result.get("error_type") or "infra") if _is_infra_error(result, result["score"]) else None

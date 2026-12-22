@@ -28,13 +28,13 @@ class FaultyUpstream(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         self.server.bodies.append(data)
-        if len(self.server.bodies) <= 3:
+        if len(self.server.bodies) <= 2:
             self.send_error(503)
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        final = len(self.server.bodies) > 4
+        final = len(self.server.bodies) > 3
         for chunk in gateway.fixed(data, "get_rooms", final):
             self.wfile.write(b"data: " + gateway.encode(chunk) + b"\n\n")
             self.wfile.flush()
@@ -85,15 +85,15 @@ class NativeRetry(unittest.TestCase):
                         result = runner.run(Path("..").resolve(), Path(tmp), name, name,
                                             "simuhome", 1, args, model, "local-only")
                         self.assertTrue(result["ok"], result.get("error"))
-                        self.assertEqual(len(server.bodies), 5)
-                        self.assertEqual(server.bodies[:4], [server.bodies[0]] * 4)
+                        self.assertEqual(len(server.bodies), 4)
+                        self.assertEqual(server.bodies[:3], [server.bodies[0]] * 3)
                         archive = RunArchive.open(Path(tmp), result["reference"])
                         summary = report.case_summary(archive)
-                        self.assertEqual(summary["retries"], 3)
+                        self.assertEqual(summary["retries"], 2)
                         self.assertEqual(summary["calls"], 1)
                         self.assertEqual(summary["context_links"], 1)
                         self.assertAlmostEqual(summary["estimated_usd"], 0.0007)
-                        print(name, "3 HTTP retries, 1 tool, 1 linked response", flush=True)
+                        print(name, "2 HTTP retries, 1 tool, 1 linked response", flush=True)
             finally:
                 server.shutdown()
                 thread.join()
