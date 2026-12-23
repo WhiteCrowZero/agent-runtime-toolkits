@@ -35,6 +35,16 @@ class FrameHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def handle_one_request(self):
+        # Reset the previous keep-alive request's line before the next read.
+        self.raw_requestline = None
+        try:
+            super().handle_one_request()
+        except ConnectionResetError:
+            if self.raw_requestline is not None:
+                raise  # A reset during forwarding must remain visible.
+            self.close_connection = True
+
     def do_POST(self):
         # Pin this HTTP request to the lease that accepted it, including late replies.
         route = self.server.route

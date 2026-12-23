@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.remote.client import batch_label
 from agent_runtime_toolkits.remote.evidence import chain, decode_detail
+from agent_runtime_toolkits.remote.frame_bridge import FrameHandler
 from agent_runtime_toolkits.remote.plan import plan, provider, selected, settings, validate_url
 from agent_runtime_toolkits.remote.server import Session
 from agent_runtime_toolkits.remote.stream import Events
@@ -554,6 +555,26 @@ class Controls(unittest.TestCase):
         sample = {"cpu_us": 0, "memory_bytes": 0, "sampled_peak_bytes": 0}
         row = {"harness": sample, "observer": sample}
         self.assertEqual(compare_idle(row, row)["status"], "unverified")
+
+
+class FrameBridgeTests(unittest.TestCase):
+    def test_reset_between_requests_closes_keep_alive(self):
+        handler = FrameHandler.__new__(FrameHandler)
+        handler.raw_requestline = b"POST /mcp HTTP/1.1\r\n"
+        handler.close_connection = False
+        handler.rfile = Mock()
+        handler.rfile.readline.side_effect = ConnectionResetError
+        handler.handle_one_request()
+        self.assertTrue(handler.close_connection)
+
+    def test_reset_during_forwarding_propagates(self):
+        handler = FrameHandler.__new__(FrameHandler)
+        handler.rfile = Mock()
+        handler.rfile.readline.side_effect = [b"POST /mcp HTTP/1.1\r\n", b"\r\n"]
+        handler.do_POST = Mock(side_effect=ConnectionResetError)
+        with self.assertRaises(ConnectionResetError):
+            handler.handle_one_request()
+        handler.do_POST.assert_called_once_with()
 
 
 @unittest.skipUnless(os.getenv("ART_REMOTE_HTTP_TEST"), "Requires loopback TCP")
