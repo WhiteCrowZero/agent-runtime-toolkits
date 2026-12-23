@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from openhands.sdk import Agent, Conversation, LLM
@@ -14,9 +15,8 @@ def mark(event):
         os.write(int(fd), event)
 
 
-def openhands():
+def openhands(config):
     home = Path.home()
-    config = json.loads((home / "bridge.json").read_text(encoding="utf-8"))
     image = config.get("image")
     capabilities = {"supports_vision": bool(image or config.get("current_frame"))}
     options, limits = {}, {}
@@ -46,7 +46,7 @@ def openhands():
         if image:
             url = f"data:{image['mimeType']};base64,{image['data']}"
             content.append(ImageContent(image_urls=[url]))
-        mark(b"RS")
+        mark(b"S" if os.getenv("ART_RESIDENT") else b"RS")
         conversation.send_message(Message(role="user", content=content))
         conversation.run()
         mark(b"D")
@@ -59,7 +59,13 @@ def openhands():
 
 if __name__ == "__main__":
     try:
-        openhands()
+        if os.getenv("ART_RESIDENT"):
+            mark(b"R")
+            for line in sys.stdin.buffer:
+                openhands(json.loads(line))
+                mark(b"C")
+        else:
+            openhands(json.loads((Path.home() / "bridge.json").read_bytes()))
     except Exception as exc:
         # Never persist raw SDK messages, which may contain credentials or prompts.
         code = "sdk_timeout" if isinstance(exc, TimeoutError) else "openhands_error"

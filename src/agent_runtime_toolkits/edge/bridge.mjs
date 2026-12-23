@@ -1,14 +1,14 @@
-import {phaseMark} from "./phase.mjs";
+import {phaseMark, tasks} from "./phase.mjs";
 import {readFileSync, writeFileSync} from "node:fs";
 import {resolve, join} from "node:path";
 
 const home = process.env.HOME;
-const cfg = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
+let cfg = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
 const limits = cfg.comparison ? {
     contextWindow: cfg.comparison.context_window, maxTokens: cfg.comparison.max_output_tokens,
 } : {};
 let sdk, phase = "sdk_import";
-const endpoint = (cfg.tool_url ?? cfg.url) + "/mcp";
+let endpoint;
 
 // Pi has no native MCP client. Only the lab's stateless HTTP transport is needed.
 async function rpc(method, params, id) {
@@ -90,33 +90,37 @@ async function omp(manager) {
         toolNames: [workload.name], allowRestrictedCustomTools: true, customTools: [workload]});
 }
 
-let manager, session;
-try {
-    sdk = await import(resolve("packages/coding-agent/src/index.ts"));
-    phase = "mcp_discovery";
-    if (process.argv[2] === "pi") {
-        ({session} = await pi());
-    } else {
-        const {MCPManager} = await import(resolve("packages/coding-agent/src/mcp/index.ts"));
-        manager = new MCPManager(home);
-        ({session} = await omp(manager));
+sdk = await import(resolve("packages/coding-agent/src/index.ts"));
+for await (const task of tasks(cfg)) {
+    cfg = task;
+    endpoint = (cfg.tool_url ?? cfg.url) + "/mcp";
+    let manager, session;
+    try {
+        phase = "mcp_discovery";
+        if (process.argv[2] === "pi") {
+            ({session} = await pi());
+        } else {
+            const {MCPManager} = await import(resolve("packages/coding-agent/src/mcp/index.ts"));
+            manager = new MCPManager(home);
+            ({session} = await omp(manager));
+        }
+        if (cfg.comparison && (session.state.model.contextWindow !== limits.contextWindow ||
+                session.state.model.maxTokens !== limits.maxTokens)) {
+            throw new Error("Controlled model budget mismatch");
+        }
+        phase = "agent_run";
+        phaseMark(process.env.ART_RESIDENT ? "S" : "RS");
+        await session.prompt(cfg.prompt, cfg.image ? {images: [cfg.image]} : {});
+        phaseMark("D");
+        const last = session.state.messages.at(-1);
+        if (last?.stopReason === "error" || last?.stopReason === "aborted") {
+            throw new Error(last.errorMessage || last.stopReason);
+        }
+    } catch (error) {
+        writeFileSync(join(home, "failure.code"), phase);
+        throw error;
+    } finally {
+        await session?.dispose();
+        await manager?.disconnectAll();
     }
-    if (cfg.comparison && (session.state.model.contextWindow !== limits.contextWindow ||
-            session.state.model.maxTokens !== limits.maxTokens)) {
-        throw new Error("Controlled model budget mismatch");
-    }
-    phase = "agent_run";
-    phaseMark("RS");
-    await session.prompt(cfg.prompt, cfg.image ? {images: [cfg.image]} : {});
-    phaseMark("D");
-    const last = session.state.messages.at(-1);
-    if (last?.stopReason === "error" || last?.stopReason === "aborted") {
-        throw new Error(last.errorMessage || last.stopReason);
-    }
-} catch (error) {
-    writeFileSync(join(home, "failure.code"), phase);
-    throw error;
-} finally {
-    await session?.dispose();
-    await manager?.disconnectAll();
 }

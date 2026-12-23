@@ -1,5 +1,5 @@
 // The SDK client and its runtime child inherit the same Harness resource group.
-import {phaseMark} from "./phase.mjs";
+import {phaseMark, tasks} from "./phase.mjs";
 import {readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
@@ -14,12 +14,15 @@ const harness = new DeepSeekHarness({
     provider: "edge", model: cfg.model, reasoningEffort: cfg.dsh.reasoning_effort,
 });
 try {
-    const input = cfg.image ? [{type: "text", text: cfg.prompt}, cfg.image] : cfg.prompt;
     await harness.start();
-    phaseMark("RS");
-    const {finishReason} = await harness.run(input);
-    phaseMark("D");
-    if (finishReason !== "completed") throw new Error(String(finishReason));
+    for await (const task of tasks(cfg)) {
+        const input = task.image ? [{type: "text", text: task.prompt}, task.image] : task.prompt;
+        phaseMark(process.env.ART_RESIDENT ? "S" : "RS");
+        // Omitting sessionId delegates fresh session creation to the SDK.
+        const {finishReason} = await harness.run(input);
+        phaseMark("D");
+        if (finishReason !== "completed") throw new Error(String(finishReason));
+    }
 } catch (error) {
     writeFileSync(join(home, "failure.code"), "dsh_error");
     throw error;
