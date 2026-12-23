@@ -1,3 +1,4 @@
+import {phaseMark} from "./phase.mjs";
 import {readFileSync, writeFileSync} from "node:fs";
 import {resolve, join} from "node:path";
 
@@ -105,7 +106,9 @@ try {
         throw new Error("Controlled model budget mismatch");
     }
     phase = "agent_run";
+    phaseMark("RS");
     await session.prompt(cfg.prompt, cfg.image ? {images: [cfg.image]} : {});
+    phaseMark("D");
     const last = session.state.messages.at(-1);
     if (last?.stopReason === "error" || last?.stopReason === "aborted") {
         throw new Error(last.errorMessage || last.stopReason);

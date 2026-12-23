@@ -1,4 +1,4 @@
-// Linux v6 measurement window. The launcher execs this image and resumes after exit.
+// Linux v7 measurement window. The launcher execs this image and resumes after exit.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -7,7 +7,7 @@
 #include <sys/syscall.h>
 #include <signal.h>
 #include <spawn.h>
-#include <stdatomic.h>
+#include <sys/eventfd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +18,7 @@
 typedef long long ns;
 static int cg, cpu, mem, observer;
 static ns interval, slow;
-static atomic_int stopped;
+static int stop_fd, events[2];
 static volatile sig_atomic_t cancelled;
 static void cancel(int sig) { cancelled = sig; }
 static ns now(void) {
@@ -26,9 +26,10 @@ static ns now(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (ns)t.tv_sec * 1000000000 + t.tv_nsec;
 }
-static void until(ns end) {
-    struct timespec t = {end / 1000000000, end % 1000000000};
-    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL);
+static ns process_cpu(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return (ns)ts.tv_sec*1000000000 + ts.tv_nsec;
 }
 static ns number(char *buf, const char *key) {
     char *p = strstr(buf, key);
@@ -77,10 +78,9 @@ static void detail(FILE *f) {
     ns start = now();
     fprintf(f, "#%lld\n", start);
     const char *files[] = {"cpu.stat","memory.current","memory.peak","memory.events","memory.stat",
-        "memory.swap.current","io.stat","cpu.pressure","memory.pressure","io.pressure","cgroup.stat",
+        "memory.swap.current","io.stat","cgroup.stat",
 
         "/proc/stat","/proc/meminfo","/proc/loadavg","/proc/net/dev","/proc/vmstat","/proc/diskstats",
-        "/proc/pressure/memory","/proc/pressure/cpu","/proc/pressure/io",
         "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq","/sys/class/thermal/thermal_zone0/temp",NULL};
     for (int i=0; files[i]; i++) dump(f,cg,files[i]);
     const char *costs[] = {"cpu.stat","memory.current","io.stat",NULL};
@@ -115,15 +115,18 @@ static void *details(void *arg) {
     FILE *f = fopen("detail.raw","w");
     if (!f) return (void *)1;
     ns next = now() + 10000000;
-    while (!atomic_load(&stopped)) {
+    // Sleep until the next sample or process exit. Never rescan an empty group.
+    struct pollfd stop = {.fd=stop_fd, .events=POLLIN};
+    for (;;) {
         if (now() >= next) {
             detail(f);
             next += ((now()-next)/slow + 1)*slow;
         }
-        ns wake = now()+50000000;
-        until(wake < next ? wake : next);
+        ns wait = next - now();
+        int rc = poll(&stop, 1, wait > 0 ? (int)((wait+999999)/1000000) : 0);
+        if (rc > 0) break;
+        if (rc < 0 && errno != EINTR) { fclose(f); return (void *)1; }
     }
-    detail(f);
     int failed = ferror(f);
     return (failed || fclose(f)) ? (void *)1 : NULL;
 }
@@ -138,6 +141,8 @@ static pid_t launch(const char *script, int measured) {
         char b[128];
         if (load(cg,"cgroup.procs",b,sizeof b)<=0 || atoi(b)!=getpid()) _exit(125);
     }
+    // Give only the bridge (or Pico driver) a write end, after using cgroup fds.
+    if (dup2(events[1], 3) < 0) _exit(125);
     if (measured) raise(SIGSTOP);
     execl("/bin/sh","sh",script,NULL);
     _exit(127);
@@ -151,7 +156,43 @@ static int join(int dir) {
     return failed;
 }
 
+// Record observations on one edge clock. Do not parse or persist model output.
+// ZeroClaw flushes a "> " prompt before reading each REPL command.
+static struct phase { ns time, usage; } ready, submitted, done;
+static void drain(int repl) {
+    static int line_start = 1, greater;
+    char buf[4096], stat[2048];
+    ssize_t n;
+    while ((n = read(events[0], buf, sizeof buf)) > 0) {
+        for (ssize_t i=0; i<n; ++i) {
+            char c = buf[i];
+            if (repl) {
+                int prompt = greater && c == ' ';
+                greater = line_start && c == '>';
+                line_start = c == '\n' || c == '\r';
+                if (!prompt) continue;
+                c = ready.time ? 'D' : 'R';
+            }
+            struct phase *p = c=='R' ? &ready : c=='S' ? &submitted : c=='D' ? &done : NULL;
+            if (!p || p->time) continue;
+            p->time = now();
+            p->usage = readbuf(cpu,stat,sizeof stat)>0 ? number(stat,"usage_usec ") : -1;
+            if (repl && c=='R') submitted = ready;
+        }
+    }
+}
+
+static void emit_phase(FILE *out, const char *name, struct phase p) {
+    if (!p.time) return;
+    fprintf(out,",\"%s\":{\"t_mono_ns\":%lld",name,p.time);
+    if (p.usage >= 0) fprintf(out,",\"cpu_us\":%lld",p.usage);
+    fputc('}',out);
+}
+
 int main(int argc, char **argv) {
+    ns initial_cpu = process_cpu();
+    int repl = getenv("ART_REPL") && atoi(getenv("ART_REPL"));
+    if (pipe2(events, O_CLOEXEC) || fcntl(events[0], F_SETFL, O_NONBLOCK)) return 125;
     if (argc < 10) return 125;
     observer = open(argv[6],O_DIRECTORY|O_RDONLY|O_CLOEXEC);
     int original = open(argv[7],O_DIRECTORY|O_RDONLY|O_CLOEXEC);
@@ -178,18 +219,21 @@ int main(int argc, char **argv) {
         verified = cg >= 0;
         if (pico) driver = launch("driver.sh",0);
         pthread_t thread;
-        int extra = slow && verified && !pthread_create(&thread,NULL,details,NULL);
+        stop_fd = slow && verified ? eventfd(0,EFD_CLOEXEC) : -1;
+        int extra = stop_fd >= 0 && !pthread_create(&thread,NULL,details,NULL);
         if (slow && verified && !extra) ++errors;
         start = now();
         ns next = start;
         if (verified && interval) { sample(); next += interval; }
         kill(child,SIGCONT);
         ns shutdown = 0;
-        struct pollfd fds[2] = {
+        struct pollfd fds[3] = {
             {.fd=syscall(SYS_pidfd_open, child, 0), .events=POLLIN},
-            {.fd=driver > 0 ? syscall(SYS_pidfd_open, driver, 0) : -1, .events=POLLIN}
+            {.fd=driver > 0 ? syscall(SYS_pidfd_open, driver, 0) : -1, .events=POLLIN},
+            {.fd=events[0], .events=POLLIN}
         };
         while (waitpid(child,&status,WNOHANG)==0) {
+            if (fds[2].revents & POLLIN) drain(repl);
             ns t = now();
             if (interval && verified && t >= next) {
                 sample();
@@ -233,21 +277,28 @@ int main(int argc, char **argv) {
             if (limit && wake > start+limit) wake = start+limit;
             if (fds[0].fd < 0 || (driver && fds[1].fd < 0)) wake = t+10000000;
             ns wait = wake - now();
-            if (wait > 0) poll(fds,2,(int)((wait+999999)/1000000));
+            if (wait > 0) poll(fds,3,(int)((wait+999999)/1000000));
         }
+        drain(repl);
         end = now();
+        if (extra) {
+            uint64_t stop = 1;
+            while (write(stop_fd,&stop,sizeof stop)<0 && errno==EINTR) {}
+        }
         if (probe) { kill(probe,SIGKILL); waitpid(probe,NULL,0); }
         for (int i=0;i<2;i++) if (fds[i].fd >= 0) close(fds[i].fd);
         if (verified && interval) sample();
         if (driver > 0) { kill(-driver,SIGKILL); waitpid(driver,&driver_status,0); }
         kill(-child,SIGKILL);
-        atomic_store(&stopped,1);
+
         if (extra) {
             void *ret;
             pthread_join(thread,&ret);
             if (ret) ++errors;
         }
     } else ++errors;
+    close(events[0]);
+    close(events[1]);
     FILE *out = fopen("fast.bin","wb");
     if (!out || fwrite(points,sizeof *points,count,out)!=(size_t)count || fclose(out)) ++errors;
     FILE *report = fopen("meter.json","w");
@@ -255,7 +306,11 @@ int main(int argc, char **argv) {
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128+WTERMSIG(status);
     fprintf(report,"{\"format\":1,\"pid\":%d,\"verified\":%d,\"exit_code\":%d,\"driver_status\":%d,"
             "\"start_ns\":%lld,\"end_ns\":%lld,\"errors\":%d,\"samples\":%d,\"missed\":%d,"
-            "\"idle_failure\":%d,\"cancelled\":%d,\"dropped\":%d}\n",child,verified,code,driver_status,start,end,errors,count,missed,idle_failure,cancelled,dropped);
+            "\"idle_failure\":%d,\"cancelled\":%d,\"dropped\":%d",child,verified,code,driver_status,start,end,errors,count,missed,idle_failure,cancelled,dropped);
+    emit_phase(report,"harness_ready",ready);
+    emit_phase(report,"task_submit",submitted);
+    emit_phase(report,"task_done",done);
+    fprintf(report,",\"meter_cpu_ns\":%lld}\n", process_cpu()-initial_cpu);
     if (fclose(report)) return 125;
     if (original >= 0 && join(original)) return 125;
     execv(argv[8],argv+8);

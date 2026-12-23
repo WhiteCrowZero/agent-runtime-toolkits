@@ -1,4 +1,5 @@
 // Run in the observer's group. The measured Go gateway owns the model and tools.
+import {phaseMark} from "./phase.mjs";
 import {readFileSync, writeFileSync, existsSync} from "node:fs";
 import {setTimeout as sleep} from "node:timers/promises";
 const {token, port, prompt, image} = JSON.parse(readFileSync("client.json", "utf8"));
@@ -24,6 +25,7 @@ const ws = new WebSocket(`ws://127.0.0.1:${port}/pico/ws?session_id=edge`, "toke
 ws.onopen = () => {
     const payload = {content: prompt};
     if (image) payload.media = [`data:${image.mimeType};base64,${image.data}`];
+    phaseMark("RS");
     ws.send(JSON.stringify({type: "message.send", session_id: "edge", payload}));
 };
 ws.onmessage = event => {
@@ -42,6 +44,6 @@ ws.onmessage = event => {
         fail("iteration_limit", 2);
     }
     // Non-streaming final replies can carry only the context window stats.
-    if (p.usage || p.context_usage) process.exit(0);
+    if (p.usage || p.context_usage) { phaseMark("D"); process.exit(0); }
 };
 ws.onclose = ws.onerror = () => fail("channel_error");

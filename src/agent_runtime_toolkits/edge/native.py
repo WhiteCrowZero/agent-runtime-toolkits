@@ -13,7 +13,9 @@ def dsh_settings(protocol="openai"):
 
 
 def dsh(source, home, cfg, env):
-    env.update(DSH_HOME=str(home / ".dsh"), ART_LOCAL_KEY="local")
+    # Linux DSH probes libc via process.report.getReport() while MCP sockets are open.
+    # Skip synchronous reverse DNS in the diagnostic report, including in the SDK child.
+    env.update(NODE_OPTIONS="--report-exclude-network", DSH_HOME=str(home / ".dsh"), ART_LOCAL_KEY="local")
     patch = home / "profile.yml"
     settings = cfg["dsh"]
     effort = settings["reasoning_effort"]

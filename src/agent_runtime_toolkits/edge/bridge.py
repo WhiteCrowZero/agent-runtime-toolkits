@@ -1,11 +1,17 @@
 """Launch OpenHands with its own MCP client and multimodal message types."""
 
 import json
+import os
 from pathlib import Path
 
 from openhands.sdk import Agent, Conversation, LLM
 from openhands.sdk.context.condenser import LLMSummarizingCondenser
 from openhands.sdk.llm import ImageContent, Message, TextContent
+
+
+def mark(event):
+    if fd := os.getenv("ART_PHASE_FD"):
+        os.write(int(fd), event)
 
 
 def openhands():
@@ -40,8 +46,10 @@ def openhands():
         if image:
             url = f"data:{image['mimeType']};base64,{image['data']}"
             content.append(ImageContent(image_urls=[url]))
+        mark(b"RS")
         conversation.send_message(Message(role="user", content=content))
         conversation.run()
+        mark(b"D")
         status = conversation.state.execution_status.value
         if status != "finished":
             raise RuntimeError(status)

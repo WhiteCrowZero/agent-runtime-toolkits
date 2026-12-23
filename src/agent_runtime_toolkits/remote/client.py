@@ -23,11 +23,11 @@ from .comparison import check_installation
 from .plan import IDLE_TIMEOUT_SECONDS, node, request, selected, settings, validate_url
 
 
-def script(path, cwd, env, command, stdin="/dev/null"):
+def script(path, cwd, env, command, stdin="/dev/null", stdout="/dev/null"):
     args = ["env", "-i", *(k + "=" + v for k, v in env.items()), *map(str, command)]
     path.write_text(
         f"cd {shlex.quote(str(cwd))} || exit 125\nexec {shlex.join(args)}"
-        f" <{shlex.quote(str(stdin))} >/dev/null 2>&1\n"
+        f" <{shlex.quote(str(stdin))} >{stdout} 2>/dev/null\n"
     )
 
 
@@ -66,6 +66,7 @@ def launch(state, item):
     name, cfg = item["harness"], item["cfg"]
     sdk = Path(state["root"]) / name
     env = environment(home)
+    env["ART_PHASE_FD"] = "3"
     if state.get("node_bin"):
         env["PATH"] = str(Path(state["node_bin"]).parent) + os.pathsep + env["PATH"]
     parent = state["parent"]
@@ -91,11 +92,15 @@ def launch(state, item):
             stdin = home / "gate"
     if name == "picoclaw":
         script(folder / "driver.sh", home, dict(env, ART_REMOTE_IDLE="1"), ["node", HERE / "pico.mjs"])
-    script(folder / "agent.sh", home if name in ("zeroclaw", "dsh") else sdk, env, cmd, stdin)
+    script(folder / "agent.sh", home if name in ("zeroclaw", "dsh") else sdk, env, cmd, stdin,
+           stdout="&3" if name == "zeroclaw" else "/dev/null")
     state["node"] = node()
     state["harness"] = name
     artifact = Path(cmd[0]) if Path(cmd[0]).is_absolute() else Path(shutil.which(cmd[0], path=env["PATH"]))
     state["runtime"] = {"path": str(artifact)}
+    if name == "dsh":
+        state["runtime"]["node_options"] = env["NODE_OPTIONS"]
+    os.environ["ART_REPL"] = str(int(name == "zeroclaw"))
     coll = state["collection"]
     scope = ResourceScope({"parent": parent} if parent else None)
     scope.wrap(cmd)
@@ -146,6 +151,12 @@ def collect(state):
     folder = Path(state["folder"])
     scope = state["scope"]
     meter = json.loads((folder / "meter.json").read_bytes())
+    meter["phase_source"] = {
+        "zeroclaw": "repl_prompt_proxy", "picoclaw": "websocket", "dsh": "sdk_start_lazy_session",
+        "openhands": "conversation", "pi": "session", "oh-my-pi": "session",
+    }[state["harness"]]
+    if (folder / "submitted").exists():
+        meter["task_submit"] = {"t_mono_ns": int((folder / "submitted").read_text())}
     observer = {}
     if state["parent"]:
         observer = {"start": state["observer_start"], "end": counters(Path(state["observer"]))}

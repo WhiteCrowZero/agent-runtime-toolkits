@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import re
+import random
 import socket
 import time
 import tomllib
@@ -225,13 +226,17 @@ def plan(base, body, *, model_protocol="openai"):
                     trials[case] = {"trial": trial, "seed": base["seed"]}
                     if scene["missing"] or reasons or scene.get("unsupported"):
                         blocked += 1
+    # Freeze the permuted order before numbering. Resumes iterate this same plan.
+    order = list(cases)
+    random.Random(base["seed"]).shuffle(order)
+    numbered = {f"{i:06}-{old.split('-', 1)[1]}": old for i, old in enumerate(order, 1)}
     frozen = dict(
         base,
-        cases=cases,
+        cases={case: cases[old] for case, old in numbered.items()},
         max_tool_iterations={h: CLAW_TOOL_ITERATIONS for h in hs if h in ("zeroclaw", "picoclaw")},
         mcp_clients={h: "adapter" if h == "pi" else "native" for h in hs},
         count=len(cases),
-        trials_by_case=trials,
+        trials_by_case={case: trials[old] for case, old in numbered.items()},
         coverage=coverage,
         blocked=blocked,
         executable=len(cases) - blocked,

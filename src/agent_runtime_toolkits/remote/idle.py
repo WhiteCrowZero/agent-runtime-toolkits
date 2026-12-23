@@ -44,6 +44,8 @@ def probe(folder):
                     time.sleep(max(0, origin + i - time.monotonic()))
                 rows.append({"harness": counters(h), "observer": counters(observer)})
             (folder / "idle.json").write_text(json.dumps(rows))
+        if state["harness"] == "zeroclaw":
+            (folder / "submitted").write_text(str(time.monotonic_ns()))
         fifo.write((home / "input").read_text() if state["harness"] == "zeroclaw" else "go")
 
 
