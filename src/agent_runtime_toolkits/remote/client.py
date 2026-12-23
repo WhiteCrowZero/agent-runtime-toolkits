@@ -191,6 +191,11 @@ def collect(state):
     return evidence
 
 
+def case_label(result):
+    prefix, trial = result["case"].rsplit("-", 1)
+    return f"{prefix}-{result['task_id']}-{trial}"
+
+
 def upload(state, evidence):
     folder = Path(state["folder"])
     payload = encode(evidence)
@@ -205,7 +210,11 @@ def upload(state, evidence):
             )
             if result["run_id"] != state["id"]:
                 raise ConfigError("Invalid server acknowledgment")
-            print(result["case"], result["status"], result.get("failure_reason", ""), flush=True)
+            reason = result.get("failure_reason")
+            status = result["status"]
+            if reason and reason != status:
+                status += f" {reason}"
+            print(case_label(result), status, flush=True)
             shutil.rmtree(folder)
             return
         except OSError:
@@ -220,8 +229,22 @@ def advance(state):
     active = None
     previous_group = None
     restarts = 0
+    stopping = False
+    executing = False
+
+    def interrupt(signum, frame):
+        nonlocal stopping
+        if stopping:
+            return
+        stopping = True
+        os.write(2, b"\nStopping after control requests finish...\n")
+        if executing:
+            raise KeyboardInterrupt
+
+    # Finish control requests so a lost /next response cannot orphan a lease.
+    previous = signal.signal(signal.SIGINT, interrupt)
     try:
-        for item in leases(state):
+        for item in leases(state, lambda: stopping):
             group = item["harness"], item["workload"]
             if active and (active.group != group or active.proc.poll() is not None
                            or (active.driver and active.driver.poll() is not None)
@@ -231,6 +254,9 @@ def advance(state):
             folder = Path(tempfile.mkdtemp(dir=state["spool"]))
             state.update(id=item["run_id"], folder=str(folder))
             try:
+                executing = True
+                if stopping:
+                    raise KeyboardInterrupt
                 for route in ("url", "tool_url"):
                     validate_url(item["cfg"][route], state["experiment"], True)
                 if item["lifecycle"] == "isolated":
@@ -256,6 +282,8 @@ def advance(state):
                 evidence = {"run_id": state["id"], "error": error}
                 if active:
                     evidence["attempt"] = dict(process_id=active.identity, restart=restarts, sequence=active.index)
+            finally:
+                executing = False
             if active and (active.stopped or evidence.get("error")):
                 active.close()
                 active = None
@@ -263,14 +291,17 @@ def advance(state):
             upload(state, evidence)
             if evidence.get("error") == "interrupted":
                 return 130
-        return state.pop("exit_status")
+        return 130 if stopping else state.pop("exit_status")
     finally:
-        if active:
-            active.close()
+        try:
+            if active:
+                active.close()
+        finally:
+            signal.signal(signal.SIGINT, previous)
 
 
-def leases(state):
-    while True:
+def leases(state, stopping):
+    while not stopping():
         begin = time.monotonic_ns()
         item = request(state["url"] + "/v1/batches/" + state["batch"] + "/next", "POST", {}, state["key"])
         state["control"] = {
@@ -288,7 +319,7 @@ def leases(state):
             return
         print(f"[{item['position']}/{item['total']}]", end=" ", flush=True)
         if "failed" in item:
-            print(item["failed"]["case"], item["failed"]["status"], flush=True)
+            print(case_label(item["failed"]), item["failed"]["status"], flush=True)
             continue
         yield item
 
@@ -331,8 +362,6 @@ def run(args, argv):
             raise ConfigError("Empty Harness selection")
         names = selected(args.harness or "all", resolved["harnesses"])
         node_bin = check_installation(Path(cfg["deployment"]["edge"]["harness_root"]).resolve(), names)
-        if node_bin:
-            print("Node:", node_bin, flush=True)
         print("Controlled:", json.dumps(resolved["comparison"], sort_keys=True), flush=True)
     url = exp["control_url"]
     body = {

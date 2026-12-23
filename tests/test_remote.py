@@ -636,6 +636,37 @@ class RemoteIntegration(unittest.TestCase):
             preview=False,
         )
 
+    def test_interrupt_during_next_releases_task_for_resume(self):
+        import signal
+        from agent_runtime_toolkits.remote import client, server
+
+        start = self.control("/v1/batches/continue", body=self.body)
+        state = dict(batch=start["session_id"], url=self.host.local("control"),
+                     key=self.key, spool=str(self.root))
+        original = server.Run.open
+
+        def interrupt_dispatch(run):
+            result = original(run)
+            os.kill(os.getpid(), signal.SIGINT)
+            return result
+
+        previous = signal.getsignal(signal.SIGINT)
+        with patch.object(server.Run, "open", interrupt_dispatch):
+            self.assertEqual(client.advance(state), 130)
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+        self.assertIsNone(self.host.run)
+        self.assertIsNone(self.host.batch)
+        row = self.host.history[-1]
+        self.assertEqual(row["status"], "interrupted")
+        self.assertEqual(client.case_label(row), "000001-pi-simuhome-A/01-1")
+        resumed = self.control("/v1/batches/continue", body=self.body)
+        self.assertEqual(resumed["scheduled"], 1)
+        item = self.control("/v1/batches/" + resumed["session_id"] + "/next")
+        self.assertEqual(item["case"], row["case"])
+        self.assertNotEqual(item["run_id"], row["run_id"])
+        self.control("/v1/runs/" + item["run_id"] + "/evidence", "PUT",
+                     dict(run_id=item["run_id"], error="interrupted"))
+
     def test_auth_preview_and_idempotent_upload(self):
         from agent_runtime_toolkits.remote.plan import request
         from agent_runtime_toolkits.remote.evidence import report
