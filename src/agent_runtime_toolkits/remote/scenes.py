@@ -72,7 +72,6 @@ class Worker:
         self.stack = ExitStack()
         adapter = REGISTRY[name]
         try:
-            scene = context["scene"]
             extra = {}
             if hasattr(adapter, "worker_env"):
                 extra.update(adapter.worker_env(source, cache))
@@ -89,12 +88,15 @@ class Worker:
                 stderr=log,
             )
             self.stack.callback(terminate, self.process)
-            self.spec = self.exchange(op="open", context=context)
-            if self.spec.get("task") != scene["task"]:
-                raise ValueError(self.spec.get("error", "Scene drift"))
+            self.open(context)
         except BaseException:
             self.close()
             raise
+
+    def open(self, context):
+        self.spec = self.exchange(op="open", context=context)
+        if self.spec.get("task") != context["scene"]["task"]:
+            raise ValueError(self.spec.get("error", "Scene drift"))
 
     def expire(self):
         if self.process.poll() is None:

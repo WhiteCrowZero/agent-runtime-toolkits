@@ -35,14 +35,18 @@ def main():
         print(raw, file=channel, flush=True)
 
     with ExitStack() as stack:
-        session = None
+        simulator = session = None
         for line in sys.stdin:
             body = json.loads(line)
             op = body["op"]
             start, cpu = time.monotonic_ns(), time.process_time_ns()
             try:
                 if op == "open":
-                    session = adapter.Session(body["context"], stack)
+                    if sys.argv[1] == "alfworld-visual":
+                        session = adapter.Session(body["context"], stack, simulator)
+                        simulator = session.env.env
+                    else:
+                        session = adapter.Session(body["context"], stack)
                     send(session.spec())
                 elif op == "step":
                     send(session.invoke(body["action"]))
@@ -58,7 +62,9 @@ def main():
                             end_ns=time.monotonic_ns(),
                         )
                     )
-                    break
+                    if simulator is None:
+                        break
+                    session = data = None
                 elif op in ("aggregate", "evaluate"):
                     result = (
                         adapter.aggregate(body["members"])

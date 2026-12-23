@@ -102,6 +102,10 @@ class Session(Base):
     )
     fixture = "look"
 
+    def __init__(self, context, stack, simulator=None):
+        self.simulator = simulator
+        super().__init__(context, stack)
+
     def start(self):
         import numpy as np
         import yaml
@@ -121,8 +125,15 @@ class Session(Base):
         if self.limit != ENVIRONMENT_STEPS:
             raise RuntimeError("Expected the native 50-step ALFWorld episode limit")
         self.env = AlfredThorEnv.Thor(None, train_eval=self.scene["mode"])
+        # Keep only ThorEnv (Unity). init_env constructs the per-episode
+        # expert and bookkeeping, reset restores the scene and controller.
+        self.env.env = self.simulator
         self.env.init_env(self.config)
-        self.stack.callback(self.env.env.stop)
+        if self.simulator is None:
+            self.stack.callback(self.env.env.stop)
+        self.env.env.task = None
+        random.seed(self.ctx["seed"])
+        np.random.seed(self.ctx["seed"])
         self.env.reset(str(root / "json_2.1.1" / self.task / "traj_data.json"))
         if options := self.scene.get("oracle"):
             configure_oracle(self.env.controller, self.config["controller"], options)

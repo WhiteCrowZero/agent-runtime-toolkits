@@ -181,7 +181,9 @@ class Session:
         self.id = body["id"]
         self.tool = body["capability"]
         self.tools, self.network, self.seen = [], [], {}
-        self.tmp = tempfile.TemporaryDirectory()
+        self.host = host
+        self.visual = role == "alfworld-visual"
+        self.reusable = False
         index = body["index"]
         scene = host.plan["scenes"][f"{role}/{index}"]
         self.run = run = host.run
@@ -194,19 +196,42 @@ class Session:
             **host.plan["trials_by_case"][run.case],
         )
         source = Path(host.plan["catalogs"][role]["source"])
-        try:
-            self.worker = Worker(
-                role, Path(self.tmp.name), source, context, host.server.get("shader_cache")
-            )
-        except Exception:
-            self.tmp.cleanup()
-            raise
+        warm = self.visual and host.simulator is not None
+        if warm:
+            self.worker, self.tmp = host.simulator
+            host.simulator = None
+            if self.worker.process.poll() is not None:
+                self.close()
+                warm = False
+        started = time.monotonic_ns()
+        if warm:
+            try:
+                self.worker.open(context)
+            except BaseException:
+                self.close()
+                raise
+        else:
+            self.tmp = tempfile.TemporaryDirectory()
+            try:
+                self.worker = Worker(
+                    role, Path(self.tmp.name), source, context, host.server.get("shader_cache")
+                )
+            except BaseException:
+                self.tmp.cleanup()
+                raise
+        if self.visual:
+            run.simulator = dict(reused=warm, worker_pid=self.worker.process.pid,
+                                 prepare_ns=time.monotonic_ns() - started)
         desc = self.worker.spec["description"]
         self.spec = {"name": "workload", "description": desc, "inputSchema": SCHEMA}
 
     def close(self):
-        self.worker.close()
-        self.tmp.cleanup()
+        if self.visual and self.reusable and not any(t.get("fatal") for t in self.tools):
+            self.worker.spec = None
+            self.host.simulator = self.worker, self.tmp
+        else:
+            self.worker.close()
+            self.tmp.cleanup()
 
     def call(self, body, stable_id):
         action = body["action"]
@@ -322,6 +347,14 @@ class Host:
         self.paused = self.any_success = False
         self.lock = threading.Lock()
         self.uploads = {}
+        self.simulator = None
+
+    def close_simulator(self):
+        if self.simulator:
+            worker, tmp = self.simulator
+            self.simulator = None
+            worker.close()
+            tmp.cleanup()
 
     def local(self, role):
         bind = self.server["bind_address"]
@@ -480,7 +513,10 @@ class Handler(BaseHTTPRequestHandler):
             if session and self.command == "POST" and self.path == "/v1/sessions/" + session.id + "/result":
                 try:
                     final = session.worker.exchange(op="finalize", trace=json.loads(raw))
-                except (ValueError, OSError):
+                    session.reusable = "data" in final
+                    if session.visual and session.reusable:
+                        final["data"]["simulator"] = session.run.simulator
+                except (ValueError, OSError, RuntimeError):
                     final = {"error": "worker finalization failed"}
                 return self.reply({"tools": session.tools, "network": session.network, "final": final})
             return self.reply({}, 404)
@@ -600,6 +636,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve(args):
     host = Host(args)
     with ExitStack() as stack:
+        stack.callback(host.close_simulator)
         for role, port in host.ports.items():
             server = ThreadingHTTPServer((host.server["bind_address"], port), Handler)
             server.host, server.role = host, role

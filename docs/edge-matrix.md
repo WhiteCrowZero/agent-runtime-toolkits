@@ -12,7 +12,7 @@ mkdir -p .runtime
 ```
 
 - A 的 `deployment.edge.harness_root` 下准备六个外部项目。检查 `node -v`，本次使用 Node 24。另需 C 编译器、Linux procfs、cgroup v2。具体入口见[接入指南](harness-integration.md)。
-- B 的 `deployment.server.workload_root` 下准备所选的外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。可复用 Mesa 着色器缓存，每题仍创建独立 HOME 和仿真环境。
+- B 的 `deployment.server.workload_root` 下准备所选的外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。B 端首次领取视觉任务时启动 Worker 和 Unity，之后保留进程与渲染缓存。每题重新构建 Thor 包装层、专家、控制器及评分状态，按原生轨迹重置场景。初始化或工具发生致命异常、未完成结算时丢弃 Worker。归档的 simulator 记录复用状态、Worker PID 和准备时间。
 - 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["qt3_feasible_seed_1"]`。命令行只能进一步缩小范围。A 不读取题库。B 按请求枚举所选 Workload。
 - `vm_host` 表示 VM 与宿主机。A 拒绝本机、回环和通配地址。`local_http` 供同机独立端口调试。仅受控网络显式开启 `allow_http`。HTTPS 需在 B 前配置 TLS 终止和客户端信任，禁用流缓冲及路径日志。授权路由仅在对应任务有效。
 - 默认 A 请求 systemd 用户委派。也可指定 `ART_CGROUP_PARENT` 为可写的现有委派父组，预先开启 cpu、memory、pids，完整 I/O 需要 io。缺 io 时记录降级。若用户树没有 io，可在管理员授权下使用下文的临时系统服务。WSL 无委派时仅允许 `local_http` 固定模式显式传 `--diagnostic-root-pid` 做功能诊断，v7 此时没有组采样，复核不能通过 `--require-cgroup`。
