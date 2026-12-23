@@ -26,7 +26,13 @@
 
 `execution_status` 按原生进程、模型交互和环境协议判定。无工具回答或一次工具报错不会自动判整题失败。`collection_status`、`collection_complete` 和 `collection_issues` 表示采集质量。报告另列归档校验、评分、开销与正式测量资格。
 
-## 端侧阶段
+## 常驻进程的端侧阶段
+
+计划中 `lifecycle=resident` 时，`result.json` 的 `process_id` 标识进程实例，`sequence` 从 1 开始，`restart` 是本次连续派发期间的重启序号。会话标识沿用每题 run_id。原始 cgroup 快照见 `observer/meter.json` 的 `lifetime.scope` 和 `lifetime.observer`。会话窗口从 session_start 到 session_closed，包含 setup、task 和 cleanup。task 从 task_submit 到 task_done。startup 在首题记录，shutdown 在结束题记录。idle 从就绪或前题清理完成起算，包含归档、取题和 B 端准备等待。
+
+`scope.end` 和 `observer.end` 的 CPU 和设备 I/O 为会话增量。单题使用窗口采样内存峰值，进程累计内核峰值只保留在原始快照。窗口外采样另存为 resources 目录下的 `between-sessions.jsonl` 和 `between-sessions-detail.jsonl`。C 采集器的 meter_cpu_ns 包含该段内的题间等待。轻量采样含会话边界处的 cgroup 快照。常驻控制器与模型、工具转发器计入观察组。不同机器的单调时钟分别计算。
+
+## 端侧阶段（独立模式）
 
 `art edge-report --details --json` 的 `cases[].lifecycle` 由 meter 重建。事件在 A 端单调时钟上记录 `t_mono_ns` 和可用的 Harness cgroup 累计 `cpu_us`。按 `process_start → harness_ready → task_submit → task_done → process_exit` 切分 `startup`、`waiting`、`task`、`shutdown`。每段记录 `wall_ns` 和 `cpu_us`。缺事件时跳过对应区间，缺 CPU 时保留 null。模型响应等待属于 task。失败以执行状态为准。
 

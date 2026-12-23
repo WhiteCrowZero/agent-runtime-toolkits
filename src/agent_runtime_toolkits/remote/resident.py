@@ -210,6 +210,8 @@ class Resident:
                 self.relay.server_close()
             stop(self.meter)
             self.scope.close()
+            if self.scope.report.get("cleanup_errno"):
+                print("Harness cleanup failed:", self.scope.report["cleanup_errno"], flush=True)
             if self.original:
                 (self.original / "cgroup.procs").write_text("0", encoding="utf-8")
             if self.observer:
@@ -238,6 +240,7 @@ class Resident:
         if self.index == 1:
             self.start(cfg)
         self.scope.verify(self.proc.pid)
+        edge_node = node()
         observer_start = snapshot(self.observer)
         before = snapshot(self.scope.folder)
         meter = dict(format=1, pid=self.proc.pid, exit_code=0, verified=self.scope.report["verified"],
@@ -247,8 +250,10 @@ class Resident:
                         session_id=item["run_id"], previous=self.previous, session_start=mark(before))
         if self.index == 1:
             lifetime.update(process_start=self.started, harness_ready=self.ready)
-        evidence = dict(run_id=item["run_id"], lifetime=lifetime, meter=meter, node=node(),
+        evidence = dict(run_id=item["run_id"], lifetime=lifetime, meter=meter, node=edge_node,
                         runtime=self.runtime, control=state["control"])
+        self.meter.stdin.write(b"T")
+        self.meter.stdin.flush()
         try:
             self.turn(cfg, meter)
         except (OSError, RuntimeError, ConfigError) as exc:

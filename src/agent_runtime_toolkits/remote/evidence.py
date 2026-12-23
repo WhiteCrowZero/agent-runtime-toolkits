@@ -648,6 +648,7 @@ def judge_review(report, path, args):
 
 def report(path, args):
     from .evaluation import attach, score_folder, aggregates
+    from .summary import summarize
 
     plan = read(path / "plan.json")
     verify_plan(plan)
@@ -697,6 +698,8 @@ def report(path, args):
     return {
         "ok": ok,
         "batch_id": plan["batch_id"],
+        "lifecycle": plan["lifecycle"],
+        "performance": summarize(cases, plan["selection"]["harness"]),
         "expected": count,
         "started": len(set(items) & set(plan["cases"])),
         "mode": plan["mode"],
@@ -768,6 +771,7 @@ def metrics(edge, fast, details, req, network, system_rows, seconds):
         "pss_uss_observations": sum("pss_bytes" in p for p in processes),
         "model_rounds": len({r["turn_id"] for r in req}),
         "model_http_status": [r.get("status") for r in req],
+        "response_latency_ns": [r["end_ns"] - r["start_ns"] for r in req if r.get("end_ns")],
         "first_content_latency_ns": [
             r["first_content_ns"] - r["start_ns"] if r.get("first_content_ns") else None for r in req
         ],

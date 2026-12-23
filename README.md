@@ -2,6 +2,8 @@
 
 Linux 边缘端 A 运行 Harness，服务端 B 运行 Workload、模型网关和原生评测器。Edge v7 按原生任务 ID 串行执行，运行归档与评分归档分开保存。固定 SSE 只用于检查链路，不能代表真实模型表现。
 
+正式批次默认使用常驻模式 `--lifecycle resident`。每个 Harness 连续执行同一个 Workload 的全部选题，每题独立会话。用 `--lifecycle isolated` 恢复每题启动。两种模式均复用 B 端 ALFWorld 的 Unity 进程并逐题重置场景。切换模式请使用新的批次名。
+
 ## 从单题开始
 
 两端都使用 Python 3.12 和 `uv sync --locked`。按[部署与运行指南](docs/edge-matrix.md)准备相同的[清单](configs/remote.toml)、独立控制密钥和可达地址。A 需要 Harness、C 编译器和可委派的 cgroup v2。B 需要对应的上游仓库、数据及独立虚拟环境。

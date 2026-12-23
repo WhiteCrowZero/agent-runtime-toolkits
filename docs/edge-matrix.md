@@ -1,5 +1,21 @@
 # Edge v7 两端部署与运行
 
+## 选择运行模式
+
+B 端仍按原命令启动。以下命令在 Linux 或 WSL 的 A 端运行，共用同一份固定 SSE 配置。示例只派发一个 Harness 的两道视觉题。
+
+```bash
+.venv/bin/art edge --config configs/remote.toml --workload alfworld-visual --harness pi --limit 2 --output visual-resident
+.venv/bin/art edge --config configs/remote.toml --workload alfworld-visual --harness pi --limit 2 --lifecycle isolated --output visual-isolated
+```
+
+- 常规批次默认使用常驻模式 `resident`，按 Workload、Harness 分组。同一 Workload 的任务和 trial 由 seed 打乱一次，六个 Harness 共用题序。每题独立会话、授权与归档，不按固定题数重启。遇到进程异常、会话关闭失败或超时时回收该进程，下一题重新启动。失败题按原规则处理。
+- `isolated` 每题启动新进程，全部组合打乱。具名校准组和空转探针使用该模式。两种模式都复用视觉仿真器。
+- `--limit` 按整个批次计数。批次暂停或本次调用结束会回收进程，续跑创建新进程。切换模式、修改顺序或使用改造前计划时另开批次。
+- 在 B 端查看 `art edge-report <批次目录> --details --json`。同组连续成功的两题应有相同的 `process_id`、递增的 `sequence`、不同的 `run_id`。视觉任务的 `workload/native/input.json` 中检查 `simulator.reused`、`worker_pid` 和 `prepare_ns`。固定 SSE 仅验证链路。
+- 三组独立 A/B 可使用不同的控制、网关和工具端口。一组负责一个 Workload，合并时按 Workload 保留路由，仍校验实验模式、生命周期、模型、采集参数等共同设置。
+
+
 [A 端](../src/agent_runtime_toolkits/remote/client.py)运行原生 Harness、必要驱动和独立采集器。[B 端](../src/agent_runtime_toolkits/remote/server.py)管理计划、模型 Gateway、固定 SSE 服务和所选 Workload 服务。当前版本的 B 端由同一进程启动不同的 HTTP 监听器，环境在各自的解释器中运行。控制、工具、模型走不同路由。尚未验证将各服务拆到多台物理服务器。
 
 ## 清单与安装

@@ -223,7 +223,9 @@ def advance(state):
     try:
         for item in leases(state):
             group = item["harness"], item["workload"]
-            if active and active.group != group:
+            if active and (active.group != group or active.proc.poll() is not None
+                           or (active.driver and active.driver.poll() is not None)
+                           or active.meter.poll() is not None):
                 active.close()
                 active = None
             folder = Path(tempfile.mkdtemp(dir=state["spool"]))
@@ -248,7 +250,10 @@ def advance(state):
                     except OSError:
                         pass
                 os.chdir(state["cwd"])
-                evidence = {"run_id": state["id"], "error": "launch:" + type(exc).__name__}
+                error = "launch:" + type(exc).__name__
+                if isinstance(exc, TimeoutError):
+                    error = "idle_timeout" if str(exc) == "idle_timeout" else "timeout"
+                evidence = {"run_id": state["id"], "error": error}
                 if active:
                     evidence["attempt"] = dict(process_id=active.identity, restart=restarts, sequence=active.index)
             if active and (active.stopped or evidence.get("error")):

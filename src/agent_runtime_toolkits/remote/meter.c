@@ -125,7 +125,11 @@ static void *details(void *arg) {
         }
         ns wait = next - now();
         int rc = poll(&stop, 1, wait > 0 ? (int)((wait+999999)/1000000) : 0);
-        if (rc > 0) break;
+        if (rc > 0) {
+            uint64_t command;
+            if (read(stop_fd,&command,sizeof command) != sizeof command || (command & 1)) break;
+            next = now();  // session boundary, including short tasks
+        }
         if (rc < 0 && errno != EINTR) { fclose(f); return (void *)1; }
     }
     int failed = ferror(f);
@@ -218,11 +222,15 @@ static int resident(char **argv) {
             }
             ns wait = next-now();
             int rc = poll(&input,1,cg < 0 ? -1 : wait > 0 ? (int)((wait+999999)/1000000) : 0);
-            if (rc > 0) break;
+            if (rc > 0) {
+                char command;
+                if (read(STDIN_FILENO,&command,1) != 1) return 0;
+                if (command == 'F') break;
+                uint64_t refresh = 2;
+                if (extra && write(stop_fd,&refresh,sizeof refresh) != sizeof refresh) ++errors;
+            }
             if (rc < 0 && errno != EINTR) return 125;
         }
-        char command;
-        if (read(STDIN_FILENO,&command,1) != 1 || command != 'F') return 0;
         if (cg >= 0) sample();
         if (extra) {
             uint64_t stop = 1;

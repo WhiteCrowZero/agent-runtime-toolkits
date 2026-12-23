@@ -1,5 +1,11 @@
 # Harness 和 Workload 接入
 
+## 常驻模式
+
+Pi、Oh My Pi 复用 SDK 进程，逐题创建和释放 AgentSession。OpenHands 逐题创建 Agent 和 Conversation，结束调用 close。DSH 启动一次，逐题调用不带 sessionId 的 run。PicoClaw 保留 Gateway，每题用 run_id 建立新 WebSocket 会话，收到最终回复后关闭连接。ZeroClaw 以 REPL 提示符估计边界，每题后发送 /new 并确认清空，再等待下一题。
+
+仅约束会话边界，不修改框架核心、缓存、内部记忆策略、DSH 的旧对象保留或 PicoClaw 的异步摘要。常驻状态下 A 的本地入口固定，按当前租约绑定 B 的单题模型和 MCP 路径。请求开始时固定该题路由及图像状态，题间关闭转发。原生后台在下一题新发起的请求无法仅凭固定入口判定其来源。
+
 ## 当前边界
 
 工具集只包含桥接和采集代码。外部目录为 `<lab>/harnesses/<标识>` 和 `<lab>/workloads/<标识>`，ALFWorld 视觉项目位于 `workloads/alfworld/visual`。外部项目自行准备依赖。禁止在适配器中执行安装、改写外部配置或修改上游源码。

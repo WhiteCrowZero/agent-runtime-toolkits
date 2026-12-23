@@ -118,7 +118,8 @@ def session_window(edge, fast, details):
             continue
         first, last = group["start"], group["end"]
         life[name] = {"start": first, "end": last}
-        if not first.get("cpu.stat") or not last.get("cpu.stat"):
+        if not all("usage_usec" in r.get("cpu.stat", {}) and "memory.current" in r for r in (first, last)):
+            edge["decode_error"] = True
             continue
         if name == "scope":
             for index, row in ((0, first), (len(samples) + 1, last)):
