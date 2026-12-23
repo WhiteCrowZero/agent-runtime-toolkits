@@ -1,6 +1,7 @@
 // Run in the observer's group. The measured Go gateway owns the model and tools.
 import {phaseMark} from "./phase.mjs";
 import {readFileSync, writeFileSync, existsSync} from "node:fs";
+import {readFile} from "node:fs/promises";
 import {setTimeout as sleep} from "node:timers/promises";
 const {token, port, prompt, image} = JSON.parse(readFileSync("client.json", "utf8"));
 function fail(code, status = 1) {
@@ -15,17 +16,18 @@ for (;;) {
     await sleep(100);
 }
 clearTimeout(startup);
-if (existsSync("gate")) {
-    writeFileSync("ready", "");
-    readFileSync("gate");
-}
 // Exclude the deliberate calibration wait. Heartbeats are not turn progress.
 const idle = process.env.ART_REMOTE_IDLE ? null : setTimeout(() => fail("idle_timeout", 124), 600_000);
 const ws = new WebSocket(`ws://127.0.0.1:${port}/pico/ws?session_id=edge`, "token." + token);
-ws.onopen = () => {
+ws.onopen = async () => {
+    phaseMark("R");
+    if (existsSync("gate")) {
+        writeFileSync("ready", "");
+        await readFile("gate");
+    }
     const payload = {content: prompt};
     if (image) payload.media = [`data:${image.mimeType};base64,${image.data}`];
-    phaseMark("RS");
+    phaseMark("S");
     ws.send(JSON.stringify({type: "message.send", session_id: "edge", payload}));
 };
 ws.onmessage = event => {

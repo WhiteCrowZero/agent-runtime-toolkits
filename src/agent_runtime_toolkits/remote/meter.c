@@ -79,7 +79,6 @@ static void detail(FILE *f) {
     fprintf(f, "#%lld\n", start);
     const char *files[] = {"cpu.stat","memory.current","memory.peak","memory.events","memory.stat",
         "memory.swap.current","io.stat","cgroup.stat",
-
         "/proc/stat","/proc/meminfo","/proc/loadavg","/proc/net/dev","/proc/vmstat","/proc/diskstats",
         "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq","/sys/class/thermal/thermal_zone0/temp",NULL};
     for (int i=0; files[i]; i++) dump(f,cg,files[i]);
@@ -114,6 +113,8 @@ static void *details(void *arg) {
     (void)arg;
     FILE *f = fopen("detail.raw","w");
     if (!f) return (void *)1;
+    static char buffer[65536];
+    setvbuf(f, buffer, _IOFBF, sizeof buffer);
     ns next = now() + 10000000;
     // Sleep until the next sample or process exit. Never rescan an empty group.
     struct pollfd stop = {.fd=stop_fd, .events=POLLIN};
@@ -232,7 +233,9 @@ int main(int argc, char **argv) {
             {.fd=driver > 0 ? syscall(SYS_pidfd_open, driver, 0) : -1, .events=POLLIN},
             {.fd=events[0], .events=POLLIN}
         };
-        while (waitpid(child,&status,WNOHANG)==0) {
+        for (;;) {
+            // A readable pidfd already tells us when a child can be reaped.
+            if ((fds[0].fd < 0 || fds[0].revents) && waitpid(child,&status,WNOHANG)==child) break;
             if (fds[2].revents & POLLIN) drain(repl);
             ns t = now();
             if (interval && verified && t >= next) {
@@ -262,7 +265,8 @@ int main(int argc, char **argv) {
                 }
             }
             if (limit && t-start > limit) cancelled = SIGALRM;
-            if (driver > 0 && waitpid(driver,&driver_status,WNOHANG)==driver) {
+            if (driver > 0 && (fds[1].fd < 0 || fds[1].revents) &&
+                    waitpid(driver,&driver_status,WNOHANG)==driver) {
                 if (fds[1].fd >= 0) close(fds[1].fd);
                 fds[1].fd = -1;
                 driver = 0;
@@ -271,7 +275,8 @@ int main(int argc, char **argv) {
             }
             if (driver < 0) cancelled = SIGTERM;
             if (idle_failure || cancelled || (shutdown && t-shutdown > 3000000000LL)) kill(-child,SIGKILL);
-            ns wake = interval && verified ? next : t + 1000000000;
+            ns wake = interval && verified ? next : t + 60000000000LL;
+            if (shutdown && wake > shutdown+3000000000LL) wake = shutdown+3000000000LL;
             if (probe && wake > t+100000000) wake = t+100000000;
             if (check_at > t && wake > check_at) wake = check_at;
             if (limit && wake > start+limit) wake = start+limit;

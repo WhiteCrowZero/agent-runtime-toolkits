@@ -77,7 +77,10 @@ class Workloads(unittest.TestCase):
         self.assertEqual(plan(dict(base, vision=False), {})["blocked"], 2004)
         self.assertEqual(len(set(doc["cases"])), 2004)
         self.assertTrue(all("/" not in name for name in doc["cases"]))
-        self.assertEqual([x["trial"] for x in list(doc["trials_by_case"].values())[:2]], [1, 2])
+        self.assertCountEqual(
+            [(h, t, doc["trials_by_case"][case]["trial"]) for case, (h, _, t) in doc["cases"].items()],
+            [(h, t, i) for h in base["harnesses"] for t in ids for i in (1, 2)],
+        )
 
     def test_no_tool_and_corrected_tool_error(self):
         req = dict(request_id="r", ok=True, input={}, dropped_bytes=0, finish_reason="stop", text="0")

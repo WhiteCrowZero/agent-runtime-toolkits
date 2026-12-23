@@ -43,3 +43,33 @@ def windows(points, period_ms):
             row["memory_mean_bytes"] = row["memory_byte_ns"] // row["covered_ns"]
             row["mean_cores"] = row["cpu_us_estimate"] * 1000 / row["covered_ns"]
     return rows
+
+
+def lifecycle(edge):
+    """Partition the edge process window using observed adapter boundaries only."""
+    meter = edge.get("meter", {})
+    if not meter.get("phase_source"):
+        return None
+    scope = edge.get("scope", {})
+
+    def boundary(side):
+        return {"t_mono_ns": meter[side + "_ns"],
+                "cpu_us": scope.get(side, {}).get("cpu.stat", {}).get("usage_usec")}
+
+    events = {"process_start": boundary("start"),
+              **{key: meter.get(key) for key in ("harness_ready", "task_submit", "task_done")},
+              "process_exit": boundary("end")}
+    phases = {}
+    for label, (first, last) in zip(("startup", "waiting", "task", "shutdown"), itertools.pairwise(events.values())):
+        if first is None or last is None:
+            continue
+        duration = last["t_mono_ns"] - first["t_mono_ns"]
+        if duration < 0:
+            raise ValueError("Out-of-order edge lifecycle")
+        cpu = None
+        if first.get("cpu_us") is not None and last.get("cpu_us") is not None:
+            cpu = last["cpu_us"] - first["cpu_us"]
+            if cpu < 0:
+                raise ValueError("Decreasing lifecycle CPU counter")
+        phases[label] = {"wall_ns": duration, "cpu_us": cpu}
+    return {"source": meter["phase_source"], "events": events, "phases": phases}

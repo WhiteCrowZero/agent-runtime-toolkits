@@ -1,11 +1,19 @@
 """Independent, fixed-only idle probe. Runs in the initial delegation leaf."""
 
+import ctypes
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
-from ..collectors.scope import counters
+
+def idle_point(group):
+    # The baseline probe itself must not poll PSI or walk the whole group.
+    t = time.monotonic_ns()
+    cpu = dict(line.split() for line in (group / "cpu.stat").read_text().splitlines())
+    return {"t_mono_ns": t, "cpu.stat": {"usage_usec": int(cpu["usage_usec"])},
+            "memory.current": int((group / "memory.current").read_text())}
 
 
 def ready(home, harness):
@@ -36,16 +44,24 @@ def probe(folder):
                 break
             time.sleep(0.05)
         else:
+            # The parent execs the C meter, retaining its PID. Count all its threads.
+            clock = ctypes.c_int()
+            available = ctypes.CDLL(None).clock_getcpuclockid(os.getppid(), ctypes.byref(clock)) == 0
             time.sleep(1)  # Exclude the initial readiness probe.
             rows = []
             origin = time.monotonic()
             for i in range(state["idle_seconds"] + 1):
                 if i:
                     time.sleep(max(0, origin + i - time.monotonic()))
-                rows.append({"harness": counters(h), "observer": counters(observer)})
+                point = {"harness": idle_point(h), "observer": idle_point(observer)}
+                if available and i in (0, state["idle_seconds"]):
+                    point["meter_cpu_ns"] = time.clock_gettime_ns(clock.value)
+                rows.append(point)
             (folder / "idle.json").write_text(json.dumps(rows))
         if state["harness"] == "zeroclaw":
-            (folder / "submitted").write_text(str(time.monotonic_ns()))
+            point = idle_point(h)
+            (folder / "submitted").write_text(json.dumps(
+                dict(t_mono_ns=point["t_mono_ns"], cpu_us=point["cpu.stat"]["usage_usec"])))
         fifo.write((home / "input").read_text() if state["harness"] == "zeroclaw" else "go")
 
 

@@ -156,7 +156,7 @@ def collect(state):
         "openhands": "conversation", "pi": "session", "oh-my-pi": "session",
     }[state["harness"]]
     if (folder / "submitted").exists():
-        meter["task_submit"] = {"t_mono_ns": int((folder / "submitted").read_text())}
+        meter["task_submit"] = json.loads((folder / "submitted").read_bytes())
     observer = {}
     if state["parent"]:
         observer = {"start": state["observer_start"], "end": counters(Path(state["observer"]))}

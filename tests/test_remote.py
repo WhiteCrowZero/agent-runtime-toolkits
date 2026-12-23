@@ -129,6 +129,16 @@ class RemotePlan(unittest.TestCase):
         self.assertNotIn(cfg["control_key"], json.dumps(doc))
         self.assertEqual(provider(cfg, Path("/does-not-exist")), (None, None))
 
+    def test_seeded_dispatch(self):
+        base = synthetic_catalog(settings(self.args, server=True)["base"])
+        one = plan(dict(base, seed=42, trials=2), {})
+        two = plan(dict(base, seed=43, trials=2), {})
+        self.assertEqual(one, plan(dict(base, seed=42, trials=2), {}))
+        self.assertNotEqual(list(one["cases"].values()), list(two["cases"].values()))
+        self.assertCountEqual(one["cases"].values(), two["cases"].values())
+        for i, (case, (h, w, _)) in enumerate(one["cases"].items(), 1):
+            self.assertEqual(case, f"{i:06}-{h}-{w}-{one['trials_by_case'][case]['trial']}")
+
     def test_subset_and_duplicates(self):
         base = settings(self.args, server=True)["base"]
         base = synthetic_catalog(base)
@@ -245,7 +255,7 @@ class Observation(unittest.TestCase):
             (home / "milestones.json").write_text("invalid")
             (home / "session.jsonl").write_text('{"type":"turn"}')
             (root / "agent.log").write_text("agent.llm.tool_call")
-            edge = collect(dict(folder=folder, id="run", parent=None, scope={}, node={}, runtime={}, control={}))
+            edge = collect(dict(folder=folder, id="run", parent=None, harness="pi", scope={}, node={}, runtime={}, control={}))
             self.assertFalse({"events", "default_events", "log_markers", "error_tail"} & edge.keys())
 
     def test_ambiguous_matching_does_not_guess(self):
@@ -440,7 +450,7 @@ class Controls(unittest.TestCase):
         with self.assertRaises(ConfigError):
             configure({"mode": "live"}, "S0")
 
-    def test_reject_positive_overhead_even_when_task_is_faster(self):
+    def test_interference_is_independent_of_observer_and_meter_cost(self):
         from agent_runtime_toolkits.remote.calibration import compare
 
         off = dict(
@@ -453,10 +463,52 @@ class Controls(unittest.TestCase):
             kernel_peak_bytes=10000,
             harness_wall_ns=1000,
         )
-        on = dict(off, cpu_us=995, observer_cpu_us=61, observer_peak_bytes=200, harness_wall_ns=800)
+        off.update(observer_cpu_us=2000, meter_cpu_ns=10000)
+        on = dict(off, cpu_us=995, observer_cpu_us=2061, meter_cpu_ns=70000, harness_wall_ns=800)
         result = compare(off, on)
-        self.assertEqual(result["status"], "exceeded")
-        self.assertAlmostEqual(result["percent"]["combined_cpu_us"], 5.6)
+        self.assertEqual(result["status"], "within_limit")
+        self.assertEqual(result["meter_status"], "exceeded")
+        self.assertEqual(result["percent"]["cpu_us"], -0.5)
+        self.assertAlmostEqual(result["observer_delta_percent"]["observer_cpu_us"], 6.1)
+        self.assertEqual(result["meter_percent"]["incremental_meter_cpu"], 6)
+        self.assertEqual(compare(off, dict(on, cpu_us=1051))["status"], "exceeded")
+        self.assertEqual(compare(off, dict(on, cpu_us=1050))["status"], "within_limit")
+        self.assertFalse(result["overhead_verified"])
+
+    def test_small_samples_do_not_prove_median_bound(self):
+        from agent_runtime_toolkits.remote.calibration import distribution
+
+        self.assertIsNone(distribution([1, 2, 3, 4])["median_upper_95"])
+        stats = distribution(list(range(12)))
+        self.assertEqual((stats["median"], stats["median_upper_95"], stats["above_limit"]), (5.5, 9, 6))
+
+    def test_preserve_native_artifact_notice(self):
+        from agent_runtime_toolkits.remote.evidence import feedback_kind
+
+        tool = dict(tool_call_id="call", end_ns=4, feedback_request=None)
+        message = dict(role="tool", tool_call_id="call", content=(
+            "[MCP returned a large text result (30210 chars); omitted from model context and saved as a local artifact.]"))
+        reqs = [dict(start_ns=5, input=dict(messages=[message]))]
+        self.assertEqual(feedback_kind(tool, reqs, "picoclaw"), "artifact_notice")
+        self.assertEqual(feedback_kind(tool, reqs, "pi"), "missing")
+        message["tool_call_id"] = "other"
+        self.assertEqual(feedback_kind(tool, reqs, "picoclaw"), "missing")
+
+    def test_phase_boundaries_and_unavailable_events(self):
+        from agent_runtime_toolkits.remote.timeline import lifecycle
+
+        meter = dict(phase_source="session", start_ns=10, end_ns=90,
+                     harness_ready=dict(t_mono_ns=30, cpu_us=15), task_submit=dict(t_mono_ns=40, cpu_us=18),
+                     task_done=dict(t_mono_ns=80, cpu_us=32))
+        edge = dict(meter=meter, scope={"start": {"cpu.stat": {"usage_usec": 0}},
+                                      "end": {"cpu.stat": {"usage_usec": 40}}})
+        phases = lifecycle(edge)["phases"]
+        self.assertEqual(phases["task"], {"wall_ns": 40, "cpu_us": 14})
+        self.assertEqual(sum(p["wall_ns"] for p in phases.values()), 80)
+        self.assertEqual(sum(p["cpu_us"] for p in phases.values()), 40)
+        del meter["task_done"]
+        self.assertNotIn("task", lifecycle(edge)["phases"])
+        self.assertIsNone(lifecycle({}))
 
     def test_no_zero_denominator_pass(self):
         from agent_runtime_toolkits.remote.calibration import compare_idle

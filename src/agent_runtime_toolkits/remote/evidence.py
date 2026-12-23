@@ -15,7 +15,7 @@ from ..workloads.base import read
 from .comparison import COMPARISON_FAILURES, normalize
 from .media import archive_images, check_images, images
 from .stream import has_image
-from .timeline import windows
+from .timeline import lifecycle, windows
 
 
 def decode_detail(raw):
@@ -92,6 +92,29 @@ def chain(requests, tools):
             ),
             None,
         )
+
+
+def feedback_kind(tool, requests, harness):
+    """Only a receipt proves delivery. A matching notice explains an absent receipt."""
+    if tool.get("feedback_request"):
+        return "linked"
+    if terminal_result(tool, requests):
+        return "no_next_request"
+    call = tool.get("tool_call_id")
+    if harness == "picoclaw" and call:
+        for req in requests:
+            if req["start_ns"] < tool["end_ns"]:
+                continue
+            for message in (req.get("input") or {}).get("messages", []):
+                if message.get("role") != "tool" or message.get("tool_call_id") != call:
+                    continue
+                text = message.get("content")
+                if isinstance(text, str) and text.startswith("[MCP returned a large text result ("):
+                    if "omitted from model context and saved as a " in text:
+                        return "artifact_notice"
+                    if "omitted from model context because artifact persistence failed." in text:
+                        return "artifact_failed"
+    return "missing"
 
 
 def terminal_result(tool, requests):
@@ -319,8 +342,7 @@ def seal(run, edge):
         if edge.get("native_failure"):
             result["native_failure"] = edge["native_failure"]
     for tool in run.tools:
-        tool["feedback_status"] = ("linked" if tool["feedback_request"] else
-                                   "no_next_request" if terminal_result(tool, run.requests) else "missing")
+        tool["feedback_status"] = feedback_kind(tool, run.requests, run.h)
     if run.w == "alfworld-visual":
         result["png_count"] = archive_images(run)
     freeze_input(run, result)
@@ -335,6 +357,9 @@ def seal(run, edge):
     )
     write_lines(remote / "system.jsonl", run.system)
     write_lines(remote / "network.jsonl", run.network)
+    phases = lifecycle(edge)
+    if phases:
+        (root / "observer/lifecycle.json").write_bytes(encode(phases))
     if edge.get("control"):
         write_lines(root / "observer/control.jsonl", [edge["control"]])
     write_lines(
@@ -527,6 +552,8 @@ def check_run(path, plan, item):
         computed = assess(dict(plan, terminal_feedback="termination_reason" in item), edge, req, tools, fast, details)
         if any(item[k] != value for k, value in computed.items()):
             return result
+        if (root / "observer/lifecycle.json").exists() and read(root / "observer/lifecycle.json") != lifecycle(edge):
+            return result
         scope = edge.get("scope", {})
         end = scope.get("end", {})
         costs = [r["estimated_usd"] for r in req]
@@ -540,6 +567,7 @@ def check_run(path, plan, item):
             requests=len(req),
             tools=len(tools),
             feedback=sum(bool(t["feedback_request"]) for t in tools),
+            feedback_statuses=dict(Counter(feedback_kind(t, req, h) for t in tools)),
             tokens=sum((r.get("usage") or {}).get("total_tokens", 0) for r in req),
             estimated_usd=sum(costs) if costs and None not in costs else None,
             known_usd=sum(c for c in costs if c is not None) if any(c is not None for c in costs) else None,
@@ -727,6 +755,8 @@ def metrics(edge, fast, details, req, network, system_rows, seconds):
             r["first_content_ns"] - r["start_ns"] if r.get("first_content_ns") else None for r in req
         ],
         "harness_wall_ns": wall or None,
+        "lifecycle": lifecycle(edge),
+        "meter_cpu_ns": meter.get("meter_cpu_ns"),
         "mean_cores": cpu * 1000 / wall if cpu is not None and wall > 0 else None,
         "application_bytes_at_server": {
             name: {"rx": sum(r.get("received_bytes", r["request_bytes"]) for r in rows),
