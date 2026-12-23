@@ -73,8 +73,14 @@ def compare(off, on):
             observer[key] = (b - a) * 100 / off[base]
     # CLOCK_PROCESS_CPUTIME_ID excludes the driver, frame bridge and measured child.
     cost = meter_cost(off.get("cpu_us"), off.get("meter_cpu_ns"), on.get("meter_cpu_ns"))
+
+    def absolute(row):
+        return dict(harness={k: row.get(k) for k in agent}, meter_cpu_ns=row.get("meter_cpu_ns"),
+                    observer={"cpu_us": row.get("observer_cpu_us"), "kernel_peak_bytes": row.get("observer_peak_bytes")})
+
     return dict(status=screen(agent), percent=agent, observer_delta_percent=observer,
                 meter_percent=cost, meter_status=screen(cost),
+                off_metrics=absolute(off), on_metrics=absolute(on),
                 limit_pct=LIMIT, overhead_verified=False)
 
 
@@ -168,12 +174,8 @@ def pairs(paths):
             or b.get("control_group") != "S2"
             or a["collection"].get("edge_profile") != "off"
             or b["collection"].get("edge_profile") != "full"
-            or dict(a["collection"], edge_profile="full") != b["collection"]
-            or any(
-                a.get(k) != b.get(k)
-                for k in ("mode", "model", "deployment", "cases", "scenes", "idle_seconds", "routes",
-                          "trials_by_case", "model_trace", "comparison", "timeout_s", "seed")
-            )
+            or dict(a, batch_id=b["batch_id"], control_group="S2",
+                    collection=dict(a["collection"], edge_profile="full")) != b
         ):
             raise ConfigError("Expected matched S0 and S2 plans")
         settings = {k: v for k, v in a.items() if k != "batch_id"}
@@ -238,6 +240,6 @@ def pairs(paths):
         "meter_unverified": sum(p.get("meter_status", "unverified") == "unverified" for p in output),
         "unverified": sum(p["status"] == "unverified" for p in output),
         "overhead_verified": False,
-        "limit_pct": 5,
+        "limit_pct": LIMIT,
         "exceeded": sum(p["status"] == "exceeded" for p in output),
     }

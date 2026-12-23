@@ -42,6 +42,11 @@ def _parser(*, short: bool = False) -> argparse.ArgumentParser:
     for option in ("--missing-only", "--retry-failed", "--reevaluate"):
         policy.add_argument(option, action="store_true")
 
+    merge = commands.add_parser("merge", help="Copy active v7 runs into one new batch")
+    merge.add_argument("batches", type=Path, nargs="+", help="Source batch directories in case order")
+    merge.add_argument("--output", type=Path, required=True, help="Destination batch directory")
+    merge.add_argument("--dry-run", action="store_true", help="Validate and preview without writing")
+
     overhead = commands.add_parser("edge-overhead", help="Screen archived S0/S2 pairs against the 5% limit")
     overhead.add_argument("paths", type=Path, nargs="+", help="S0 S2 [S0 S2 ...]")
     summary = commands.add_parser("edge-report", help="Verify edge archives and summarize collection coverage")
@@ -90,6 +95,10 @@ def _print_json(document: dict[str, object]) -> None:
 def main(argv: list[str] | None = None, *, short: bool = False) -> int:
     args = _parser(short=short).parse_args(argv)
     try:
+        if args.command == "merge":
+            from .remote.merge import merge
+            _print_json(merge(args.batches, args.output, args.dry_run))
+            return 0
         if args.command == "edge-overhead":
             from .remote.calibration import pairs
             if len(args.paths) % 2:

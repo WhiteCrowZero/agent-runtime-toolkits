@@ -134,3 +134,27 @@ media.batch.rows[0].files.set(ref.image_ref, { png: 'AA==' })
 assert.equal(media.frameSrc(ref.image_ref), inline)
 assert.equal(media.frameSrc('../' + ref.image_ref), '')
 assert.equal(media.frameSrc('https://example.com/' + ref.image_ref), '')
+
+const { timelineClock, sampleAt, intervalRates, blockCounters } = context
+const clocks = { edge: { mono_ns: 300, utc_ns: 400 }, server: { mono_ns: 20, utc_ns: 420 } }
+assert.equal(timelineClock(clocks).shift, 300)
+assert.equal(timelineClock(clocks, { operation: 'next', start_ns: 240 }).shift, 220)
+assert.equal(timelineClock({}).shift, null)
+assert.equal(timelineClock({ edge: { boot_id: 'one' }, server: { boot_id: 'one' } }).shift, 0)
+const rates = intervalRates(
+  [
+    { t_mono_ns: 0, v: 0 },
+    { t_mono_ns: 2e9, v: 4096 },
+    { t_mono_ns: 3e9, v: 0 },
+  ],
+  ['v'],
+  1024,
+)
+assert.equal(sampleAt(rates, 1e9), 2)
+assert.equal(sampleAt(rates, 1e9, true), null)
+assert.equal(sampleAt(rates, 2e9), 2)
+assert.equal(sampleAt(rates, 3e9), null)
+assert.equal(sampleAt(rates, 4e9, true), null)
+assert.equal(blockCounters({ 'io.stat': '8:0 rbytes=100 wbytes=3\n8:1 rbytes=50 wbytes=2' }).read, 150)
+assert.equal(blockCounters({ 'io.stat': '' }).read, 0)
+assert.equal(blockCounters({}).read, null)

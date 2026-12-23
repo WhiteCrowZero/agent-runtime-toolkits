@@ -482,6 +482,41 @@ class Controls(unittest.TestCase):
         stats = distribution(list(range(12)))
         self.assertEqual((stats["median"], stats["median_upper_95"], stats["above_limit"]), (5.5, 9, 6))
 
+    def test_idle_uses_meter_clock_only_inside_window(self):
+        from agent_runtime_toolkits.remote.calibration import compare_idle, idle_metrics
+
+        def sample(t, cpu, meter):
+            point = {"t_mono_ns": t, "memory.current": 50, "cpu.stat": {"usage_usec": cpu}}
+            return {"harness": point, "observer": point, "meter_cpu_ns": meter}
+
+        off = idle_metrics([sample(10, 20, 1000), sample(20, 120, 1000)])
+        on = idle_metrics([sample(10, 10, 9000), sample(20, 110, 15000)])
+        result = compare_idle(off, on)
+        self.assertEqual(result["meter_percent"]["meter_cpu"], 6)
+        self.assertEqual(result["meter_status"], "exceeded")
+        self.assertEqual(result["status"], "within_limit")
+        del on["meter_cpu_ns"]
+        self.assertEqual(compare_idle(off, on)["meter_status"], "unverified")
+
+    def test_calibration_requires_independent_matched_pairs(self):
+        from agent_runtime_toolkits.remote.calibration import pairs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def batch(name, seed, profile, control):
+                path = Path(tmp, name)
+                path.mkdir()
+                doc = dict(mode="fixed_sse", cases={}, seed=seed, batch_id=name, control_group=control,
+                           collection={"edge_profile": profile})
+                (path / "plan.json").write_text(json.dumps(doc))
+                (path / "batch.jsonl").write_text("")
+                return path
+
+            a, b = batch("a", 1, "off", "S0"), batch("b", 1, "full", "S2")
+            c, d = batch("c", 2, "off", "S0"), batch("d", 2, "full", "S2")
+            for paths in ([a, b, a, b], [a, d], [a, b, c, d], [b, a]):
+                with self.subTest(paths=paths), self.assertRaises(ConfigError):
+                    pairs(paths)
+
     def test_preserve_native_artifact_notice(self):
         from agent_runtime_toolkits.remote.evidence import feedback_kind
 
@@ -493,6 +528,9 @@ class Controls(unittest.TestCase):
         self.assertEqual(feedback_kind(tool, reqs, "pi"), "missing")
         message["tool_call_id"] = "other"
         self.assertEqual(feedback_kind(tool, reqs, "picoclaw"), "missing")
+        message.update(tool_call_id="call", content=(
+            "[MCP returned a large text result (30210 chars); omitted from model context because artifact persistence failed.]"))
+        self.assertEqual(feedback_kind(tool, reqs, "picoclaw"), "artifact_failed")
 
     def test_phase_boundaries_and_unavailable_events(self):
         from agent_runtime_toolkits.remote.timeline import lifecycle

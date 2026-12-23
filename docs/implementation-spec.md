@@ -6,7 +6,7 @@
 
 当前实验从 [CLI](../src/agent_runtime_toolkits/cli.py) 进入 v7。旧执行器保留供回归测试和历史代码检查，未提供清单的命令不会回退到旧执行器。
 
-1. [plan.py](../src/agent_runtime_toolkits/remote/plan.py) 校验部署、地址、选择、固定或真实模式和控制认证。[scenes.py](../src/agent_runtime_toolkits/remote/scenes.py) 枚举原生任务并冻结题目 ID、输入文件可用性和能力要求。控制服务按输入顺序编号，输出标签只能在 B 配置的根目录内使用。一个服务实例同一时刻只接受一个活动批次。
+1. [plan.py](../src/agent_runtime_toolkits/remote/plan.py) 校验部署、地址、选择、固定或真实模式和控制认证。[scenes.py](../src/agent_runtime_toolkits/remote/scenes.py) 枚举原生任务并冻结题目 ID、输入文件可用性和能力要求。控制服务用实验 seed 初始化独立的随机数生成器，打乱完整的 Harness、任务和 trial 组合再编号，续跑时按冻结顺序跳过已完成项。输出标签只能在 B 配置的根目录内使用。一个服务实例同一时刻只接受一个活动批次。
 2. [server.py](../src/agent_runtime_toolkits/remote/server.py) 为每个角色开启 HTTP 监听器。A 调用 `POST /v1/batches` 和 `POST /v1/batches/{id}/next`。B 内部用独立授权调用 Workload 的 `POST /v1/sessions`、`POST /v1/sessions/{id}/result` 和 `DELETE /v1/sessions/{id}`。仅 B 与内部 [worker.py](../src/agent_runtime_toolkits/edge/worker.py) 使用管道。
 3. [client.py](../src/agent_runtime_toolkits/remote/client.py) 创建临时 HOME、启动脚本及同级的 Harness 与观察组。用 exec 将 Python 进程替换为 [meter.c](../src/agent_runtime_toolkits/remote/meter.c) 的编译产物。C 进程将子进程迁入组并验证，启动计量后放行，PicoClaw 的输入驱动留在观察组。测量结束后 exec 回到 Python 读取最终计数、回收分组并上传。
 4. Harness 使用独立的短期授权路径向模型 Gateway 发送流式请求，工具通过 MCP 访问被分配的 Workload。ALFWorld 的两条路径均经 A 观察组中的单题本地转发进程，分离 MCP 图片并在模型决策时附加最新一帧。MCP 和 JSON 请求按会话、操作名和可用的稳定 ID 去重。跨节点不比较单调时间。内部 WebSocket 是 PicoClaw 输入通道。
@@ -15,11 +15,20 @@
 
 7. 在关闭环境前，B 向 worker 提交最终可见回答和模型回合，冻结原生输入及在线结果。封存后自动发布可用的在线结果。[evaluation.py](../src/agent_runtime_toolkits/remote/evaluation.py) 管理离线调用、原子发布和只读关联，具体接口见[数据契约](data-contract.md)。
 
+## 启动与采样
+
+B 在派发前打开 Workload 并准备初态。A 收到任务后创建临时目录和分组，启动计量再放行原生进程。取题 RPC 包含通信及环境准备，单独记录。原生进程启动、执行和退出均计入 Harness 总窗口。各阶段边界见[数据契约](data-contract.md#端侧阶段)。
+
+DSH 在首次取得会话锁时会通过 Node 诊断报告判断 libc 类型。活动网络端点的同步反向解析可能阻塞首次请求。仅在 DSH 的启动环境传入 `NODE_OPTIONS=--report-exclude-network`，SDK 与子进程继承。保留原生锁与网络请求。VM 验证使用 Node 24.24.0。
+
+快速采样保留 CPU 和内存。详细线程按周期读取 cgroup、进程及整机数据，等待定时器或退出通知。子进程退出后停止详细扫描，另取末次快速点和分组终值。周期快照不再读取六项系统与分组 PSI，起止分组计数仍读 CPU 和内存 pressure。短任务可能只有一次详细快照，不能据此推断全过程 PSS 峰值。
+
 ## 公共工具
 
 | 命令 | 用途 |
 | --- | --- |
 | `art edge`、`art evaluate`、`art edge-report` | 串行运行及报告，参数见[运行指南](edge-matrix.md) |
+| `art edge-overhead` | 固定响应 S0/S2 成对筛查与分项统计，见[实验方法](experiment-method.md#开销筛查) |
 | `art doctor --format json` | 检查宿主能力和可用的 Docker 服务，不代表已获得委派 |
 | `art doctor --probe` | 用本地镜像运行 Docker 限额探针 |
 | `art check-config PATH`、`art calibrate PATH` | 校验或运行独立 Docker 校准 TOML |

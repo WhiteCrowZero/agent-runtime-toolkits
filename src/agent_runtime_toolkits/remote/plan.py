@@ -4,8 +4,8 @@ import http.client
 import ipaddress
 import json
 import os
-import re
 import random
+import re
 import socket
 import time
 import tomllib
@@ -187,7 +187,7 @@ def plan(base, body, *, model_protocol="openai"):
         or any(h not in ("zeroclaw", "picoclaw") for h in hs)
     ):
         raise ConfigError("Idle probes require S/G controls and a supported REPL or gateway")
-    cases, trials, coverage, chosen = {}, {}, {}, {}
+    order, coverage, chosen = [], {}, {}
     blocked = 0
     for w in ws:
         ids = selected(base["tasks"][w], base["catalogs"][w]["ids"])
@@ -221,22 +221,23 @@ def plan(base, body, *, model_protocol="openai"):
                     if scene["judge"]:
                         stats["judge"].append(task)
                 for trial in range(1, base["trials"] + 1):
-                    case = f"{len(cases) + 1:06}-{h}-{w}-{trial}"
-                    cases[case] = [h, w, task]
-                    trials[case] = {"trial": trial, "seed": base["seed"]}
+                    order.append((h, w, task, trial))
                     if scene["missing"] or reasons or scene.get("unsupported"):
                         blocked += 1
     # Freeze the permuted order before numbering. Resumes iterate this same plan.
-    order = list(cases)
     random.Random(base["seed"]).shuffle(order)
-    numbered = {f"{i:06}-{old.split('-', 1)[1]}": old for i, old in enumerate(order, 1)}
+    cases, trials = {}, {}
+    for i, (h, w, task, trial) in enumerate(order, 1):
+        case = f"{i:06}-{h}-{w}-{trial}"
+        cases[case] = [h, w, task]
+        trials[case] = {"trial": trial, "seed": base["seed"]}
     frozen = dict(
         base,
-        cases={case: cases[old] for case, old in numbered.items()},
+        cases=cases,
         max_tool_iterations={h: CLAW_TOOL_ITERATIONS for h in hs if h in ("zeroclaw", "picoclaw")},
         mcp_clients={h: "adapter" if h == "pi" else "native" for h in hs},
         count=len(cases),
-        trials_by_case={case: trials[old] for case, old in numbered.items()},
+        trials_by_case=trials,
         coverage=coverage,
         blocked=blocked,
         executable=len(cases) - blocked,

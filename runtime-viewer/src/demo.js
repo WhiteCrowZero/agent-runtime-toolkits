@@ -130,6 +130,23 @@ function demo() {
         n.push({ role: 'tool', status: 200, request_bytes: 220, response_bytes: 570 })
       }
     }
+    const clock = { mono_ns: 0, utc_ns: 0, boot_id: 'demo' }
+    write('environment.json', { edge: clock, server: clock })
+    let read = 0,
+      written = 0,
+      rx = 0,
+      tx = 0
+    write(
+      'system.jsonl',
+      slow.map((x, i) => {
+        read += 4096 * (i % 4)
+        written += 8192 * (i % 3)
+        x['io.stat'] = '8:0 rbytes=' + read + ' wbytes=' + written
+        rx += 12000 + ((i * 7103) % 26000)
+        tx += 4000 + ((i * 3217) % 17000)
+        return { t_mono_ns: x.t_mono_ns, network: { eth0: { rx_bytes: rx, tx_bytes: tx } } }
+      }),
+    )
     write(path + 'light.jsonl', fast)
     write(path + 'processes.jsonl', slow)
     write(path + 'seconds.jsonl', sec)

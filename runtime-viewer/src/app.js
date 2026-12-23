@@ -202,7 +202,6 @@ const initial = () => ({
   q: '',
   status: '',
   band: '',
-  plot: '',
   sort: 'case_id',
   desc: false,
   group: 'harness',
@@ -526,64 +525,74 @@ function overview() {
     options,
   )
   const xy = rows.filter((r) => num(r.wall) && num(r.peak))
-  const plot = state.plot || (batch.rows.some((r) => num(r.value)) ? 'scores' : 'scatter')
   const distribution = panel(
-    plot === 'scores' ? '得分矩阵' : '耗时与内存分布',
-    plot === 'scores'
-      ? scoreMatrix(rows)
-      : xy.length
-        ? chart(
-            {
-              legend: {
-                bottom: 0,
-                itemWidth: 9,
-                itemHeight: 9,
-                icon: 'circle',
-                textStyle: { color: '#64748b' },
-              },
-              grid: { left: 55, top: 34, right: 54, bottom: 55 },
-              xAxis: { ...axis, type: 'value', name: '耗时 s' },
-              yAxis: { ...axis, type: 'value', name: '峰值 MiB' },
-              tooltip: {
-                formatter: (p) =>
-                  rowName(batch.rows[p.value[2]]) +
-                  '\n' +
-                  fmt(p.value[0]) +
-                  ' s    ' +
-                  fmt(p.value[1]) +
-                  ' MiB',
-              },
-              series: uniq(xy.map((r) => r.harness)).map((h) => ({
-                type: 'scatter',
-                name: h,
-                symbolSize: 12,
-                itemStyle: { color: color(h), opacity: 0.85, borderColor: 'white', borderWidth: 1 },
-                data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r.peak, r.id]),
-              })),
+    '耗时与内存分布',
+    xy.length
+      ? chart(
+          {
+            legend: {
+              bottom: 0,
+              itemWidth: 9,
+              itemHeight: 9,
+              icon: 'circle',
+              textStyle: { color: '#64748b' },
             },
-            (p) => run(p.value[2]),
-            233,
-          )
-        : empty('没有同时具备耗时和内核峰值的记录'),
-    '<small>' +
-      (plot === 'scores' ? '点击得分查看明细' : '点击散点查看运行') +
-      '</small>' +
-      select(
-        'plot',
-        [
-          ['scores', '原生得分'],
-          ['scatter', '耗时与内存'],
-        ],
-        plot,
-        '总览图表',
-      ),
+            grid: { left: 55, top: 34, right: 54, bottom: 55 },
+            xAxis: { ...axis, type: 'value', name: '耗时 s' },
+            yAxis: { ...axis, type: 'value', name: '峰值 MiB' },
+            tooltip: {
+              formatter: (p) =>
+                rowName(batch.rows[p.value[2]]) +
+                '\n' +
+                fmt(p.value[0]) +
+                ' s    ' +
+                fmt(p.value[1]) +
+                ' MiB',
+            },
+            series: uniq(xy.map((r) => r.harness)).map((h) => ({
+              type: 'scatter',
+              name: h,
+              symbolSize: 12,
+              itemStyle: { color: color(h), opacity: 0.85, borderColor: 'white', borderWidth: 1 },
+              data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r.peak, r.id]),
+            })),
+          },
+          (p) => run(p.value[2]),
+          233,
+        )
+      : empty('没有同时具备耗时和内核峰值的记录'),
+    '<small>点击散点查看运行</small>',
   )
+  const groups = Object.groupBy(rows, (r) => r.harness)
+  const names = Object.keys(groups)
+  const interactions = panel(
+    '每次运行的平均交互次数',
+    chart(
+      {
+        grid: { left: 8, right: 44, top: 32, bottom: 8, containLabel: true },
+        legend: { right: 0, itemHeight: 9, itemWidth: 14 },
+        tooltip: { trigger: 'axis', valueFormatter: (x) => fmt(x) + ' 次' },
+        xAxis: { ...axis, type: 'value' },
+        yAxis: { ...axis, type: 'category', inverse: true, data: names, splitLine: { show: false } },
+        series: ['requests', 'tools'].map((k, i) => ({
+          type: 'bar',
+          name: i ? '工具调用' : '模型请求',
+          barMaxWidth: 11,
+          itemStyle: { borderRadius: [0, 4, 4, 0] },
+          label: { show: true, position: 'right', formatter: (p) => fmt(p.value, 1) },
+          data: names.map((h) => stats(groups[h].map((r) => r[k]))),
+        })),
+      },
+      (p) => change('h', p.name),
+      Math.max(243, names.length * 34 + 48),
+    ),
+    '<small>按 Harness 分组</small>',
+  )
+  const scores = panel('得分矩阵', scoreMatrix(rows), '<small>点击得分查看明细</small>')
   return (
     cards +
-    '<div class="pair">' +
-    bar +
-    distribution +
-    '</div>' +
+    pair(bar, distribution) +
+    pair(interactions, scores) +
     hint(
       '统计包含筛选范围内有记录的失败项，缺失值不参与计算。点击条形可筛选分组。' +
         (count((r) => r.missing) ? ' 部分请求缺少 Token 用量。' : ''),

@@ -219,7 +219,7 @@ label input {
 .score-filters b {
   font-size: 14px;
 }
-.score-filters button[aria-pressed=true] {
+.score-filters button[aria-pressed='true'] {
   background: var(--tint, #e6edff);
   border-color: var(--mark, #7d9ef4);
   color: var(--ink, #244fc9);
@@ -661,9 +661,49 @@ img {
   object-fit: contain;
   background: #101b2b;
 }
-#frameTitle, #frameView p {
+#frameTitle,
+#frameView p {
   overflow-wrap: anywhere;
 }
 #preview > .row:last-child {
   justify-content: center;
+}
+
+.timeline-wrap {
+  position: relative;
+}
+.timeline-wrap > i {
+  position: absolute;
+  top: 38px;
+  bottom: 68px;
+  width: 1px;
+  background: #253b60;
+  pointer-events: none;
+}
+#timeline-readout {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: #f3f7ff;
+  display: flex;
+  gap: 5px 18px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  font-size: 13px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+}
+#timeline-readout div {
+  width: 100%;
+  color: #465b80;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#timeline-readout i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 5px;
 }

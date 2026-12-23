@@ -22,6 +22,8 @@ Linux 边缘端 A 运行 Harness，服务端 B 运行 Workload、模型网关和
 
 同名批次默认断点续跑，批次名默认取配置文件名去掉扩展名。用 `--limit N` 分批采集，用 `--resume` 要求批次已存在。续跑旧批次请指定原 `--output`。详见[分批采集与断点续跑](docs/edge-matrix.md#分批采集与断点续跑)。
 
+已有多个独立批次时，用 `.venv/bin/art merge runs/part1 runs/part2 --output runs/combined` 复制为一份计划和索引。支持 `--dry-run` 预览，见[合并已归档的批次](docs/edge-matrix.md#合并已归档的批次)。
+
 在线原生结果在环境关闭前获取。离线评分、补评和汇总由 B 的 `art evaluate` 完成。报告按来源核对，区分执行、采集、归档、评分状态和性能测量资格。v5/v6 历史归档不再由当前命令读取。独立 Runtime Viewer 本次未更新。
 
 [原生评分方案](docs/workload与评分重构方案.md) · [实现说明](docs/implementation-spec.md) · [数据契约](docs/data-contract.md) · [实验方法](docs/experiment-method.md) · [Harness 接入](docs/harness-integration.md) · [研究范围](docs/requirements.md) · [进度与历史记录](docs/progress.md)

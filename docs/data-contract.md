@@ -2,6 +2,8 @@
 
 `plan.json` 冻结部署方式、任务顺序、批次 ID、task_set、seed、trial、题目标识和输入文件可用性、模型、路径、采集档、控制组和超时。每次尝试用独立 run_id。批次分母来自计划。活动索引为 `batch.jsonl`，固定和真实模式续跑均保留原批次 ID 与历史尝试。每次启动使用独立派发会话，派发上限不改变计划。归档已封存但索引追加中断时，从 manifest.json 和 result.json 恢复，修复前备份非空原索引。v7 单独复核一批，不混算固定与真实模式。
 
+[合并批次](edge-matrix.md#合并已归档的批次)的计划分母只包含复制的活动运行。按新案例编号重建 cases、trials_by_case、任务清单、覆盖范围和索引。保留 run_id 和原始观测，同步更新副本的 result、manifest、config.resolved、evaluation-input 和单题评分 source、report 中的批次及案例引用。
+
 `plan.json` 的 `mcp_clients` 记录每个 Harness 的客户端类型。Pi 为 `adapter`，其余五个为 `native`。
 
 受控组在 `plan.json` 和 `config.resolved.json` 冻结 `comparison`。计划中 `max_tool_iterations` 记录六个所选 Harness 的统一上限。每条 Agent 请求的 `decision` 从 1 计数，同一决策的多次尝试共用编号。辅助摘要不占编号。`received_bytes` 是 Gateway 从 A 收到的请求体大小，`request_bytes` 和 `input` 对应统一参数后的上游请求。超限或图像不符时，可见 `iteration_limit`、`decision_limit`、`context_budget_exceeded`、`output_budget_exceeded` 或 `visual_mismatch`。
@@ -17,11 +19,20 @@
 | `instances/<h>/resources/seconds.jsonl` | 以首个 A 快速点为起点的秒窗，记录点数、覆盖时长、时间加权内存、采样最大值和按时长分摊的 CPU 估值。超过两倍周期的空档不补点 |
 | `instances/<h>/trace/links.jsonl` | 模型请求 ID → tool_call_id → invocation_id → receipt → 下一次请求 |
 | `observer/meter.json`、`observer/control.jsonl` | A 分组及起止计数、退出状态、版本、采样器和控制请求 |
+| `observer/lifecycle.json` | 新版 A 端阶段事件、来源及相邻区间的墙钟和 CPU。旧批次可缺失 |
 | `system.jsonl`、`remote/system.jsonl` | A 整机原始内核源和 B 可选整机背景。两端时钟、设备、归属独立 |
 | `requests.jsonl` | B 应用层请求字节、模型输入、可见输出、工具参数、状态、首末增量、用量来源、估价、连接复用及错误。时间表示网关读写。缺用量不等于免费 |
 | `tools.jsonl`、`remote/network.jsonl` | B 的调用、动作、结果、回执，工具 HTTP 及证据上传的应用层字节。整机网卡流量不能当作 Harness 字节 |
 
 `execution_status` 按原生进程、模型交互和环境协议判定。无工具回答或一次工具报错不会自动判整题失败。`collection_status`、`collection_complete` 和 `collection_issues` 表示采集质量。报告另列归档校验、评分、开销与正式测量资格。
+
+## 端侧阶段
+
+`art edge-report --details --json` 的 `cases[].lifecycle` 由 meter 重建。事件在 A 端单调时钟上记录 `t_mono_ns` 和可用的 Harness cgroup 累计 `cpu_us`。按 `process_start → harness_ready → task_submit → task_done → process_exit` 切分 `startup`、`waiting`、`task`、`shutdown`。每段记录 `wall_ns` 和 `cpu_us`。缺事件时跳过对应区间，缺 CPU 时保留 null。模型响应等待属于 task。失败以执行状态为准。
+
+起止取放行和主进程回收的观测时刻。中间边界由采集器接收桥接信号，含调度误差。Pi 和 Oh My Pi 取会话，OpenHands 取 Conversation，DSH 取 SDK 启动完成，惰性会话初始化仍可进入 task。PicoClaw 取 WebSocket 连接建立、发送与最终回复。ZeroClaw 用 REPL 首次及再次提示符估计就绪与结束，标记为 `repl_prompt_proxy`，普通输入预先写好，提交时刻也用首次提示符估计。空转时按 FIFO 写入前的观测记录提交。就绪和提交连续上报时不能解释两者间的微秒级差异。
+
+`observer/meter.json` 的 `meter.meter_cpu_ns` 取 C 进程自身 CPU 时钟差，含详细采样线程，覆盖启动被测进程至写计量结果前。独立空转探针在首末样本另取父进程 CPU 时钟，`idle[].meter_cpu_ns` 只在这两点存在。观察组还包括输入驱动及可选的单帧转发，另列。DSH 的 `runtime.node_options` 记录诊断报告参数。
 
 ## ALFWorld 图片归档
 
@@ -69,7 +80,9 @@
 
 新批次的 `result.json`、索引和 `workload/episode.json` 保存 `termination_reason`，详细报告显示终止原因。ALFWorld 的 `step_limit` 代表耗尽环境步数，`environment` 代表环境原生结束，成功看原生 `won` 和评分。自然回答与无回答退出分别标为 `agent_answer` 和 `agent_exit`。环境结束后网关只在本地应答 SDK 的收尾请求，不再转发模型或执行新动作，不伪造模型用量。
 
-`tools.jsonl` 和 `links.jsonl` 中的 `feedback_status` 为 `linked`、`no_next_request` 或 `missing`。最后一次有效 Agent 请求发起的调用已有结果、回执及关联且没有下一轮时，允许 `feedback_request=null`，标记为 `no_next_request`，不计为丢失。存在下一轮时仍检查回执及视觉图片。旧归档复核沿用写入时的规则。
+`tools.jsonl` 和 `links.jsonl` 中的 `feedback_status` 区分 `linked`、`no_next_request` 和 `missing`。最后一次有效 Agent 请求发起的调用已有结果、回执及关联且没有下一轮时，允许 `feedback_request=null`，标记为 `no_next_request`，不计为丢失。存在下一轮时仍检查回执及视觉图片。旧归档复核沿用写入时的规则。
+
+PicoClaw 原生大结果处理另记 `artifact_notice`（转存通知）或 `artifact_failed`（转存失败通知）。要求后续模型请求的工具消息与调用 ID 一致。通知不能证明模型已读取原文，不能替代回执通过完整性检查。详细 JSON 报告的 `feedback_statuses` 也可从旧请求重建分类。
 
 Solo 的 `requests.jsonl` 保留上游原始 `text`、`calls`、`finish_reason`。用原始工具调用关联 MCP 回执。历史对话归档中的 `delivered_calls` 仅用于读取当时的转换记录。上游请求和响应长度为 `request_bytes` 和 `response_bytes`，网关收到的请求长度为 `received_bytes`，内部重试记零。
 

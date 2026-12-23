@@ -8,6 +8,7 @@ const detailTabs = [
   '采集质量',
   '任务与评分',
   '原始文件',
+  '联动时间线',
 ]
 const fold = (t, x) => '<details><summary>' + esc(t) + '</summary>' + pre(x) + '</details>'
 function eventLink(t, body, label = '详情') {
@@ -123,9 +124,11 @@ function drawDetail() {
     '　 ·　' +
     esc(r.run_id) +
     '</div><div class="sub">' +
-    detailTabs.map((t, i) => btn(t, 'tab', i, state.tab === i ? 'active' : '')).join('') +
+    [0, 9, 1, 2, 3, 4, 5, 6, 7, 8]
+      .map((i) => btn(detailTabs[i], 'tab', i, state.tab === i ? 'active' : ''))
+      .join('') +
     '</div>'
-  const pages = [summary, resource, processes, models, trajectory, systems, quality, taskScore, raw]
+  const pages = [summary, resource, processes, models, trajectory, systems, quality, taskScore, raw, timeline]
   let body = ''
   try {
     body = r.run_id
@@ -135,6 +138,7 @@ function drawDetail() {
     body = panel('部分字段无法解析', pre(e.message) + btn('检查原始文件', 'tab', 8))
   }
   mount(head + (r.issues.length ? hint('⚠ ' + esc(r.issues.slice(0, 3).join(' · '))) : '') + body)
+  if ($('#timeline-readout')) bindTimeline(charts[0])
 }
 function lines(series, unit, link = false, h = 240, label = '秒') {
   const items = series.filter((s) => s.data.some((p) => num(p[1])))
@@ -1038,4 +1042,191 @@ function comparison() {
       btn('清空选择', 'clear'),
     )
   )
+}
+
+function timeline(r, d) {
+  const { shift, note: clockNote } = timelineClock(d.env, d.m.control)
+  const network = hostRows(d.a).map((x) => {
+    const devices = Object.entries(x.network)
+      .filter(([k]) => k !== 'lo')
+      .map(([, v]) => v)
+    const total = (k) =>
+      devices.length && devices.every((v) => num(v[k])) ? sum(devices.map((v) => v[k])) : null
+    return { t_mono_ns: x.t_mono_ns, rx: total('rx_bytes'), tx: total('tx_bytes') }
+  })
+  const tracks = [
+    ['CPU · 核', intervalRates(d.fast, ['cpu_us'], 1e6), ['CPU']],
+    ['内存 · MiB', d.fast.map((x) => [x.t_mono_ns, div(x.memory_bytes, MiB)]), ['内存']],
+    ['整机网络 · KiB/s', intervalRates(network, ['rx', 'tx'], 1024), ['接收', '发送']],
+    ['块 I/O · KiB/s', intervalRates(d.slow.map(blockCounters), ['read', 'write'], 1024), ['读', '写']],
+  ]
+  const meter = d.m.meter
+  const origin = meter?.start_ns ?? d.fast[0]?.t_mono_ns ?? network[0]?.t_mono_ns ?? d.slow[0]?.t_mono_ns
+  if (!num(origin)) return empty('缺少 A 端时间基准')
+  const sec = (t) => (t - origin) / 1e9
+  let min = 0,
+    max = num(meter?.end_ns) ? sec(meter.end_ns) : 0
+  const series = []
+  const palette = [0, 2, 1, 5, 3, 4]
+  for (const [i, [title, rows, names]] of tracks.entries()) {
+    const valid = rows.filter((p) => num(p[0]))
+    if (valid.length) {
+      min = Math.min(min, sec(valid[0][0]))
+      max = Math.max(max, sec(valid.at(-1)[0]))
+    }
+    names.forEach((name, j) => {
+      const data = valid.map((p) => [sec(p[0]), num(p[j + 1]) ? p[j + 1] : null])
+      series.push({
+        type: 'line',
+        name,
+        data,
+        xAxisIndex: i,
+        yAxisIndex: i,
+        step: i === 1 ? 'end' : 'start',
+        showSymbol: data.length === 1,
+        silent: true,
+        lineStyle: { width: 1.7 },
+        itemStyle: { color: colors[palette[series.length]] },
+        areaStyle: { opacity: 0.08 },
+      })
+    })
+    if (!valid.some((p) => p.slice(1).some(num))) tracks[i][0] = title + ' · 暂无有效采样'
+  }
+  const lanes = ['模型请求', '工具调用']
+  const spans = []
+  if (num(shift))
+    [d.q, d.t].forEach((rows, lane) =>
+      rows.forEach((x, i) => {
+        if (!num(x.start_ns)) return
+        const start = sec(x.start_ns + shift)
+        const end = num(x.end_ns) && x.end_ns >= x.start_ns ? sec(x.end_ns + shift) : start
+        min = Math.min(min, start)
+        max = Math.max(max, end)
+        const action = lane ? parse(x.action) : null
+        const name =
+          lanes[lane] +
+          ' #' +
+          (i + 1) +
+          (lane ? ' ' + (action?.name || action?.tool || '') : '') +
+          (x.ok === false ? ' · 失败' : '')
+        spans.push({
+          name,
+          value: [start, end, lane],
+          itemStyle: { color: colors[x.ok === false ? 4 : lane] },
+        })
+      }),
+    )
+  series.push({
+    type: 'custom',
+    xAxisIndex: 4,
+    yAxisIndex: 4,
+    data: spans,
+    encode: { x: [0, 1], y: 2 },
+    clip: true,
+    renderItem(params, api) {
+      const [x, y] = api.coord([api.value(0), api.value(2)])
+      const right = api.coord([api.value(1), api.value(2)])[0]
+      return {
+        type: 'rect',
+        shape: { x, y: y - 10, width: Math.max(2, right - x), height: 20, r: 3 },
+        style: { fill: api.visual('color') },
+      }
+    },
+    tooltip: { formatter: (p) => p.name + '  ' + fmt(p.value[0], 4) + ' – ' + fmt(p.value[1], 4) + ' s' },
+  })
+  const ids = [0, 1, 2, 3, 4]
+  const option = {
+    grid: ids.map((i) => ({ left: 100, right: 32, top: 38 + i * 151, height: i === 4 ? 80 : 103 })),
+    title: [
+      ...tracks.map((t) => t[0]),
+      '交互轨迹 · B 端' + (!num(shift) ? ' · 缺少时钟对，无法对齐' : !spans.length ? ' · 无事件' : ''),
+    ].map((text, i) => ({ text, top: i * 151, left: 6, textStyle: { fontSize: 13, color: '#354560' } })),
+    xAxis: ids.map((i) => ({
+      ...axis,
+      type: 'value',
+      gridIndex: i,
+      min,
+      max: max > min ? max : min + 1,
+      axisLabel: { show: i === 4, formatter: (x) => fmt(x, 4) + ' s' },
+    })),
+    yAxis: ids.map((i) =>
+      i === 4
+        ? {
+            gridIndex: i,
+            type: 'category',
+            inverse: true,
+            data: lanes,
+            axisTick: { show: false },
+            axisLine: { show: false },
+          }
+        : { ...axis, type: 'value', gridIndex: i, min: 0, splitNumber: 3 },
+    ),
+    dataZoom: ['slider', 'inside'].map((type) => ({
+      type,
+      xAxisIndex: ids,
+      filterMode: 'none',
+      height: 19,
+      bottom: 6,
+      showDetail: false,
+    })),
+    series,
+  }
+  const note =
+    'CPU、内存和块 I/O 属于 Harness，网络汇总 A 端非回环网卡。速率按采样区间平均，内存取最近一次已采样值。' +
+    clockNote
+  return panel(
+    '运行联动时间线',
+    hint(note) +
+      '<div id="timeline-readout"></div><div class="timeline-wrap">' +
+      chart(option, null, 790) +
+      '<i hidden></i></div>',
+    '<small>移动查看 · 滚轮缩放 · 拖动平移 · 双击复位</small>',
+  )
+}
+
+function bindTimeline(c) {
+  const out = $('#timeline-readout'),
+    cursor = $('.timeline-wrap > i')
+  const { series } = plots[0].option
+  const spans = series.at(-1).data
+  const units = ['核', 'MiB', 'KiB/s', 'KiB/s', 'KiB/s', 'KiB/s']
+  function show(x) {
+    const t = c.convertFromPixel({ xAxisIndex: 0 }, x)
+    if (!num(t)) return
+    cursor.hidden = false
+    cursor.style.left = x + 'px'
+    out.innerHTML =
+      '<b>' +
+      fmt(t, 4) +
+      ' s</b>' +
+      series
+        .slice(0, 6)
+        .map((s, i) => {
+          const value = sampleAt(s.data, t, i === 1)
+          return (
+            '<span><i style="background:' +
+            s.itemStyle.color +
+            '"></i>' +
+            s.name +
+            ' <b>' +
+            fmt(value, 3) +
+            '</b> ' +
+            units[i] +
+            '</span>'
+          )
+        })
+        .join('') +
+      '<div></div>'
+    out.lastChild.textContent =
+      spans
+        .filter(({ value: [a, b] }) => a <= t && t <= b)
+        .map((s) => s.name)
+        .join(' · ') || (spans.length ? '当前无交互' : '无可对齐事件')
+  }
+  show((c.getWidth() + 68) / 2)
+  c.getZr().on('mousemove', ({ offsetX: x, offsetY: y }) => {
+    if (y < 723 && x >= 100 && x <= c.getWidth() - 32) show(x)
+  })
+  c.on('datazoom', () => show(parseFloat(cursor.style.left)))
+  c.on('finished', () => show(Math.min(c.getWidth() - 32, parseFloat(cursor.style.left))))
 }

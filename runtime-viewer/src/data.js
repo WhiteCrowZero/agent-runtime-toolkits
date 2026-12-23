@@ -286,3 +286,61 @@ async function indexFiles(files, progress) {
   }
   return { batches: [...batches.values()].sort((a, b) => a.name.localeCompare(b.name)), issues }
 }
+
+// The server records its clock when creating the run in /next, before opening
+// the workload. The response may take minutes, so its midpoint is unsuitable.
+function timelineClock({ edge: a, server: b }, control) {
+  if (a?.boot_id && a.boot_id === b?.boot_id) return { shift: 0, note: '同机单调时钟。' }
+  if (control?.operation === 'next' && num(control.start_ns) && num(b?.mono_ns))
+    return {
+      shift: control.start_ns - b.mono_ns,
+      note: '跨主机按 next 发起与服务端创建运行的时间估算，事件可能因传输和调度延迟而提前。',
+    }
+  if (![a?.mono_ns, a?.utc_ns, b?.mono_ns, b?.utc_ns].every(num))
+    return { shift: null, note: '缺少对齐依据，未叠加 B 端事件。' }
+  return {
+    shift: a.mono_ns - b.mono_ns + (b.utc_ns - a.utc_ns),
+    note: '跨主机按 UTC 估算，时钟偏差可能使轨迹错位。',
+  }
+}
+
+function intervalRates(rows, keys, divisor) {
+  return rows.map((x, i) => {
+    const prev = rows[i - 1]
+    const seconds = div(delta(x.t_mono_ns, prev?.t_mono_ns), 1e9)
+    return [
+      x.t_mono_ns,
+      ...keys.map((k) => {
+        const diff = delta(x[k], prev?.[k])
+        return num(diff) && diff >= 0 ? div(diff, seconds * divisor) : null
+      }),
+    ]
+  })
+}
+
+function blockCounters(x) {
+  const raw = x['io.stat']
+  const total = (key) => {
+    if (typeof raw !== 'string') return null
+    const values = raw
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.startsWith(key + '='))
+      .map((t) => Number(t.split('=')[1]))
+    return values.length || !raw.trim() ? sum(values) : null
+  }
+  return { t_mono_ns: x.t_mono_ns, read: total('rbytes'), write: total('wbytes') }
+}
+
+// Rates describe the interval ending at the sample. Memory holds its last observed value.
+function sampleAt(points, t, hold = false) {
+  let lo = 0,
+    hi = points.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (points[mid][0] < t) lo = mid + 1
+    else hi = mid
+  }
+  if (!points.length || t < points[0][0] || lo === points.length) return null
+  return points[hold && points[lo][0] > t ? lo - 1 : lo][1]
+}

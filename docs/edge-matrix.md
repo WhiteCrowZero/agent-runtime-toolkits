@@ -109,6 +109,20 @@ A、B 两端更新到同一版本。真实和固定模式都默认续跑，未�
 
 单独补评不需要启动 A。小清单 [smoke.toml](../configs/smoke.toml) 默认选 SimuHome、τ² Telecom Solo 和 ALFWorld Visual 各一道题，六个 Harness 单轮共 18 项。详见[配置手册](remote-config.md)。
 
+### 合并已归档的批次
+
+在存放归档的机器上，等采集和评分写入结束后执行。输入是各自含 `plan.json`、`batch.jsonl` 的 v7 批次目录。合并不启动服务、不调用模型、不补评。
+
+```bash
+.venv/bin/art merge runs/part1 runs/part2 --output runs/combined --dry-run
+.venv/bin/art merge runs/part1 runs/part2 --output runs/combined
+.venv/bin/art edge-report runs/combined --details
+```
+
+- 按参数顺序和各自计划顺序复制每个案例最后一条索引指向的运行。保留执行失败的归档。缺少索引或活动目录的项列入 `skipped`，历史尝试留在来源批次。重复 run_id、损坏的归档或不兼容的模型、模式、采集配置会中止合并。
+- 新批次从 000001 编号，使用新 batch_id 和原 run_id。默认从各来源同级的 `scores` 复制单题评分到目标同级的 `scores/<新批次ID>/`。原批次汇总只适用于原成员，不复制。查看评分时同时打开新批次和评分目录。
+- 推荐使用新目录。若目标仅含作为输入的直接子批次及对应的 scores，工具会在验证副本后将旧目标改名为同级的 `目录名.backup-随机编号`，并输出备份路径。其他非空目标会被拒绝。需要继续组合时，把上次合并结果也作为输入并指定新目标。继续采集仍用原始批次。
+
 ## 费用和失败处理
 
 - Agent 模型在 B 参照 [.env.example](../.env.example) 配置。使用真实模型时 B 在 `serve` 后追加 `--model real --live`，A 在 `edge` 后追加 `--model real --live`。401、403、404 或首次成功前的 400 会暂停派发。修复配置后重启服务再续跑。上传中断可在同一服务存活时用原配置及 `--upload-only runs/spool/对应目录` 补传。
