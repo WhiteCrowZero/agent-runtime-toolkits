@@ -243,6 +243,9 @@ class Resident:
         edge_node = node()
         observer_start = snapshot(self.observer)
         before = snapshot(self.scope.folder)
+        # counters() timestamps the beginning of a multi-file read. A fast
+        # sample taken during that read may predate the initial CPU counter.
+        before["t_mono_ns"] = time.monotonic_ns()
         meter = dict(format=1, pid=self.proc.pid, exit_code=0, verified=self.scope.report["verified"],
                      start_ns=before["t_mono_ns"], phase_source="repl_prompt_proxy" if self.name == "zeroclaw"
                      else "native_session")

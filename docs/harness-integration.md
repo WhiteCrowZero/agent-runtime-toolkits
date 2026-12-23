@@ -23,6 +23,8 @@ Pi、Oh My Pi 复用 SDK 进程，逐题创建和释放 AgentSession。OpenHands
 
 PicoClaw 通过网关访问模型时，DeepSeek 协议同时设置 `deepseek/` 模型前缀和 `agents.defaults.provider=deepseek`，确保流式工具轮回传 `reasoning_content`。模型地址仍为题目专属网关，其他协议沿用 OpenAI 兼容配置。
 
+Edge 的 PicoClaw 配置禁用文件访问，并将 `tools.mcp.max_inline_text_chars` 设为 65536 个字符，让常见的 SimuHome 全屋状态直接进入模型上下文。超过该值仍遵循原生转存策略，转存通知不计为原文反馈。和旧批次对比时留意长结果引起的输入量变化。
+
 PicoClaw 驱动在当前会话的 `message.create` 或 `message.update` 中识别带 `usage` 或 `context_usage` 的非空最终回复，忽略思考、工具调用和占位消息。收到原生 `Error processing message:` 失败消息时以退出码 1 结束，无需等待用量字段或空闲超时。收到原生 `max_tool_iterations` 耗尽提示时以退出码 2 结束，按执行失败处理。健康检查等待上限为 60 秒。独立运行时驱动连续 600 秒没有非空文本消息会以 124 退出。远程实验统一使用模型和工具进展计时，见部署与运行指南。
 
 DSH 需要已构建的 `apps/cli/lib/bin.js` 和 `packages/sdk/client/lib/index.js`。使用[原生配置](../src/agent_runtime_toolkits/edge/native.py)和 [SDK 驱动](../src/agent_runtime_toolkits/edge/dsh.mjs)，不回退到其他 profile。

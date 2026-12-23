@@ -19,6 +19,7 @@ from ..edge.delegation import delegate, parent_for
 from ..edge.gateway import encode
 from ..edge.runner import HERE, environment, harness
 from .calibration import configure
+from .display import progress_line
 from .comparison import check_installation
 from .plan import IDLE_TIMEOUT_SECONDS, node, request, selected, settings, validate_url
 
@@ -191,11 +192,6 @@ def collect(state):
     return evidence
 
 
-def case_label(result):
-    prefix, trial = result["case"].rsplit("-", 1)
-    return f"{prefix}-{result['task_id']}-{trial}"
-
-
 def upload(state, evidence):
     folder = Path(state["folder"])
     payload = encode(evidence)
@@ -210,11 +206,7 @@ def upload(state, evidence):
             )
             if result["run_id"] != state["id"]:
                 raise ConfigError("Invalid server acknowledgment")
-            reason = result.get("failure_reason")
-            status = result["status"]
-            if reason and reason != status:
-                status += f" {reason}"
-            print(case_label(result), status, flush=True)
+            print(progress_line(result), flush=True)
             shutil.rmtree(folder)
             return
         except OSError:
@@ -319,7 +311,7 @@ def leases(state, stopping):
             return
         print(f"[{item['position']}/{item['total']}]", end=" ", flush=True)
         if "failed" in item:
-            print(case_label(item["failed"]), item["failed"]["status"], flush=True)
+            print(progress_line(item["failed"]), flush=True)
             continue
         yield item
 

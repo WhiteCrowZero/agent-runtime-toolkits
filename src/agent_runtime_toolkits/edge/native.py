@@ -124,6 +124,9 @@ def pico(source, home, cfg, env):
             max_tool_iterations=budget["max_tool_iterations"], temperature=budget["temperature"],
         )
     if "tool_url" in cfg:
+        # The edge profile disables file access. Keep large SimuHome results
+        # inline so the model receives the observation and its receipt.
+        settings["tools"]["mcp"]["max_inline_text_chars"] = 65536
         for name in ("append_file", "cron", "edit_file", "find_skills", "install_skill", "list_dir",
                      "load_image", "message", "read_file", "send_file", "spawn", "subagent",
                      "web", "web_fetch", "write_file"):

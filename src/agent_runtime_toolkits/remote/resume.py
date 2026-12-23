@@ -1,21 +1,12 @@
 """Rebuild the dispatch queue from the host's frozen plan and sealed attempts."""
 
 import json
-import os
 from uuid import uuid4
 
 from ..config import ConfigError
 from ..edge.gateway import encode
 from .evidence import check_run
-
-
-def replace_file(path, data):
-    tmp = path.with_suffix(".tmp")
-    with tmp.open("wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    tmp.replace(path)
+from .storage import replace_file, sync_directory
 
 
 def restore(path, frozen, require_existing, retry_failed):
@@ -28,6 +19,7 @@ def restore(path, frozen, require_existing, retry_failed):
         frozen["batch_id"] = uuid4().hex
         replace_file(plan_file, encode(frozen))
         replace_file(index, b"")
+        sync_directory(path.parent)
         return [], {}
     if path.is_symlink() or not plan_file.is_file():
         raise ConfigError("Invalid batch directory")
@@ -53,7 +45,10 @@ def restore(path, frozen, require_existing, retry_failed):
         for attempt in sorted(folder.iterdir()):
             if (case, attempt.name) in known or not (attempt / "manifest.json").is_file():
                 continue
-            row = json.loads((attempt / "result.json").read_bytes())
+            try:
+                row = json.loads((attempt / "result.json").read_bytes())
+            except (OSError, ValueError) as exc:
+                raise ConfigError(f"Unreadable unindexed result for {case}. Inspect {attempt.name}") from exc
             if (row["case"], row["run_id"]) != (case, attempt.name):
                 raise ConfigError("Unexpected archived attempt identity")
             history.append(row)
@@ -77,7 +72,11 @@ def restore(path, frozen, require_existing, retry_failed):
             continue
         if not check_run(path, frozen, item)["archive_ok"]:
             if not retry_failed:
-                raise ConfigError(f"Invalid archive for {case}. Inspect it before using --retry-failed")
+                root = path / case / item["run_id"]
+                missing = [name for name in ("manifest.json", "result.json", "config.resolved.json")
+                           if not (root / name).is_file() or not (root / name).stat().st_size]
+                detail = f"missing/empty {missing[0]}" if missing else "verification failed"
+                raise ConfigError(f"Invalid archive for {case}: {detail}. Inspect before --retry-failed")
             continue
         if not retry_failed and item["status"] not in {
             "interrupted", "server_shutdown", "lease_expired", "dispatch_disconnected"

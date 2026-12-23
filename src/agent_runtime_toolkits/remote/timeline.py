@@ -110,8 +110,14 @@ def session_window(edge, fast, details):
     def inside(row):
         return start < row["t_mono_ns"] < end
 
-    samples = [r for r in fast if inside(r)]
-    outside = [r for r in fast if not inside(r)]
+    # A read straddling the closing snapshot is not ordered relative to it.
+    samples, outside = [], []
+    for row in fast:
+        finished = row["t_mono_ns"] + (row.get("read_duration_ns") or 0)
+        if inside(row) and finished < end:
+            samples.append(row)
+        else:
+            outside.append(row)
     for name in ("scope", "observer"):
         group = edge.get(name)
         if not group:

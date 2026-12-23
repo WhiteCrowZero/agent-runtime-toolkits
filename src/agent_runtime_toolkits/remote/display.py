@@ -6,6 +6,21 @@ from unicodedata import east_asian_width
 from ..config import ConfigError
 
 
+def case_label(result):
+    prefix, trial = result["case"].rsplit("-", 1)
+    return f"{prefix}-{result['task_id']}-{trial}"
+
+
+def progress_line(result):
+    status = result["status"]
+    reason = result.get("failure_reason")
+    if reason and reason != status:
+        status += f" {reason}"
+    if status == "ok" and result.get("collection_issues"):
+        status += " [collection: " + ", ".join(result["collection_issues"]) + "]"
+    return f"{case_label(result)} {status}"
+
+
 def _cell(value, width):
     value = " ".join(str(value).split())
     used = 0

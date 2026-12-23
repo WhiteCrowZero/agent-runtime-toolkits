@@ -23,7 +23,8 @@ class Merge(unittest.TestCase):
         scene = dict(split="test", online=False, judge=False)
         plan = dict(layout_version=7, batch_id=task * 32, cases={case: ["pi", w, task]},
                     scenes={w + "/" + task: scene}, harnesses=["pi"], task_sets={w: "snapshot"},
-                    trials_by_case={case: dict(trial=1, seed=42)}, routes={}, mcp_clients={"pi": "adapter"},
+                    trials_by_case={case: dict(trial=1, seed=42)}, lifecycle="isolated",
+                    routes={key: "http://localhost" for key in ("control", "model", w)}, mcp_clients={"pi": "adapter"},
                     max_tool_iterations={}, catalogs={w: dict(entry="native")}, calibration=False,
                     deployment="local", model=model, mode="fixed_sse", collection=dict(harness_interval_ms=200),
                     model_trace=dict(route="gateway", gateway_capture=True))

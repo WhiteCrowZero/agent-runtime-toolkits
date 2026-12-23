@@ -20,6 +20,7 @@ from ..edge.runner import SCHEMA
 from . import stream
 from .calibration import configure
 from .comparison import COMPARISON_FAILURES, verify_frame
+from .display import progress_line
 from .evidence import seal
 from .resume import restore
 from .evaluation import publish_online
@@ -428,7 +429,7 @@ class Host:
                 log.write(encode(result) + b"\n")
                 log.flush()
                 os.fsync(log.fileno())
-            print(self.path.name, run.case, result["status"], result.get("failure_reason", ""), flush=True)
+            print(self.path.name, progress_line(result), flush=True)
             self.run = None
             if result["status"] == "interrupted":
                 self.batch = None

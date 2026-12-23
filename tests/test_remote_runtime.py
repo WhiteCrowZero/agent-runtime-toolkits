@@ -79,9 +79,11 @@ class TerminalTests(unittest.TestCase):
             root.mkdir()
             with patch("socket.socket") as sock:
                 sock.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 1234)
-                pico(root, root, dict(cfg, provider_protocol="deepseek", model="deepseek-flash"), {})
+                pico(root, root, dict(cfg, provider_protocol="deepseek", model="deepseek-flash",
+                                      tool_url="http://localhost"), {})
             data = json.loads((root / ".picoclaw/config.json").read_text())
             self.assertEqual(data["agents"]["defaults"]["provider"], "deepseek")
+            self.assertEqual(data["tools"]["mcp"]["max_inline_text_chars"], 65536)
             model = data["model_list"][0]
             self.assertEqual(model["model"], "deepseek/deepseek-flash")
             self.assertEqual(model["api_base"], "http://localhost/v1")

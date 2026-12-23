@@ -29,6 +29,10 @@ def attach(messages, image):
         messages.append({"role": "user", "content": [part]})
 
 
+class ClientDisconnected(Exception):
+    """The local SDK closed its socket while we were replying."""
+
+
 class FrameHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -36,14 +40,41 @@ class FrameHandler(BaseHTTPRequestHandler):
         pass
 
     def handle_one_request(self):
-        # Reset the previous keep-alive request's line before the next read.
-        self.raw_requestline = None
+        self.command = None
         try:
             super().handle_one_request()
-        except ConnectionResetError:
-            if self.raw_requestline is not None:
-                raise  # A reset during forwarding must remain visible.
+        except ClientDisconnected:
             self.close_connection = True
+        except (BrokenPipeError, ConnectionResetError):
+            if self.command is not None:
+                raise  # Do not swallow resets from an upstream model or MCP server.
+            self.close_connection = True
+
+    def parse_request(self):
+        try:
+            return super().parse_request()
+        except ConnectionResetError:
+            self.close_connection = True
+            return False
+
+    def send_error(self, *args, **kwargs):
+        try:
+            super().send_error(*args, **kwargs)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def write_client(self, data):
+        # Only catch failures on the local socket, never response.read/read1.
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            raise ClientDisconnected from exc
+
+    def flush_headers(self):
+        try:
+            super().flush_headers()
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            raise ClientDisconnected from exc
 
     def do_POST(self):
         # Pin this HTTP request to the lease that accepted it, including late replies.
@@ -56,7 +87,14 @@ class FrameHandler(BaseHTTPRequestHandler):
         size = int(self.headers.get("Content-Length", "-1"))
         if not 0 <= size <= 64 * 1024**2:
             return self.send_error(413)
-        raw = self.rfile.read(size)
+        try:
+            raw = self.rfile.read(size)
+        except ConnectionResetError:
+            self.close_connection = True
+            return
+        if len(raw) != size:
+            self.close_connection = True
+            return
         url = route.model if model else route.tool
         cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
         conn = cls(url.hostname, url.port, timeout=self.server.timeout_s)
@@ -80,6 +118,9 @@ class FrameHandler(BaseHTTPRequestHandler):
 
     def mcp(self, response, route):
         raw = response.read()
+        if response.status == 202:
+            # MCP notifications have no result for the SDK to consume.
+            raw = b""
         if response.status == 200:
             reply = json.loads(raw)
             result = reply.get("result", {})
@@ -100,7 +141,8 @@ class FrameHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        if raw:
+            self.write_client(raw)
 
     def stream(self, response):
         self.send_response(response.status)
@@ -110,15 +152,11 @@ class FrameHandler(BaseHTTPRequestHandler):
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         while block := response.read1(16384):
-            self.wfile.write(b"%x\r\n" % len(block) + block + b"\r\n")
-        self.wfile.write(b"0\r\n\r\n")
+            self.write_client(b"%x\r\n" % len(block) + block + b"\r\n")
+        self.write_client(b"0\r\n\r\n")
 
     def do_GET(self):
-        try:
-            self.send_error(405)
-        except (BrokenPipeError, ConnectionResetError):
-            # MCP clients may stop reading as soon as they see the 405 status.
-            self.close_connection = True
+        self.send_error(405)
 
     do_DELETE = do_GET
 

@@ -88,6 +88,8 @@
 
 `tools.jsonl` 和 `links.jsonl` 中的 `feedback_status` 区分 `linked`、`no_next_request` 和 `missing`。最后一次有效 Agent 请求发起的调用已有结果、回执及关联且没有下一轮时，允许 `feedback_request=null`，标记为 `no_next_request`，不计为丢失。存在下一轮时仍检查回执及视觉图片。旧归档复核沿用写入时的规则。
 
+同一轮出现多个参数相同的工具调用时，采集器只在后续工具消息中的回执能唯一确定候选调用 ID 时建立关联。无法消除歧义时保留候选，不按执行顺序猜测。
+
 PicoClaw 原生大结果处理另记 `artifact_notice`（转存通知）或 `artifact_failed`（转存失败通知）。要求后续模型请求的工具消息与调用 ID 一致。通知不能证明模型已读取原文，不能替代回执通过完整性检查。详细 JSON 报告的 `feedback_statuses` 也可从旧请求重建分类。
 
 Solo 的 `requests.jsonl` 保留上游原始 `text`、`calls`、`finish_reason`。用原始工具调用关联 MCP 回执。历史对话归档中的 `delivered_calls` 仅用于读取当时的转换记录。上游请求和响应长度为 `request_bytes` 和 `response_bytes`，网关收到的请求长度为 `received_bytes`，内部重试记零。

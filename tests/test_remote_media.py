@@ -21,7 +21,9 @@ class MediaArchive(unittest.TestCase):
             plan = dict(batch_id="b" * 32, cases={case: ["pi", w, "task"]}, scenes={w + "/task": scene},
                         harnesses=["pi"], task_sets={w: "visual_eval"}, trials_by_case={case: dict(trial=1)},
                         catalogs={w: dict(entry="native")}, calibration=False, deployment="local", model="demo",
-                        mode="fixed_sse", collection=dict(harness_interval_ms=200),
+                        mode="fixed_sse", lifecycle="isolated",
+                        routes={key: "http://localhost" for key in ("control", "model", w)},
+                        collection=dict(harness_interval_ms=200),
                         model_trace=dict(route="gateway", gateway_capture=True))
             tool = dict(session_id=uid, receipt="receipt1", action="look", native_id=None, start_ns=3,
                         end_ns=4, invocation_id="i", result_bytes=342, observation=dict(image=image.copy()))

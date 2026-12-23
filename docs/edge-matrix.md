@@ -107,6 +107,10 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 
 ### 分批采集与断点续跑
 
+两端进度日志均显示序号、Harness、Workload、原生任务 ID 和 trial，例如 `000001-pi-simuhome-qt2_feasible_seed_1-1 ok`。目录名和断点仍使用原 case。若执行完成但采集不完整，日志会在 `ok` 后列出 `[collection: ...]`。先检查缺失项，避免直接重跑产生费用。
+
+B 端在任务测量结束后同步归档文件和目录，再原子发布 `manifest.json`，最后同步批次索引。续跑遇到损坏的归档会停止，避免自动重复调用付费模型。
+
 A、B 两端更新到同一版本。真实和固定模式都默认续跑，未指定 `--output` 时使用配置文件名去掉最后一个扩展名作为批次名。例如 `configs/smoke-real.toml` 对应 `smoke-real`。旧版的时间戳目录和自定义目录需显式指定原名。首次运行自动创建批次。加 `--resume` 会要求原批次存在，可防止输错名字时新建实验。独立重复实验请使用新名字。
 
 ```bash

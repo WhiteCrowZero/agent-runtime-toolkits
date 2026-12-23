@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from agent_runtime_toolkits.config import ConfigError
 from agent_runtime_toolkits.remote.client import batch_label
+from agent_runtime_toolkits.remote.display import progress_line
 from agent_runtime_toolkits.remote.evidence import chain, decode_detail
 from agent_runtime_toolkits.remote.frame_bridge import FrameHandler
 from agent_runtime_toolkits.remote.plan import plan, provider, selected, settings, validate_url
@@ -48,6 +49,16 @@ class RemotePlan(unittest.TestCase):
         config = root / "config.toml"
         config.write_text(Path("configs/remote.toml").read_text().replace(".runtime/remote-v6.key", str(key)))
         self.args = SimpleNamespace(model=None, live=False, config=config)
+
+    def test_archive_sync_failure_does_not_publish_manifest(self):
+        from agent_runtime_toolkits.remote.storage import commit_manifest
+
+        root = self.args.config.parent / "case" / "attempt"
+        root.mkdir(parents=True)
+        (root / "result.json").write_bytes(b"{}")
+        with patch("os.fsync", side_effect=OSError("sync failed")), self.assertRaises(OSError):
+            commit_manifest(root, ["result.json"], b"{}")
+        self.assertFalse((root / "manifest.json").exists())
 
     def test_batch_label(self):
         self.assertEqual(batch_label(None, Path("configs/smoke-real.toml")), "smoke-real")
@@ -120,6 +131,12 @@ class RemotePlan(unittest.TestCase):
         finish(host)
         self.assertEqual(next_item(host)["completed"], 3)
         self.assertEqual(restart().start(body, continuation=True)["scheduled"], 0)
+        # A zero-byte manifest must not trigger an implicit paid replay.
+        row = host.history[-1]
+        (host.path / row["reference"] / "manifest.json").write_bytes(b"")
+        with self.assertRaisesRegex(ConfigError, "missing/empty manifest.json"):
+            restart().start(body, continuation=True)
+        self.assertEqual(restart().start(dict(body, retry_failed=True), continuation=True)["scheduled"], 1)
 
     def test_complete_unique_and_secret_free(self):
         cfg = settings(self.args, server=True)
@@ -272,6 +289,26 @@ class Observation(unittest.TestCase):
         tools[0]["native_id"] = "b"
         chain(requests, tools)
         self.assertEqual(tools[0]["tool_call_id"], "b")
+
+    def test_identical_parallel_actions_follow_receipts_not_order(self):
+        calls = [dict(name="workload", id=x, arguments='{"action":"look"}') for x in ("a", "b")]
+        tools = [dict(receipt=r, action="look", start_ns=5, end_ns=7, native_id=None)
+                 for r in ("receipt2", "receipt1")]
+        messages = [dict(role="tool", tool_call_id=x, content=r)
+                    for x, r in (("a", "receipt1"), ("b", "receipt2"))]
+        chain([dict(request_id="1", calls=calls, start_ns=2, ok=True, feedback=[]),
+               dict(request_id="2", start_ns=9, ok=True, feedback=["receipt1", "receipt2"],
+                    input=dict(messages=messages))], tools)
+        self.assertEqual([t["tool_call_id"] for t in tools], ["b", "a"])
+
+    def test_counter_read_overlapping_close_stays_outside_session(self):
+        from agent_runtime_toolkits.remote.timeline import session_window
+
+        edge = dict(lifetime={}, meter=dict(start_ns=10, end_ns=30, samples=2))
+        fast = [dict(t_mono_ns=12, read_duration_ns=2), dict(t_mono_ns=29, read_duration_ns=3)]
+        inside, _, outside, _ = session_window(edge, fast, [])
+        self.assertEqual(inside, fast[:1])
+        self.assertEqual(outside, fast[1:])
 
     def test_segments_without_filling_gap(self):
         points = [dict(t_mono_ns=i * 10**8, cpu_us=i * 100000, memory_bytes=4) for i in (0, 2, 9, 11)]
@@ -580,6 +617,47 @@ class FrameBridgeTests(unittest.TestCase):
                 self.assertEqual(handler.wfile.write.call_count, 2)
                 self.assertTrue(handler.close_connection)
 
+    def test_truncated_post_is_not_forwarded(self):
+        handler = FrameHandler.__new__(FrameHandler)
+        handler.server = SimpleNamespace(prefix="/edge", route=object())
+        handler.rfile = Mock()
+        handler.rfile.readline.side_effect = [
+            b"POST /edge/mcp HTTP/1.1\r\n", b"Content-Length: 12\r\n", b"\r\n"
+        ]
+        handler.rfile.read.return_value = b"{"
+        handler.wfile = Mock()
+        with patch("http.client.HTTPConnection") as conn:
+            handler.handle_one_request()
+            conn.assert_not_called()
+        self.assertTrue(handler.close_connection)
+
+    def test_disconnect_during_reply_stops_without_reposting(self):
+        from urllib.parse import urlsplit
+
+        for path, write in (("mcp", 1), ("mcp", 2), ("v1/chat/completions", 2), ("v1/chat/completions", 3)):
+            with self.subTest(path=path, write=write), patch("http.client.HTTPConnection") as conn:
+                handler = FrameHandler.__new__(FrameHandler)
+                url = urlsplit("http://localhost/endpoint")
+                route = SimpleNamespace(model=url, tool=url, frame=None)
+                handler.server = SimpleNamespace(prefix="/test", route=route, timeout_s=1)
+                handler.rfile = Mock()
+                handler.rfile.readline.side_effect = [
+                    f"POST /test/{path} HTTP/1.1\r\n".encode(), b"Content-Length: 2\r\n", b"\r\n"
+                ]
+                handler.rfile.read.return_value = b"{}"
+                handler.wfile = Mock()
+                handler.wfile.write.side_effect = [None] * (write - 1) + [ConnectionResetError]
+                upstream = conn.return_value
+                response = upstream.getresponse.return_value
+                response.status, response.headers = 200, {}
+                response.read.return_value = b'{"result":{}}'
+                response.read1.side_effect = [b"data: [DONE]\n\n", b""]
+                handler.handle_one_request()
+                self.assertTrue(handler.close_connection)
+                self.assertEqual(handler.wfile.write.call_count, write)
+                upstream.request.assert_called_once()
+                upstream.close.assert_called_once()
+
     def test_reset_during_forwarding_propagates(self):
         handler = FrameHandler.__new__(FrameHandler)
         handler.rfile = Mock()
@@ -671,7 +749,9 @@ class RemoteIntegration(unittest.TestCase):
         self.assertIsNone(self.host.batch)
         row = self.host.history[-1]
         self.assertEqual(row["status"], "interrupted")
-        self.assertEqual(client.case_label(row), "000001-pi-simuhome-A/01-1")
+        self.assertEqual(progress_line(row), "000001-pi-simuhome-A/01-1 interrupted")
+        self.assertEqual(progress_line(dict(row, status="ok", failure_reason=None, collection_issues=["feedback"])),
+                         "000001-pi-simuhome-A/01-1 ok [collection: feedback]")
         resumed = self.control("/v1/batches/continue", body=self.body)
         self.assertEqual(resumed["scheduled"], 1)
         item = self.control("/v1/batches/" + resumed["session_id"] + "/next")

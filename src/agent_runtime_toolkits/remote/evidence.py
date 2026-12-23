@@ -14,6 +14,7 @@ from .plan import verify_plan
 from ..workloads.base import read
 from .comparison import COMPARISON_FAILURES, normalize
 from .media import archive_images, check_images, images
+from .storage import commit_manifest
 from .stream import has_image
 from .timeline import lifecycle, session_window, windows
 
@@ -81,17 +82,20 @@ def chain(requests, tools):
                 except (ValueError, AttributeError):
                     pass
         tool["candidates"] = matches
+        feedback = next((r for r in requests if r["start_ns"] >= tool["end_ns"]
+                         and tool["receipt"] in r["feedback"]), None)
+        tool["feedback_request"] = feedback["request_id"] if feedback else None
+        if len(matches) > 1 and feedback:
+            # Parallel identical actions can finish in any order. Only the tool
+            # message carrying this receipt can disambiguate their call IDs.
+            ids = {
+                msg.get("tool_call_id") for msg in (feedback.get("input") or {}).get("messages", [])
+                if msg.get("role") == "tool" and tool["receipt"] in str(msg.get("content"))
+            }
+            matches = [pair for pair in matches if pair[1] in ids]
         if len(matches) == 1:
             tool["request_id"], tool["tool_call_id"] = matches[0]
             used.add(tool["tool_call_id"])
-        tool["feedback_request"] = next(
-            (
-                r["request_id"]
-                for r in requests
-                if r["start_ns"] >= tool["end_ns"] and tool["receipt"] in r["feedback"]
-            ),
-            None,
-        )
 
 
 def feedback_kind(tool, requests, harness):
@@ -417,9 +421,8 @@ def seal(run, edge):
             if data != original:
                 path.write_bytes(data)
             files.append(str(path.relative_to(root)))
-    (root / "manifest.json").write_bytes(
-        encode({"layout_version": 7, "batch_id": run.plan["batch_id"], "files": files, "run_id": run.id})
-    )
+    manifest = dict(layout_version=7, batch_id=run.plan["batch_id"], files=files, run_id=run.id)
+    commit_manifest(root, files, encode(manifest))
     return result
 
 
