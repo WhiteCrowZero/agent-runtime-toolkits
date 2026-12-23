@@ -114,7 +114,11 @@ class FrameHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"0\r\n\r\n")
 
     def do_GET(self):
-        self.send_error(405)
+        try:
+            self.send_error(405)
+        except (BrokenPipeError, ConnectionResetError):
+            # MCP clients may stop reading as soon as they see the 405 status.
+            self.close_connection = True
 
     do_DELETE = do_GET
 

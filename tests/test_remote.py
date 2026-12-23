@@ -567,6 +567,19 @@ class FrameBridgeTests(unittest.TestCase):
         handler.handle_one_request()
         self.assertTrue(handler.close_connection)
 
+    def test_disconnect_writing_405_body(self):
+        for method, error in (("GET", ConnectionResetError), ("DELETE", BrokenPipeError)):
+            with self.subTest(method=method):
+                handler = FrameHandler.__new__(FrameHandler)
+                handler.rfile = Mock()
+                handler.rfile.readline.side_effect = [f"{method} /mcp HTTP/1.1\r\n".encode(), b"\r\n"]
+                handler.wfile = Mock()
+                handler.wfile.write.side_effect = [None, error]
+                handler.handle_one_request()
+                self.assertTrue(handler.wfile.write.call_args_list[0].args[0].startswith(b"HTTP/1.1 405 "))
+                self.assertEqual(handler.wfile.write.call_count, 2)
+                self.assertTrue(handler.close_connection)
+
     def test_reset_during_forwarding_propagates(self):
         handler = FrameHandler.__new__(FrameHandler)
         handler.rfile = Mock()
