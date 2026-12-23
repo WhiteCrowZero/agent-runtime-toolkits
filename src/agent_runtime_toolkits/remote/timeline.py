@@ -56,12 +56,19 @@ def lifecycle(edge):
         return {"t_mono_ns": meter[side + "_ns"],
                 "cpu_us": scope.get(side, {}).get("cpu.stat", {}).get("usage_usec")}
 
-    events = {"process_start": boundary("start"),
-              **{key: meter.get(key) for key in ("harness_ready", "task_submit", "task_done")},
-              "process_exit": boundary("end")}
+    if life := edge.get("lifetime"):
+        events = {k: life.get(k) for k in ("process_start", "harness_ready", "previous", "session_start")}
+        events.update(task_submit=meter.get("task_submit"), task_done=meter.get("task_done"),
+                      session_closed=life["session_closed"], process_exit=life.get("process_exit"))
+        labels = ("startup", None, "idle", "setup", "task", "cleanup", "shutdown")
+    else:
+        labels = ("startup", "waiting", "task", "shutdown")
+        events = {"process_start": boundary("start"),
+                  **{key: meter.get(key) for key in ("harness_ready", "task_submit", "task_done")},
+                  "process_exit": boundary("end")}
     phases = {}
-    for label, (first, last) in zip(("startup", "waiting", "task", "shutdown"), itertools.pairwise(events.values())):
-        if first is None or last is None:
+    for label, (first, last) in zip(labels, itertools.pairwise(events.values()), strict=True):
+        if not label or first is None or last is None:
             continue
         duration = last["t_mono_ns"] - first["t_mono_ns"]
         if duration < 0:
@@ -70,6 +77,62 @@ def lifecycle(edge):
         if first.get("cpu_us") is not None and last.get("cpu_us") is not None:
             cpu = last["cpu_us"] - first["cpu_us"]
             if cpu < 0:
-                raise ValueError("Decreasing lifecycle CPU counter")
+                # Close cgroup reads may observe a delayed per-CPU flush.
+                cpu = None
         phases[label] = {"wall_ns": duration, "cpu_us": cpu}
-    return {"source": meter["phase_source"], "events": events, "phases": phases}
+    result = {"source": meter["phase_source"], "events": events, "phases": phases}
+    if life:
+        result.update({k: life[k] for k in ("process_id", "sequence", "restart", "session_id")})
+    return result
+
+
+def io_delta(first, last):
+    def parse(lines):
+        devices = {}
+        for row in lines.splitlines():
+            if row.strip():
+                name, *values = row.split()
+                devices[name] = {k: int(v) for k, v in (s.split("=") for s in values)}
+        return devices
+
+    before = parse(first)
+    return "\n".join(dev + " " + " ".join(f"{k}={v - before.get(dev, {}).get(k, 0)}" for k, v in fields.items())
+                     for dev, fields in parse(last).items())
+
+
+def session_window(edge, fast, details):
+    """Keep the original snapshots and split lifetime samples from task counters."""
+    life, meter = edge["lifetime"], edge["meter"]
+    if meter["samples"] != len(fast):
+        edge["decode_error"] = True
+    start, end = meter["start_ns"], meter["end_ns"]
+
+    def inside(row):
+        return start < row["t_mono_ns"] < end
+
+    samples = [r for r in fast if inside(r)]
+    outside = [r for r in fast if not inside(r)]
+    for name in ("scope", "observer"):
+        group = edge.get(name)
+        if not group:
+            continue
+        first, last = group["start"], group["end"]
+        life[name] = {"start": first, "end": last}
+        if not first.get("cpu.stat") or not last.get("cpu.stat"):
+            continue
+        if name == "scope":
+            for index, row in ((0, first), (len(samples) + 1, last)):
+                cpu = row["cpu.stat"]
+                samples.insert(index, dict(t_mono_ns=row["t_mono_ns"], cpu_us=cpu["usage_usec"],
+                                           user_us=cpu.get("user_usec"), system_us=cpu.get("system_usec"),
+                                           memory_bytes=row.get("memory.current"), read_duration_ns=None))
+        # Resource readers use end.cpu.stat for a case. Do not expose a process peak as a task peak.
+        group["end"] = {k: v for k, v in last.items() if k not in ("memory.peak", "pids.peak")}
+        group["end"]["cpu.stat"] = {k: v - first["cpu.stat"][k] for k, v in last["cpu.stat"].items()
+                                      if k in first["cpu.stat"]}
+        if "io.stat" in first and "io.stat" in last:
+            group["end"]["io.stat"] = io_delta(first["io.stat"], last["io.stat"])
+    for i, row in enumerate(samples):
+        row["seq"] = i
+    meter["segment_samples"], meter["samples"] = meter["samples"], len(samples)
+    return samples, [r for r in details if inside(r)], outside, [r for r in details if not inside(r)]

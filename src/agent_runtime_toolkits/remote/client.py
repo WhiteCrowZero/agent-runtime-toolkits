@@ -1,4 +1,4 @@
-"""Edge preparation and spooling. No Python supervisor remains during the measured window."""
+"""Edge dispatch and spooling for per-case and resident native processes."""
 
 import base64
 import json
@@ -215,6 +215,56 @@ def upload(state, evidence):
 
 
 def advance(state):
+    from .resident import Resident
+
+    active = None
+    previous_group = None
+    restarts = 0
+    try:
+        for item in leases(state):
+            group = item["harness"], item["workload"]
+            if active and active.group != group:
+                active.close()
+                active = None
+            folder = Path(tempfile.mkdtemp(dir=state["spool"]))
+            state.update(id=item["run_id"], folder=str(folder))
+            try:
+                for route in ("url", "tool_url"):
+                    validate_url(item["cfg"][route], state["experiment"], True)
+                if item["lifecycle"] == "isolated":
+                    launch(state, item)  # replaces this process
+                if not active:
+                    restarts = restarts + 1 if previous_group == group else 0
+                    previous_group = group
+                    active = Resident(state, item, restarts)
+                evidence = active.execute(item)
+            except KeyboardInterrupt:
+                evidence = {"run_id": state["id"], "error": "interrupted"}
+            except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
+                stop_frames(state)
+                if state.get("observer"):
+                    try:
+                        Path(state["observer"]).rmdir()
+                    except OSError:
+                        pass
+                os.chdir(state["cwd"])
+                evidence = {"run_id": state["id"], "error": "launch:" + type(exc).__name__}
+                if active:
+                    evidence["attempt"] = dict(process_id=active.identity, restart=restarts, sequence=active.index)
+            if active and (active.stopped or evidence.get("error")):
+                active.close()
+                active = None
+            (folder / "state.json").write_bytes(encode({k: v for k, v in state.items() if k != "key"}))
+            upload(state, evidence)
+            if evidence.get("error") == "interrupted":
+                return 130
+        return state.pop("exit_status")
+    finally:
+        if active:
+            active.close()
+
+
+def leases(state):
     while True:
         begin = time.monotonic_ns()
         item = request(state["url"] + "/v1/batches/" + state["batch"] + "/next", "POST", {}, state["key"])
@@ -229,26 +279,13 @@ def advance(state):
             print(f"Completed: {item['completed']}  Failed: {item['failed']}  Pending: {item['pending']}", flush=True)
             if item["paused"]:
                 print("Provider configuration error, remaining cases paused", flush=True)
-            return int(not item["ok"])
+            state["exit_status"] = int(not item["ok"])
+            return
         print(f"[{item['position']}/{item['total']}]", end=" ", flush=True)
         if "failed" in item:
             print(item["failed"]["case"], item["failed"]["status"], flush=True)
             continue
-        folder = Path(tempfile.mkdtemp(dir=state["spool"]))
-        state.update(id=item["run_id"], folder=str(folder))
-        try:
-            for route in ("url", "tool_url"):
-                validate_url(item["cfg"][route], state["experiment"], True)
-            launch(state, item)
-        except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
-            stop_frames(state)
-            if state.get("observer"):
-                try:
-                    Path(state["observer"]).rmdir()
-                except OSError:
-                    pass
-            os.chdir(state["cwd"])
-            upload(state, {"run_id": state["id"], "error": "launch:" + type(exc).__name__})
+        yield item
 
 
 def batch_label(output, config):
@@ -297,6 +334,7 @@ def run(args, argv):
         "base": cfg["base"],
         "preview": args.plan_only,
         "control_group": args.control,
+        "lifecycle": args.lifecycle,
         "idle_seconds": args.idle_seconds,
         "harness": args.harness,
         "workload": args.workload,

@@ -245,6 +245,8 @@ def add_cli(commands):
     from argparse import SUPPRESS
     from ..remote.calibration import CONTROLS
     parser.add_argument("--config", type=Path, help="Shared native experiment TOML")
+    parser.add_argument("--lifecycle", choices=("resident", "isolated"),
+                        help="One native process per Harness/Workload (default) or per task")
     parser.add_argument("--idle-seconds", type=int, default=0, help="Wait at a calibration input gate")
     parser.add_argument("--control", choices=tuple(CONTROLS), help="Fixed-response calibration group")
     parser.add_argument("--model")

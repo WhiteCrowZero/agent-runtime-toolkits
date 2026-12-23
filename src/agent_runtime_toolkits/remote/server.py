@@ -401,6 +401,8 @@ class Host:
         # Never let an old edge process consume a new invocation's allowance.
         self.batch = uuid4().hex if continuation else frozen["batch_id"]
         queue = [case for case in frozen["cases"] if case not in rows][:limit]
+        self.group_ends = {case for i, case in enumerate(queue)
+                           if i + 1 == len(queue) or frozen["cases"][case][:2] != frozen["cases"][queue[i + 1]][:2]}
         self.remaining = iter(queue)
         return dict(batch_id=frozen["batch_id"], session_id=self.batch, scheduled=len(queue),
                     count=frozen["count"], **self.progress())
@@ -445,7 +447,9 @@ class Host:
                 raise ConfigError("Already leased")
             for case in self.remaining:
                 if case not in self.rows and not self.paused:
-                    progress = dict(position=int(case.split("-", 1)[0]), total=self.plan["count"])
+                    progress = dict(position=int(case.split("-", 1)[0]), total=self.plan["count"],
+                                    lifecycle=self.plan["lifecycle"], group_end=case in self.group_ends,
+                                    workload=self.plan["cases"][case][1])
                     self.run = Run(self, case)
                     try:
                         return dict(self.run.open(), **progress)

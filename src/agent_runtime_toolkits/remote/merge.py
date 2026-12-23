@@ -46,9 +46,11 @@ def add_case(plan, old, row):
     for field in ("max_tool_iterations", "mcp_clients"):
         if h in old[field]:
             consistent(plan[field], h, old[field][h])
-    for key in ("control", "model", w):
-        if key in old["routes"]:
-            consistent(plan["routes"], key, old["routes"][key])
+    # Transport endpoints can differ across A/B pairs. Keep the route with
+    # its workload, and retain exact per-run routes in config.resolved.json.
+    routes = old["routes"]
+    scoped = routes[w] if isinstance(routes[w], dict) else {k: routes[k] for k in ("control", "model", w)}
+    consistent(plan["routes"], w, scoped)
     consistent(plan["task_sets"], w, old["task_sets"][w])
     scene = w + "/" + task
     consistent(plan["scenes"], scene, old["scenes"][scene])

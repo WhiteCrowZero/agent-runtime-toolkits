@@ -187,6 +187,9 @@ def plan(base, body, *, model_protocol="openai"):
         or any(h not in ("zeroclaw", "picoclaw") for h in hs)
     ):
         raise ConfigError("Idle probes require S/G controls and a supported REPL or gateway")
+    lifecycle = body.get("lifecycle") or ("isolated" if base["calibration"] else "resident")
+    if lifecycle not in ("resident", "isolated") or (base["calibration"] and lifecycle != "isolated"):
+        raise ConfigError("Calibration controls require --lifecycle isolated")
     order, coverage, chosen = [], {}, {}
     blocked = 0
     for w in ws:
@@ -221,11 +224,20 @@ def plan(base, body, *, model_protocol="openai"):
                     if scene["judge"]:
                         stats["judge"].append(task)
                 for trial in range(1, base["trials"] + 1):
-                    order.append((h, w, task, trial))
+                    if lifecycle == "isolated":
+                        order.append((h, w, task, trial))
                     if scene["missing"] or reasons or scene.get("unsupported"):
                         blocked += 1
-    # Freeze the permuted order before numbering. Resumes iterate this same plan.
-    random.Random(base["seed"]).shuffle(order)
+    if lifecycle == "resident":
+        # Shuffle each workload once. Each harness sees identical (task, trial) pairs.
+        sequence = {}
+        for w in ws:
+            pairs = [(task, i) for task in chosen[w] for i in range(1, base["trials"] + 1)]
+            random.Random(base["seed"]).shuffle(pairs)
+            sequence[w] = pairs
+        order = [(h, w, t, i) for w in ws for h in hs for t, i in sequence[w]]
+    else:
+        random.Random(base["seed"]).shuffle(order)
     cases, trials = {}, {}
     for i, (h, w, task, trial) in enumerate(order, 1):
         case = f"{i:06}-{h}-{w}-{trial}"
@@ -233,6 +245,7 @@ def plan(base, body, *, model_protocol="openai"):
         trials[case] = {"trial": trial, "seed": base["seed"]}
     frozen = dict(
         base,
+        lifecycle=lifecycle,
         cases=cases,
         max_tool_iterations={h: CLAW_TOOL_ITERATIONS for h in hs if h in ("zeroclaw", "picoclaw")},
         mcp_clients={h: "adapter" if h == "pi" else "native" for h in hs},

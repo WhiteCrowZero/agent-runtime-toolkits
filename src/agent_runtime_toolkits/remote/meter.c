@@ -190,7 +190,58 @@ static void emit_phase(FILE *out, const char *name, struct phase p) {
     fputc('}',out);
 }
 
+// Resident mode observes an already delegated group. EOF ends the lifetime.
+// F closes a segment after a case, including any preceding inter-task idle.
+// The controller consumes the closed files before issuing the next F.
+static int resident(char **argv) {
+    cg = open(argv[1], O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    observer = open(argv[6], O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    interval = atoll(argv[2])*1000000;
+    slow = atoll(argv[3])*1000000;
+    cpu = openat(cg, "cpu.stat", O_RDONLY|O_CLOEXEC);
+    mem = openat(cg, "memory.current", O_RDONLY|O_CLOEXEC);
+    if (cg >= 0 && (cpu < 0 || mem < 0 || interval <= 0)) return 125;
+    struct pollfd input = {.fd=STDIN_FILENO, .events=POLLIN};
+    for (;;) {
+        ns initial = process_cpu(), next = now();
+        count = dropped = missed = errors = 0;
+        pthread_t thread;
+        stop_fd = slow && cg >= 0 ? eventfd(0,EFD_CLOEXEC) : -1;
+        int extra = stop_fd >= 0 && !pthread_create(&thread,NULL,details,NULL);
+        if (slow && cg >= 0 && !extra) ++errors;
+        for (;;) {
+            if (cg >= 0 && now() >= next) {
+                sample();
+                ns skip = (now()-next)/interval;
+                missed += skip;
+                next += (skip+1)*interval;
+            }
+            ns wait = next-now();
+            int rc = poll(&input,1,cg < 0 ? -1 : wait > 0 ? (int)((wait+999999)/1000000) : 0);
+            if (rc > 0) break;
+            if (rc < 0 && errno != EINTR) return 125;
+        }
+        char command;
+        if (read(STDIN_FILENO,&command,1) != 1 || command != 'F') return 0;
+        if (cg >= 0) sample();
+        if (extra) {
+            uint64_t stop = 1;
+            while (write(stop_fd,&stop,sizeof stop)<0 && errno==EINTR) {}
+            void *ret;
+            pthread_join(thread,&ret);
+            if (ret || rename("detail.raw","segment.raw")) ++errors;
+        }
+        if (stop_fd >= 0) close(stop_fd);
+        FILE *out = fopen("fast.bin","wb");
+        if (!out || fwrite(points,sizeof *points,count,out)!=(size_t)count || fclose(out)) return 125;
+        printf("{\"errors\":%d,\"missed\":%d,\"samples\":%d,\"dropped\":%d,\"meter_cpu_ns\":%lld}\n",
+               errors,missed,count,dropped,process_cpu()-initial);
+        fflush(stdout);
+    }
+}
+
 int main(int argc, char **argv) {
+    if (argc == 7 && !strcmp(argv[4],"resident")) return resident(argv);
     ns initial_cpu = process_cpu();
     int repl = getenv("ART_REPL") && atoi(getenv("ART_REPL"));
     if (pipe2(events, O_CLOEXEC) || fcntl(events[0], F_SETFL, O_NONBLOCK)) return 125;

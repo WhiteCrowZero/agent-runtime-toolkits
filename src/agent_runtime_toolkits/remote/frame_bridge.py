@@ -36,6 +36,10 @@ class FrameHandler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        # Pin this HTTP request to the lease that accepted it, including late replies.
+        route = self.server.route
+        if route is None:
+            return self.send_error(410)
         model = self.path == self.server.prefix + "/v1/chat/completions"
         if not model and self.path != self.server.prefix + "/mcp":
             return self.send_error(404)
@@ -43,16 +47,16 @@ class FrameHandler(BaseHTTPRequestHandler):
         if not 0 <= size <= 64 * 1024**2:
             return self.send_error(413)
         raw = self.rfile.read(size)
-        url = self.server.model if model else self.server.tool
+        url = route.model if model else route.tool
         cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
         conn = cls(url.hostname, url.port, timeout=self.server.timeout_s)
         try:
-            if model:
+            if model and route.frame is not None:
                 body = json.loads(raw)
                 # The OpenHands tool-free condenser is a text-only auxiliary request.
                 if body.get("stream") or body.get("tools"):
                     with self.server.lock:
-                        attach(body["messages"], self.server.frame)
+                        attach(body["messages"], route.frame)
                     raw = encode(body)
             headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
             conn.request("POST", url.path, raw, headers)
@@ -60,11 +64,11 @@ class FrameHandler(BaseHTTPRequestHandler):
             if model:
                 self.stream(response)
             else:
-                self.mcp(response)
+                self.mcp(response, route)
         finally:
             conn.close()
 
-    def mcp(self, response):
+    def mcp(self, response, route):
         raw = response.read()
         if response.status == 200:
             reply = json.loads(raw)
@@ -78,8 +82,8 @@ class FrameHandler(BaseHTTPRequestHandler):
                     # A retried old MCP invocation must not replace a newer view.
                     step = result.pop("_meta")["frame_step"]
                     with self.server.lock:
-                        if step > self.server.step:
-                            self.server.frame, self.server.step = part, step
+                        if step > route.step:
+                            route.frame, route.step = part, step
                 result["content"] = content
                 raw = encode(reply)
         self.send_response(response.status)
@@ -113,6 +117,7 @@ def main():
     if cfg.get("observer"):
         (Path(cfg["observer"]) / "cgroup.procs").write_text("0")
     with ThreadingHTTPServer(("127.0.0.1", 0), FrameHandler) as server:
+        server.route = server
         server.model = urlsplit(cfg["url"] + "/v1/chat/completions")
         server.tool = urlsplit(cfg["tool_url"] + "/mcp")
         server.frame, server.step = cfg.pop("image"), 0

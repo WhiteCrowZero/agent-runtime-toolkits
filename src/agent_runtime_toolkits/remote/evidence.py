@@ -15,7 +15,7 @@ from ..workloads.base import read
 from .comparison import COMPARISON_FAILURES, normalize
 from .media import archive_images, check_images, images
 from .stream import has_image
-from .timeline import lifecycle, windows
+from .timeline import lifecycle, session_window, windows
 
 
 def decode_detail(raw):
@@ -316,6 +316,10 @@ def seal(run, edge):
         details = list(decode_detail(base64.b64decode(edge.pop("detail.raw", ""))))
     except (ValueError, struct.error, KeyError, UnboundLocalError):
         edge["decode_error"] = True
+    if edge.get("lifetime"):
+        fast, details, outside, background = session_window(edge, fast, details)
+        write_lines(resources / "between-sessions.jsonl", outside)
+        write_lines(resources / "between-sessions-detail.jsonl", background)
     chain(run.requests, run.tools)
     result = dict(
         case=run.case,
@@ -333,6 +337,9 @@ def seal(run, edge):
         run_id=run.id,
         **assess(run.plan, edge, run.requests, run.tools, fast, details),
     )
+    result["lifecycle_mode"] = run.plan["lifecycle"]
+    if life := edge.get("lifetime") or edge.get("attempt"):
+        result.update({k: life[k] for k in ("process_id", "sequence", "restart")})
     if result["status"] != "ok":
         stage, reason = failure_details(edge, run.requests, run.tools, result["status"])
         result.update(failure_stage=stage, failure_reason=reason)
@@ -384,6 +391,8 @@ def seal(run, edge):
                 "batch_id": run.plan["batch_id"],
                 "mode": run.plan["mode"],
                 "deployment": run.plan["deployment"],
+                "lifecycle": run.plan["lifecycle"],
+                "routes": {k: run.plan["routes"][k] for k in ("control", "model", run.w)},
                 "case": run.plan["cases"][run.case],
                 "scene": run.scene,
                 "collection": run.plan["collection"],
@@ -542,6 +551,9 @@ def check_run(path, plan, item):
                 if r["request_id"] == t.get("feedback_request") and r.get("input")
             ):
                 return result
+            if edge.get("lifetime") and (edge["lifetime"]["session_id"] != uid
+                                         or edge["lifetime"]["process_id"] != item["process_id"]):
+                return result
             if edge.get("run_id", uid) != uid:
                 return result
             if fast and any(
@@ -566,6 +578,11 @@ def check_run(path, plan, item):
             samples=len(fast),
             requests=len(req),
             tools=len(tools),
+            tool_failures=sum(not t.get("ok") for t in tools),
+            tool_time_ns=sum(t["end_ns"] - t["start_ns"] for t in tools if t.get("end_ns") and t.get("start_ns")),
+            model_time_ns=sum(r["end_ns"] - r["start_ns"] for r in req if r.get("end_ns")),
+            memory_change_bytes=(end["memory.current"] - scope["start"]["memory.current"]
+                                 if "memory.current" in end and "memory.current" in scope.get("start", {}) else None),
             feedback=sum(bool(t["feedback_request"]) for t in tools),
             feedback_statuses=dict(Counter(feedback_kind(t, req, h) for t in tools)),
             tokens=sum((r.get("usage") or {}).get("total_tokens", 0) for r in req),
