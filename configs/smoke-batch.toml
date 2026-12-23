@@ -21,16 +21,6 @@ vision = true
 gateway_url = "http://192.168.136.1:18500/v1"
 fixture_url = "http://192.168.136.1:18501/v1"
 
-# 真实模型配置
-[models.real]
-mode = "live"
-vision = true
-gateway_url = "http://192.168.136.1:18500/v1"
-protocol_env = "MODEL_PROTOCOL"
-name_env = "MODEL_NAME"
-base_url_env = "MODEL_BASE_URL"
-key_selector_env = "MODEL_API_KEY_ENV"
-
 [workloads.simuhome]
 task_set = "snapshot"
 evaluation = "native"
@@ -79,7 +69,7 @@ spool = "runs/spool"
 [deployment.server]
 workload_root = "../workloads"
 shader_cache = ".runtime/mesa"
-output_root = "runs/server-smoke"
+output_root = "runs/server-smoke-batch"
 bind_address = "127.0.0.1"
 control_port = 17400
 model_port = 17500
