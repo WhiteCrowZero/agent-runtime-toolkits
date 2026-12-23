@@ -20,7 +20,7 @@ AGGREGATE_ENTRY = "src.pipelines.episode_evaluation.aggregate_results.aggregate_
 REQUIRES = set()
 
 
-def catalog(root, task_set, excluded, wanted=None):
+def catalog(root, task_set, excluded, wanted=None, *, preview=False):
     folder = root / "data/benchmark"
     if wanted is None:
         paths = sorted(folder.glob("*.json"))
@@ -75,8 +75,10 @@ class Session(Base):
         tools.set_tool_config(tools.ToolConfig(base_url=url, timeout=30))
         self.available = dict(tools.TOOL_REGISTRY)
         # The optional vector lookup requires its own paid embeddings provider.
-        if not os.getenv("OPENAI_API_KEY"):
+        if not self.scene.get("cluster_doc"):
             self.available.pop("get_cluster_doc", None)
+        elif not os.getenv("OPENAI_API_KEY") or "get_cluster_doc" not in self.available:
+            raise RuntimeError("Configured SimuHome document search unavailable")
         docs = {k: (v.__doc__ or "").strip() for k, v in self.available.items()}
         self.description += " " + json.dumps(docs, ensure_ascii=False)
         self.prompt = json.dumps(

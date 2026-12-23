@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import time
 from uuid import uuid4
 
@@ -21,7 +22,16 @@ def supported(criteria):
             and bool(criteria.get("env_assertions")))
 
 
-def catalog(root, task_set, excluded, wanted=None):
+def ticket_warnings(raw):
+    # Audit the English Solo ticket without adding private user instructions or a reference action.
+    checks = (raw.get("evaluation_criteria") or {}).get("env_assertions") or []
+    if any(c.get("func_name") == "assert_data_refueling_amount" for c in checks):
+        if not re.search(r"\b\d+(?:\.\d+)?\s*(?:GB|gigabytes?)\b", raw.get("ticket") or "", re.I):
+            return ["Refuel amount checked but no GB quantity in the Solo ticket"]
+    return []
+
+
+def catalog(root, task_set, excluded, wanted=None, *, preview=False):
     if task_set not in SETS:
         raise ValueError("Expected telecom_solo_base")
     folder = root / DATA
@@ -48,6 +58,8 @@ def catalog(root, task_set, excluded, wanted=None):
         criteria = raw.get("evaluation_criteria") or {}
         item = scene(task, "base", shared, domain=DOMAIN, native_id=uid, solo_mode=True,
                      partition="train" if uid in train else "test", reward_basis=criteria.get("reward_basis"))
+        if preview and (warnings := ticket_warnings(raw)):
+            item["warnings"] = warnings
         if not raw.get("ticket"):
             item["missing"].append("Telecom ticket")
         if not supported(criteria) or (raw.get("initial_state") or {}).get("message_history"):

@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import json
+import os
 import threading
 from pathlib import Path
 import subprocess
@@ -30,7 +31,7 @@ def freeze(root, base, workloads, env):
             or len(set(wanted)) != len(wanted)
         ):
             raise ConfigError(f"{name}: expected unique native task IDs")
-        rows = list(adapter.catalog(source, task_set, excluded, wanted))
+        rows = list(adapter.catalog(source, task_set, excluded, wanted, preview=env.get("preview", False)))
         if wanted is not None:
             absent = set(wanted).difference(row["task"] for row in rows)
             if absent:
@@ -39,6 +40,12 @@ def freeze(root, base, workloads, env):
         if not ids or len(ids) != len(set(ids)):
             raise ConfigError(f"Empty or duplicate task IDs: {name}")
         blocked = [] if (source / ".venv/bin/python").exists() else ["workload .venv"]
+        if name == "simuhome" and base.get("simuhome_cluster_doc"):
+            if not os.getenv("SIMUHOME_EMBEDDINGS_API_KEY", "").strip():
+                blocked.append("SIMUHOME_EMBEDDINGS_API_KEY missing on server")
+            index = source / "data/vector_db/matter_index"
+            if not all((index / f).is_file() for f in ("index.faiss", "index.pkl")):
+                blocked.append("SimuHome Matter index missing")
         if hasattr(adapter, "requirements"):
             blocked.extend(adapter.requirements(source, env))
         catalogs[name] = dict(
@@ -53,8 +60,8 @@ def freeze(root, base, workloads, env):
             aggregate=hasattr(adapter, "aggregate"),
         )
         for row in rows:
-            if name == "alfworld-visual" and base.get("alfworld_oracle"):
-                row["oracle"] = base["alfworld_oracle"]
+            if name == "simuhome" and base.get("simuhome_cluster_doc"):
+                row["cluster_doc"] = True
             scenes[name + "/" + row["task"]] = row
     return dict(base, catalogs=catalogs, scenes=scenes)
 
@@ -73,6 +80,8 @@ class Worker:
         adapter = REGISTRY[name]
         try:
             extra = {}
+            if name == "simuhome" and context["scene"].get("cluster_doc"):
+                extra["OPENAI_API_KEY"] = os.environ["SIMUHOME_EMBEDDINGS_API_KEY"]
             if hasattr(adapter, "worker_env"):
                 extra.update(adapter.worker_env(source, cache))
             if hasattr(adapter, "provision"):

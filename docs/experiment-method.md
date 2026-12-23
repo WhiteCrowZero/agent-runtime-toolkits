@@ -1,21 +1,29 @@
 # Edge 实验方法
 
-## 当前实验数据范围
+## 性能实验固定题单
 
-本阶段计划使用 SimuHome、ALFWorld Visual 和 τ² Telecom Solo。三个选用子集的计分均无需 LLM Judge。真实运行时 Agent 仍会调用模型。下表按各 Workload 内的原生任务 ID 计题，每个 Harness 对每题执行 1 次，重试另计。
+两端使用 [batch-preselect.toml](../configs/batch-preselect.toml)。研究对象是相同模型配置下六个 Harness 执行交互任务时的运行开销。正式采集前，按公开的任务类别、评分方式与数据划分固定原生 ID。各 Harness 使用相同的题目、题序与 seed 42，每题 1 次，重试另计。工具、采集与原生评分设置沿用 [remote.toml](../configs/remote.toml)。
 
-| Workload | 筛选前 | 选用 | 排除 | 6 个 Harness 单轮计划项 |
-|---|---:|---:|---:|---:|
-| SimuHome 快照 | 600 | 250 | 350 | 1,500 |
-| ALFWorld Visual 两个验证集 | 506 | 379 | 127 | 2,274 |
-| τ² Telecom Solo（`base`） | 2,285 | 114 | 2,171 | 684 |
-| **计划合计** | **3,391** | **743** | **2,648** | **4,458** |
+| Workload | 纳入规则 | 题数 | 六个 Harness 单轮计划项 |
+|---|---|---:|---:|
+| SimuHome | 当前公开快照中由模拟器直接判分的全部可行任务，五类各 50 题 | 250 | 1,500 |
+| ALFWorld Visual | 官方 TextWorld 两个验证集的全部配对 ID，在 THOR 视觉环境执行，已见 140、未见 134 | 274 | 1,644 |
+| τ² Telecom Solo | 英文 Telecom 完整 base，使用 No-User 模式 | 114 | 684 |
+| **合计** | | **638** | **3,828** |
 
-三个题集均已接入。实际完成数和得分另行统计。报告结果时应注明筛选条件，避免将子集结果外推到完整数据集。
+### 论文方法与结果口径
+
+本研究按工作负载分别比较运行时间、CPU、内存、模型等待和工具调用开销，同时报告任务完成、原生得分、超时与采集覆盖率。初步冒烟实验用于检查接入和确定实验范围。正式题单不按单题得分、耗时或人工判断增删。主分析覆盖全部计划任务，逐项指标仅使用有有效观测的样本并报告分母。另在全部 Harness 均成功且采集完整的同题子集上做配对比较，以区分提前失败和完成相同目标的开销。详见[统计口径](#全部任务与共同成功题)。
+
+已知风险包括 SimuHome 频道号字段的评分兼容性、ALFWorld 持物遮挡，以及 30 道 τ² 彩信工单未明示评分所需的充值量。保留这些任务和原生评分，按风险分组补充报告，避免将每个零分都解释为模型错误。此前 604 题草案已作废，旧归档不变。如已用旧题单启动批次，应另建批次，不能混合续跑。
+
+## 各题库的划分依据
 
 ### SimuHome 选题与排除原因
 
-从 `data/benchmark/*.json` 的 600 道题中，按[适配器规则](../src/agent_runtime_toolkits/workloads/simuhome.py)保留目标可行且无需 LLM Judge 的题目。使用 [simuhome-no-judge.toml](../configs/simuhome-no-judge.toml) 中列出的 250 个任务 ID。直接使用 `remote.toml` 的 SimuHome 全量设置会把已排除的题目重新纳入。
+从 `data/benchmark/*.json` 的 600 道题中，按[适配器规则](../src/agent_runtime_toolkits/workloads/simuhome.py)保留目标可行且无需 LLM Judge 的 250 道题。[原论文的评测方法](https://arxiv.org/pdf/2509.24282)将这些类别与需要 LLM Judge 的任务分开。完整纳入五类可行任务，避免引入额外的模型判分请求。[官方仓库](https://github.com/holi-lab/SimuHome#readme)说明公开快照在论文实验后重新生成，因此结果仅对应当前快照。
+
+[SimuHome 论文](https://arxiv.org/pdf/2509.24282)提供 Matter 文档检索工具。[上游实现](https://github.com/holi-lab/SimuHome/blob/main/src/agents/tools.py)使用 FAISS 和 OpenAIEmbeddings。默认清单关闭该工具，需按[配置手册](remote-config.md)显式开启。记录结果时应披露检索条件，避免将不同工具集的结果直接合并比较。
 
 | 任务分类 | 原有 | 选用 | 排除 | 依据 |
 |---|---:|---:|---:|---|
@@ -29,31 +37,29 @@
 
 ### ALFWorld Visual 选题与排除原因
 
-使用 [remote.toml](../configs/remote.toml)，在 A 端指定 `--workload alfworld-visual`，保留 `visual_eval` 筛选后的全部题目，使用环境原生在线评分。筛选前的 506 题仅统计 `json_2.1.1` 下两个验证集的 `traj_data.json`，训练集不计入基数。
+[原论文表 1](https://arxiv.org/pdf/2010.03768)、[官方数据说明](https://github.com/alfworld/alfworld/blob/master/alfworld/data/README.md)和 [RoboAgent 补充材料](https://openaccess.thecvf.com/content/CVPR2026/supplemental/Xu_RoboAgent_Chaining_Basic_CVPR_2026_supplemental.pdf#page=6)均列出已见 140 题、未见 134 题。本批用[官方 AlfredTWEnv](https://github.com/alfworld/alfworld/blob/master/alfworld/agents/environment/alfred_tw_env.py) 的两个评测模式枚举 ID，再以相同的 split、任务目录和 trial 匹配视觉轨迹。274 个 ID 均已匹配。文本配对只决定任务范围，不向 Agent 提供文本环境的解法，也不保证视觉任务可解。
 
-| 验证集 | 筛选前 | 选用 | 排除 | 仅可移动容器 | 仅切片 | 两者兼有 |
-|---|---:|---:|---:|---:|---:|---:|
-| 已见环境 `valid_seen` | 251 | 187 | 64 | 24 | 30 | 10 |
-| 未见环境 `valid_unseen` | 255 | 192 | 63 | 33 | 30 | 0 |
-| **合计** | **506** | **379** | **127** | **57** | **60** | **10** |
-
-[视觉适配器](../src/agent_runtime_toolkits/workloads/alfworld.py)排除任务 ID 含 `movable`（可移动容器）或 `Sliced`（切片）的题目，并限制为下表六类任务。当前数据中，六类之外的 67 题均为 `pick_and_place_with_movable_recep`，已计入可移动容器相关两列。最后三列互斥，合计 127 题。排除依据是当前视觉评测范围，与模型能否完成这些题无关。
-
-| 选用任务类型 | 已见环境 | 未见环境 | 合计 |
+| 本批任务类型 | 已见 | 未见 | 合计 |
 |---|---:|---:|---:|
-| 简单取放 `pick_and_place_simple` | 46 | 30 | 76 |
-| 在灯光下查看物体 `look_at_obj_in_light` | 29 | 54 | 83 |
-| 清洗后放置 `pick_clean_then_place_in_recep` | 33 | 33 | 66 |
-| 加热后放置 `pick_heat_then_place_in_recep` | 20 | 27 | 47 |
-| 冷却后放置 `pick_cool_then_place_in_recep` | 27 | 27 | 54 |
-| 取放两个物体 `pick_two_obj_and_place` | 32 | 21 | 53 |
-| **合计** | **187** | **192** | **379** |
+| 简单取放 | 35 | 24 | 59 |
+| 在灯光下查看物体 | 13 | 18 | 31 |
+| 清洗后放置 | 27 | 31 | 58 |
+| 加热后放置 | 16 | 23 | 39 |
+| 冷却后放置 | 25 | 21 | 46 |
+| 取放两个物体 | 24 | 17 | 41 |
+| **合计** | **140** | **134** | **274** |
+
+[官方 THOR 枚举逻辑](https://github.com/alfworld/alfworld/blob/master/alfworld/agents/environment/alfred_thor_env.py)从本地两个验证集的 506 条轨迹中排除移动容器、切片等 127 条，得到 379 条视觉候选（已见 187、未见 192）。其中 105 条不在上述配对集合内，已包含 23 条目标容器关系风险记录。论文中应注明使用配对验证集的视觉执行结果，避免将其外推到全部 379 条轨迹。
+
+采用[上游评测配置](https://github.com/alfworld/alfworld/blob/master/configs/eval_config.yaml)中的 THOR Oracle 路径，六类任务、模板目标、300 × 300 画面、关闭平滑导航、`load_receps=false`、最多 50 步。两个验证集均保留。项目使用六个 Harness、当前帧和文本历史，与论文的 Agent 和评测流程存在差异。
 
 ### τ² Telecom Solo 选题与排除原因
 
 只统计 τ² 的英文 Telecom 领域，其他领域不计入基数。采用[原论文的 No-User 模式](https://arxiv.org/html/2506.07982v1)，让 Agent 直接读取故障工单并操作运营商侧和设备侧工具，消除用户模拟器的额外模型请求和对话差异。同一工单只计一次，其他交互模式不另计题数。
 
-以本地 `data/tau2/domains/telecom/tasks.json` 为题库，按同目录 `split_tasks.json` 的原生 ID 划分。采用原论文按故障类型和子任务数量分层抽取的 `base` 114 题。全量 `full` 中彩信故障占 86.8%，选用后占 43.0%，降低单类故障对总体指标的影响。
+按[上游 Solo 实现](https://github.com/sierra-research/tau2-bench/blob/main/src/tau2/agent/llm_agent.py)提供策略和工单，保持用户私有场景与参考动作对 Agent 不可见。预检查找需要精确充值量但工单没有数字加 GB 或 gigabytes 的题目。该检查仅提示复核，不判断用户授权是否充分，也不改变评分。
+
+以本地 `data/tau2/domains/telecom/tasks.json` 为题库，按同目录 `split_tasks.json` 的原生 ID 划分。采用[原论文及附录 A](https://arxiv.org/pdf/2506.07982)按故障类型和子任务数量抽取的完整 `base` 114 题。全量 `full` 中彩信故障占 86.8%，选用后占 43.0%，降低单类故障对总体指标的影响。若去掉 30 道充值量提示不足的工单，彩信题占比将降至 19/84（22.6%），改变原有任务构成，因此只作标注。
 
 | 故障类型 | 全量 `full` | 选用 `base` | 其中 `train` | 其中 `test` | 排除（`full` 中未入选 `base`） |
 |---|---:|---:|---:|---:|---:|

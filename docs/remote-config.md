@@ -2,6 +2,8 @@
 
 [全量配置](../configs/remote.toml) · [Smoke 配置](../configs/smoke.toml) · [两端启动指南](edge-matrix.md) · [采集数据字段](data-contract.md)
 
+**性能批次用 [batch-preselect.toml](../configs/batch-preselect.toml)**，共 638 题，六个 Harness 单轮 3,828 项，详见[题单依据](experiment-method.md)。将启动指南中 B 端 serve、转发和 A 端 edge 的配置路径统一换为这份清单。两端同步后重启服务，真实模式均加 `--model real --live`，先用 `--plan-only` 核对总数和阻塞数，再用新批次名运行。全量与性能清单独立，变更地址或采集参数时请核对所用文件。
+
 两端使用同一份实验配置。下表以 `remote.toml` 为主。当前 `smoke.toml` 选择六个 Harness，分别跑一道 SimuHome、τ² Telecom Solo 和 ALFWorld Visual 题，默认共 18 项。直接运行见第 6 节。
 
 **只换本次实验的对象或题号，直接用命令行。** 长期改变实验范围、采样频率或网络拓扑时，再改 TOML。更换供应商、模型 ID 或密钥时，通常只改宿主机的 `.env`。
@@ -47,6 +49,8 @@
 | ALFWorld Visual | `visual_eval` | `visual_eval` | `valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790` |
 
 `remote.toml` 默认启用全部三个环境，各环境均选 `tasks = "all"`，总数由实际清单决定。`smoke.toml` 为每个环境预设一道题，只有列入 `[experiment].workloads` 的环境才会执行。
+
+若要使用 SimuHome 论文中的 Matter 文档检索，两端在 `[workloads.simuhome]` 下设 `cluster_doc = true`，在 B 启动服务前将 `SIMUHOME_EMBEDDINGS_API_KEY` 注入服务进程环境。B 端还需上游 `data/vector_db/matter_index/` 下的 `index.faiss` 和 `index.pkl`。真实模式预检缺少任一项都会阻止派发，预检不发起远程查询。调用该工具会向上游 Embeddings 服务发送查询并可能额外计费，费用不在 Agent 网关统计内。默认清单和固定回复模式均不开启。切换工具集后请用新批次名。
 
 ```toml
 # 在 smoke.toml 的 [experiment] 中修改以下字段

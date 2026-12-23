@@ -2,9 +2,12 @@
 
 import base64
 import io
+import json
 import os
 from pathlib import Path
 import random
+import re
+import subprocess
 
 from .base import Session as Base, files, outcome, read, scene
 
@@ -23,9 +26,34 @@ TYPES = {
     "pick_two_obj_and_place",
 }
 BINARY = "thor-201909061227-Linux64"
+EVAL_CONFIG = "configs/eval_config.yaml"
 
 
-def catalog(root, task_set, excluded, wanted=None):
+def scene_warnings(path, trajectory):
+    """Static dataset diagnostics only. Neither file determines THOR success."""
+    warnings = []
+    game = path.with_name("game.tw-pddl")
+    try:
+        paired = read(game) if game.is_file() else None
+    except (OSError, ValueError):
+        paired = None
+    if not isinstance(paired, dict) or paired.get("solvable") is not True:
+        warnings.append("No paired solvable TextWorld game (THOR eligibility unchanged)")
+    state = path.with_name("initial_state.pddl")
+    target = trajectory.get("pddl_params", {}).get("object_target")
+    if state.is_file() and target:
+        try:
+            initial = state.read_text().split("(:goal", 1)[0]
+        except (OSError, UnicodeError):
+            return warnings + ["Could not read the optional initial PDDL state"]
+        placed = set(re.findall(r"\(inReceptacle\s+(" + re.escape(target) + r"_\S+)\s+", initial))
+        needed = 2 if trajectory["task_type"] == "pick_two_obj_and_place" else 1
+        if len(placed) < needed:
+            warnings.append("Initial PDDL lacks target receptacle relations. Verify Oracle visibility")
+    return warnings
+
+
+def catalog(root, task_set, excluded, wanted=None, *, preview=False):
     data = root.parent / "data/alfworld/json_2.1.1"
     for split, mode in (("valid_seen", "eval_in_distribution"), ("valid_unseen", "eval_out_of_distribution")):
         if wanted is None:
@@ -40,17 +68,33 @@ def catalog(root, task_set, excluded, wanted=None):
             if not path.is_file():
                 continue
             task = path.parent.relative_to(data).as_posix()
-            if "movable" in task or "Sliced" in task or read(path)["task_type"] not in TYPES:
+            trajectory = read(path)
+            if "movable" in task or "Sliced" in task or trajectory["task_type"] not in TYPES:
                 excluded[task] = "visual task filter"
                 continue
-            yield scene(
-                task, split, files(root, [path, root / "configs/base_config.yaml"]), mode=mode, online=True
+            item = scene(
+                task, split, files(root, [path, root / EVAL_CONFIG]), mode=mode, online=True,
             ) | {"modality": "image"}
+            if preview:
+                item["warnings"] = scene_warnings(path, trajectory)
+            yield item
 
 
 def requirements(root, env):
     binary = root.parent / "data/ai2thor/releases" / BINARY / BINARY
-    return ([] if binary.exists() else ["Unity binary"]) + ([] if os.getenv("DISPLAY") else ["DISPLAY"])
+    issues = ([] if binary.exists() else ["Unity binary"]) + ([] if os.getenv("DISPLAY") else ["DISPLAY"])
+    python = root / ".venv/bin/python"
+    if python.is_file() and (root / EVAL_CONFIG).is_file():
+        # PyYAML belongs to the upstream environment, not the collector.
+        try:
+            output = subprocess.check_output(
+                [str(python), "-I", "-c", "import json,sys,yaml; print(json.dumps(yaml.safe_load(sys.stdin)))"],
+                input=(root / EVAL_CONFIG).read_bytes(), timeout=10,
+            )
+            validate_eval_config(json.loads(output))
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, RuntimeError):
+            issues.append("Invalid ALFWorld eval_config.yaml or PyYAML unavailable")
+    return issues
 
 
 def worker_env(root, cache):
@@ -69,31 +113,22 @@ def worker_env(root, cache):
     return env
 
 
-def configure_oracle(controller, config, options):
-    # Thor constructs a fresh controller on reset. Keep the upstream defaults
-    # unless the experiment explicitly selects a different observation setup.
-    if config["type"] != "oracle" or not hasattr(controller, "use_gt_relations"):
-        raise RuntimeError("Observation options require the ALFWorld Oracle controller")
-    if options.get("use_gt_relations"):
-        controller.use_gt_relations = True
-    if "carrying_horizon" in options:
-        navigate = controller.navigate
-
-        def navigate_with_inventory(location):
-            angle = options["carrying_horizon"]
-            if not controller.inventory or location["action"] != "TeleportFull" or location["horizon"] == angle:
-                return navigate(location)
-            event = navigate(dict(location, horizon=angle))
-            # A held object can collide with tall furniture. Retry only a
-            # rejected teleport, at the original pose, never force a move.
-            if (not event.metadata["lastActionSuccess"]
-                    and "hand object collision" in event.metadata.get("errorMessage", "")):
-                controller.horizon_fallback = True
-                return navigate(location)
-            return event
-
-        controller.navigate = navigate_with_inventory
-    config.update(options)
+def validate_eval_config(config):
+    # The upstream evaluation entry point selects AlfredThorEnv and the Oracle controller.
+    controller = config["controller"]
+    if controller["type"] != "oracle" or controller["load_receps"] is not False:
+        raise RuntimeError("Expected ALFWorld evaluation Oracle with load_receps=false")
+    env = config["env"]
+    thor = env["thor"]
+    if (env["task_types"] != [1, 2, 3, 4, 5, 6] or env["goal_desc_human_anns_prob"] != 0
+            or (thor["screen_width"], thor["screen_height"]) != (300, 300)
+            or thor["smooth_nav"] is not False):
+        raise RuntimeError("Expected upstream ALFWorld task types, goals and THOR observation settings")
+    if (config["general"]["training_method"] != "dagger"
+            or config["dagger"]["training"]["max_nb_steps_per_episode"] != ENVIRONMENT_STEPS
+            or "AlfredThorEnv" not in config["general"]["evaluate"]["envs"]
+            or "oracle" not in config["general"]["evaluate"]["controllers"]):
+        raise RuntimeError("Expected the upstream ALFWorld THOR Oracle evaluation protocol")
 
 
 class Session(Base):
@@ -120,10 +155,9 @@ class Session(Base):
             raise RuntimeError("Refusing automatic Unity download")
         random.seed(self.ctx["seed"])
         np.random.seed(self.ctx["seed"])
-        self.config = yaml.safe_load(Path("configs/base_config.yaml").read_bytes())
+        self.config = yaml.safe_load(Path(EVAL_CONFIG).read_bytes())
+        validate_eval_config(self.config)
         self.limit = self.config["dagger"]["training"]["max_nb_steps_per_episode"]
-        if self.limit != ENVIRONMENT_STEPS:
-            raise RuntimeError("Expected the native 50-step ALFWorld episode limit")
         self.env = AlfredThorEnv.Thor(None, train_eval=self.scene["mode"])
         # Keep only ThorEnv (Unity). init_env constructs the per-episode
         # expert and bookkeeping, reset restores the scene and controller.
@@ -135,8 +169,10 @@ class Session(Base):
         random.seed(self.ctx["seed"])
         np.random.seed(self.ctx["seed"])
         self.env.reset(str(root / "json_2.1.1" / self.task / "traj_data.json"))
-        if options := self.scene.get("oracle"):
-            configure_oracle(self.env.controller, self.config["controller"], options)
+        if not self.env.controller.receptacles or any(
+            "closed" not in entry for entry in self.env.controller.receptacles.values()
+        ):
+            raise RuntimeError("Incomplete ALFWorld Oracle receptacle map")
         self.steps = []
         self.initial = self.observe(None)
         self.image = self.initial["image"]
@@ -164,14 +200,10 @@ class Session(Base):
         return dict(feedback=feedback, commands=commands, image=image)
 
     def step(self, action):
-        controller = self.env.controller
-        controller.horizon_fallback = False
         previous = self.env.env.last_event
         self.env.step(action)
         value = self.observe(action)
         event = self.env.env.last_event
-        if controller.horizon_fallback:
-            self.steps[-1]["horizon_fallback"] = "hand_object_collision"
         if event is not previous:
             meta = event.metadata
             self.steps[-1]["thor_action"] = meta.get("lastAction")

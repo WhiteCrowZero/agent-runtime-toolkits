@@ -373,7 +373,8 @@ class Host:
             for name in workloads:
                 allowed = tasks[name]
                 tasks[name] = requested if allowed in ("all", ["all"]) else selected(requested, allowed)
-        base = freeze(Path(self.server["workload_root"]).resolve(), dict(self.base, tasks=tasks), workloads, {})
+        base = freeze(Path(self.server["workload_root"]).resolve(), dict(self.base, tasks=tasks), workloads,
+                      {"preview": body["preview"]})
         model = self.provider[0]
         frozen = plan(
             configure(base, body.get("control_group")), body,

@@ -212,11 +212,12 @@ function coreCharts(d) {
   )
 }
 function summary(r, d) {
+  const peakKey = peakMetric([r])
   return (
     kpis([
       ['运行耗时', fmt(r.wall), 's', '退出码　' + esc(r.exit), 'clock'],
       ['CPU 时间', fmt(r.cpu), 's', '平均 ' + fmt(r.cores) + ' 核', 'cpu'],
-      ['内核峰值', fmt(r.peak), 'MiB', '平均 ' + fmt(r.mem) + ' MiB', 'mem'],
+      [metrics[peakKey][0], fmt(r[peakKey]), 'MiB', '平均 ' + fmt(r.mem) + ' MiB', 'mem'],
       ['模型请求', fmt(r.requests), '次', '已知 ' + fmt(r.tokens) + ' Token', 'chat'],
       ['工具调用', fmt(r.tools), '次', '有反馈 ' + fmt(r.feedback) + ' 次', 'box'],
     ]) +
@@ -270,13 +271,8 @@ function resource(r, d) {
         限流次数: fmt(cpu.nr_throttled),
         '限流 ms': fmt(div(cpu.throttled_usec, 1000)),
         'OOM / Kill': fmt(event.oom) + ' / ' + fmt(event.oom_kill),
-        '内核峰值 MiB': fmt(r.peak),
-        '采样峰值 MiB': fmt(
-          stats(
-            d.fast.map((x) => div(x.memory_bytes, MiB)),
-            'max',
-          ),
-        ),
+        '内核峰值 MiB': r.lifecycle_mode === 'resident' ? '常驻进程跨题累计，单题不适用' : fmt(r.peak),
+        '采样峰值 MiB': fmt(r.sampled),
         '时间加权均值 MiB': fmt(r.mem),
         '覆盖时长 s': fmt(r.covered),
       }),
@@ -855,8 +851,29 @@ function quality(r, d) {
 }
 const promptView = (d) =>
   '<div class="long">' + esc(parse(d.task.prompt)?.query ?? d.task.prompt) + '</div>' + thumbnails(d.task)
-function scoreNotes(metrics) {
+function scoreNotes(metrics, termination, history = []) {
   const notes = []
+  if (Array.isArray(metrics.env_assertions)) {
+    for (const check of metrics.env_assertions) {
+      const assertion = check?.env_assertion
+      if (check?.met === false && assertion)
+        notes.push('环境断言未通过　' + assertion.func_name + ' ' + JSON.stringify(assertion.arguments ?? {}))
+    }
+  }
+  if (Array.isArray(metrics.action_checks)) {
+    for (const check of metrics.action_checks) {
+      const action = check?.action
+      if (check?.action_match !== false || !action) continue
+      const attempts = (Array.isArray(history) ? history : [])
+        .map((step) => parse(step?.action))
+        .filter((call) => call?.name === action.name)
+      notes.push('动作未匹配　' + action.name + '　期望 ' + JSON.stringify(action.arguments ?? {}) +
+        (attempts.length ? '，轨迹中同名调用 ' + attempts.map((x) => JSON.stringify(x.arguments)).join('、') : ''))
+    }
+  }
+  if (metrics.terminal?.won === false)
+    notes.push('环境未判定成功' + (termination === 'step_limit' ? '，已达步数上限' : '') +
+      (num(metrics.average_steps) ? '（' + metrics.average_steps + ' 步）' : ''))
   if (Array.isArray(metrics.required_actions)) {
     for (const action of metrics.required_actions)
       if (action?.invoked === false)
@@ -892,7 +909,7 @@ function taskScore(r, d) {
   return (
     panel(
       '原生评分 ' + scoreStatus(r) + scoreBadge(r),
-      scoreNotes(m) +
+      scoreNotes(m, r.termination_reason, d.ep.history) +
         hint(
           '评分完成不代表任务成功。' +
             (r.invalid ? '有 ' + r.invalid + ' 条报告来源不符，已排除。' : '') +

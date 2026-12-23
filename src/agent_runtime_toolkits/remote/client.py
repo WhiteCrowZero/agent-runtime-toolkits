@@ -381,6 +381,8 @@ def run(args, argv):
                   f"{stats.get('llm_judge_tasks', '-'):>16}")
             for reason in stats["reasons"]:
                 print("  " + reason)
+            for warning, tasks in stats.get("warnings", {}).items():
+                print(f"  Warning ({len(tasks)} tasks): {warning}. Example: {tasks[0]}")
         return 0
     body["label"] = batch_label(args.output, args.config)
     if not args.diagnostic_root_pid and not os.getenv("ART_CGROUP_PARENT"):

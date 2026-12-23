@@ -17,7 +17,11 @@ const div = (x, y) => (num(x) && y > 0 ? x / y : null),
 const ms = (b, a) => div(delta(b, a), 1e6),
   duration = (x) => ms(x.end_ns, x.start_ns)
 const MiB = 1048576
-function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, tools, net) {
+function peakMetric(rows) {
+  // Do not mix kernel high-water marks and sampled maxima in one series.
+  return rows.some((r) => !num(r.peak) && num(r.sampled)) ? 'sampled' : 'peak'
+}
+function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, tools, net, light = []) {
   const end = scope.end || {},
     cpu = end['cpu.stat'] || {},
     covered = sum(seconds.map((x) => x.covered_ns))
@@ -44,14 +48,13 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
     wall,
     cpu: cpuTime,
     cores: div(cpuTime, wall),
-    peak: div(end['memory.peak'], MiB),
+    peak: r.lifecycle_mode === 'resident' ? null : div(end['memory.peak'], MiB),
     mem: div(sum(seconds.map((x) => x.memory_byte_ns)), covered * MiB),
     covered: seconds.length ? covered / 1e9 : null,
     sampled: div(
-      stats(
-        seconds.map((x) => x.sampled_peak_bytes),
-        'max',
-      ),
+      // The last boundary sample has no following interval in seconds.jsonl.
+      stats(light.map((x) => x.memory_bytes), 'max') ??
+        stats(seconds.map((x) => x.sampled_peak_bytes), 'max'),
       MiB,
     ),
     requests: req?.length,
@@ -206,6 +209,7 @@ async function indexFiles(files, progress) {
         await from(r, 'requests.jsonl'),
         await from(r, 'tools.jsonl'),
         await from(r, 'remote/network.jsonl'),
+        (await resources(r, 'light')) || [],
       )
     } catch {
       r.issues.push('指标格式异常')

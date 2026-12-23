@@ -794,7 +794,11 @@ const div = (x, y) => (num(x) && y > 0 ? x / y : null),
 const ms = (b, a) => div(delta(b, a), 1e6),
   duration = (x) => ms(x.end_ns, x.start_ns)
 const MiB = 1048576
-function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, tools, net) {
+function peakMetric(rows) {
+  // Do not mix kernel high-water marks and sampled maxima in one series.
+  return rows.some((r) => !num(r.peak) && num(r.sampled)) ? 'sampled' : 'peak'
+}
+function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, tools, net, light = []) {
   const end = scope.end || {},
     cpu = end['cpu.stat'] || {},
     covered = sum(seconds.map((x) => x.covered_ns))
@@ -821,14 +825,13 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
     wall,
     cpu: cpuTime,
     cores: div(cpuTime, wall),
-    peak: div(end['memory.peak'], MiB),
+    peak: r.lifecycle_mode === 'resident' ? null : div(end['memory.peak'], MiB),
     mem: div(sum(seconds.map((x) => x.memory_byte_ns)), covered * MiB),
     covered: seconds.length ? covered / 1e9 : null,
     sampled: div(
-      stats(
-        seconds.map((x) => x.sampled_peak_bytes),
-        'max',
-      ),
+      // The last boundary sample has no following interval in seconds.jsonl.
+      stats(light.map((x) => x.memory_bytes), 'max') ??
+        stats(seconds.map((x) => x.sampled_peak_bytes), 'max'),
       MiB,
     ),
     requests: req?.length,
@@ -983,6 +986,7 @@ async function indexFiles(files, progress) {
         await from(r, 'requests.jsonl'),
         await from(r, 'tools.jsonl'),
         await from(r, 'remote/network.jsonl'),
+        (await resources(r, 'light')) || [],
       )
     } catch {
       r.issues.push('指标格式异常')
@@ -1532,6 +1536,8 @@ function scoreMatrix(rows) {
 }
 function overview() {
   const rows = filtered,
+    peakKey = peakMetric(batch.rows),
+    peakLabel = metrics[peakKey][0],
     n = rows.length,
     count = (f) => rows.filter(f).length,
     values = (k) => rows.map((r) => r[k]),
@@ -1547,7 +1553,7 @@ function overview() {
     ],
     ['平均运行耗时', mean('wall'), 's', 'P95　' + fmt(stats(values('wall'), 'p95')) + ' s', 'clock'],
     ['平均 CPU 时间', mean('cpu'), 's', '平均占用　' + mean('cores') + ' 核', 'cpu'],
-    ['最大内存峰值', fmt(stats(values('peak'), 'max')), 'MiB', '平均内存　' + mean('mem') + ' MiB', 'mem'],
+    ['内存' + peakLabel, fmt(stats(values(peakKey), 'max')), 'MiB', '平均内存　' + mean('mem') + ' MiB', 'mem'],
     [
       '模型请求',
       total('requests'),
@@ -1648,7 +1654,7 @@ function overview() {
       : empty('缺少有效数值'),
     options,
   )
-  const xy = rows.filter((r) => num(r.wall) && num(r.peak))
+  const xy = rows.filter((r) => num(r.wall) && num(r[peakKey]))
   const distribution = panel(
     '耗时与内存分布',
     xy.length
@@ -1663,7 +1669,7 @@ function overview() {
             },
             grid: { left: 55, top: 34, right: 54, bottom: 55 },
             xAxis: { ...axis, type: 'value', name: '耗时 s' },
-            yAxis: { ...axis, type: 'value', name: '峰值 MiB' },
+            yAxis: { ...axis, type: 'value', name: peakLabel + ' MiB' },
             tooltip: {
               formatter: (p) =>
                 rowName(batch.rows[p.value[2]]) +
@@ -1678,13 +1684,13 @@ function overview() {
               name: h,
               symbolSize: 12,
               itemStyle: { color: color(h), opacity: 0.85, borderColor: 'white', borderWidth: 1 },
-              data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r.peak, r.id]),
+              data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r[peakKey], r.id]),
             })),
           },
           (p) => run(p.value[2]),
           233,
         )
-      : empty('没有同时具备耗时和内核峰值的记录'),
+      : empty('没有同时具备耗时和' + peakLabel + '的记录'),
     '<small>点击散点查看运行</small>',
   )
   const groups = Object.groupBy(rows, (r) => r.harness)
@@ -1719,6 +1725,7 @@ function overview() {
     pair(interactions, scores) +
     hint(
       '统计包含筛选范围内有记录的失败项，缺失值不参与计算。点击条形可筛选分组。' +
+        (peakKey === 'sampled' ? ' 内存卡片和散点图使用单题采样峰值，可能漏掉采样间隔内的尖峰。' : '') +
         (count((r) => r.missing) ? ' 部分请求缺少 Token 用量。' : ''),
     )
   )
@@ -1732,7 +1739,9 @@ const views = [
 function list(scores = false) {
   const s = state,
     rows = filtered,
-    columns = scores ? [] : views[s.columns].slice(1)
+    columns = scores ? [] : views[s.columns].slice(1).map((k) =>
+      s.columns === 0 && k === 'peak' ? peakMetric(batch.rows) : k,
+    )
   const sort = (k, t) => btn(t + (s.sort === k ? (s.desc ? ' ↓' : ' ↑') : ' ↕'), 'sort', k, 'sort')
   const head = [
     '',
@@ -2499,11 +2508,12 @@ function coreCharts(d) {
   )
 }
 function summary(r, d) {
+  const peakKey = peakMetric([r])
   return (
     kpis([
       ['运行耗时', fmt(r.wall), 's', '退出码　' + esc(r.exit), 'clock'],
       ['CPU 时间', fmt(r.cpu), 's', '平均 ' + fmt(r.cores) + ' 核', 'cpu'],
-      ['内核峰值', fmt(r.peak), 'MiB', '平均 ' + fmt(r.mem) + ' MiB', 'mem'],
+      [metrics[peakKey][0], fmt(r[peakKey]), 'MiB', '平均 ' + fmt(r.mem) + ' MiB', 'mem'],
       ['模型请求', fmt(r.requests), '次', '已知 ' + fmt(r.tokens) + ' Token', 'chat'],
       ['工具调用', fmt(r.tools), '次', '有反馈 ' + fmt(r.feedback) + ' 次', 'box'],
     ]) +
@@ -2557,13 +2567,8 @@ function resource(r, d) {
         限流次数: fmt(cpu.nr_throttled),
         '限流 ms': fmt(div(cpu.throttled_usec, 1000)),
         'OOM / Kill': fmt(event.oom) + ' / ' + fmt(event.oom_kill),
-        '内核峰值 MiB': fmt(r.peak),
-        '采样峰值 MiB': fmt(
-          stats(
-            d.fast.map((x) => div(x.memory_bytes, MiB)),
-            'max',
-          ),
-        ),
+        '内核峰值 MiB': r.lifecycle_mode === 'resident' ? '常驻进程跨题累计，单题不适用' : fmt(r.peak),
+        '采样峰值 MiB': fmt(r.sampled),
         '时间加权均值 MiB': fmt(r.mem),
         '覆盖时长 s': fmt(r.covered),
       }),
@@ -3142,8 +3147,29 @@ function quality(r, d) {
 }
 const promptView = (d) =>
   '<div class="long">' + esc(parse(d.task.prompt)?.query ?? d.task.prompt) + '</div>' + thumbnails(d.task)
-function scoreNotes(metrics) {
+function scoreNotes(metrics, termination, history = []) {
   const notes = []
+  if (Array.isArray(metrics.env_assertions)) {
+    for (const check of metrics.env_assertions) {
+      const assertion = check?.env_assertion
+      if (check?.met === false && assertion)
+        notes.push('环境断言未通过　' + assertion.func_name + ' ' + JSON.stringify(assertion.arguments ?? {}))
+    }
+  }
+  if (Array.isArray(metrics.action_checks)) {
+    for (const check of metrics.action_checks) {
+      const action = check?.action
+      if (check?.action_match !== false || !action) continue
+      const attempts = (Array.isArray(history) ? history : [])
+        .map((step) => parse(step?.action))
+        .filter((call) => call?.name === action.name)
+      notes.push('动作未匹配　' + action.name + '　期望 ' + JSON.stringify(action.arguments ?? {}) +
+        (attempts.length ? '，轨迹中同名调用 ' + attempts.map((x) => JSON.stringify(x.arguments)).join('、') : ''))
+    }
+  }
+  if (metrics.terminal?.won === false)
+    notes.push('环境未判定成功' + (termination === 'step_limit' ? '，已达步数上限' : '') +
+      (num(metrics.average_steps) ? '（' + metrics.average_steps + ' 步）' : ''))
   if (Array.isArray(metrics.required_actions)) {
     for (const action of metrics.required_actions)
       if (action?.invoked === false)
@@ -3179,7 +3205,7 @@ function taskScore(r, d) {
   return (
     panel(
       '原生评分 ' + scoreStatus(r) + scoreBadge(r),
-      scoreNotes(m) +
+      scoreNotes(m, r.termination_reason, d.ep.history) +
         hint(
           '评分完成不代表任务成功。' +
             (r.invalid ? '有 ' + r.invalid + ' 条报告来源不符，已排除。' : '') +

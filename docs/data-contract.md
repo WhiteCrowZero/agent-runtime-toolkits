@@ -100,4 +100,6 @@ Solo 的 `requests.jsonl` 保留上游原始 `text`、`calls`、`finish_reason`�
 
 模型请求和工具记录均为空时，只有原生桥接明确报告调用前失败且进程或驱动异常退出，才免除 trace 缺失告警，trace_status 为 not_started。证据不足时记 unconfirmed 并保留告警。资源采样仍独立检查，执行失败不计为任务通过。旧归档保持原有判定。
 
-远程空转到期记为 `idle_timeout`，控制查询连续失败记为 `idle_control_error`。ALFWorld 非校准任务在环境未结束且最后一轮工具调用后无回答退出时记为执行失败。报告可比较数排除执行失败及 ALFWorld 的 `agent_exit`，历史原件不变。可选 Oracle 设置冻结在场景的 `oracle` 内，原生步骤可记录 `thor_action`、`thor_success`、固定错误类别 `thor_error` 和角度回退原因 `horizon_fallback`。
+远程空转到期记为 `idle_timeout`，控制查询连续失败记为 `idle_control_error`。ALFWorld 非校准任务在环境未结束且最后一轮工具调用后无回答退出时记为执行失败。报告可比较数排除执行失败及 ALFWorld 的 `agent_exit`，历史原件不变。原生步骤可记录 `thor_action`、`thor_success` 和固定错误类别 `thor_error`。
+
+新计划的 `alfworld_observation` 记录评测配置路径、控制器和 `load_receps`。旧场景中的 `oracle` 覆盖项和历史步骤中的 `horizon_fallback` 仅供回看。真实模式启用 SimuHome 文档检索时，计划记录 `simuhome_cluster_doc=true`，对应场景记录 `cluster_doc=true`。预检响应的 `workloads.<名称>.warnings` 按警告列出任务 ID，仅在预检生成，不写入正式场景或模型输入。

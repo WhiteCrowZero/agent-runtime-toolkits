@@ -73,7 +73,7 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 
 | Workload | task_set | 运行要求 |
 |---|---|---|
-| SimuHome | `snapshot` | 加载 `data/benchmark/*.json`。每题独立启动本地模拟器，使用上游工具。未配置付费向量检索，工具列表不含 get_cluster_doc |
+| SimuHome | `snapshot` | 加载 `data/benchmark/*.json`。每题独立启动本地模拟器，使用上游工具。向量检索 `get_cluster_doc` 需在真实模式下[显式启用](remote-config.md) |
 | τ² Telecom Solo | `telecom_solo_base` | B 端使用 `tau2-bench/data/tau2/domains/telecom` 的英文工单、策略和数据库。114 题均由 Agent 独立操作，离线规则评分 |
 | ALFWorld Visual | `visual_eval` | valid_seen、valid_unseen 视觉筛选。六个 Harness 均已接入视觉输入，需要支持图片的模型、X11 及本地 Unity。当前清单声明 `models.real.vision = true`，换模型时需核对实际能力 |
 
@@ -184,4 +184,6 @@ B 端创建会话的 HTTP 超时为 165 秒，A 端领取任务等待 180 秒。
 
 远程六个 Harness 默认连续 600 秒没有模型请求、有效响应数据或工具执行进展时终止。A 在可能超时时向 B 查询剩余时间，查询本身不续期。B 额外保留 60 秒接收归档。校准等待单独扣除。默认不限制整题时长，显式 `--timeout` 仍生效。
 
-四份实验清单均开启 Oracle 的 `use_gt_relations`，按物体所属容器过滤反馈，并用 `carrying_horizon = 45` 调整持物导航俯角。若手中物体碰撞导致移动失败，按原角度重试一次。未指定这些选项时保留上游默认行为。修改后请用新的批次名，避免与原始观测条件混用。
+视觉任务使用上游 `configs/eval_config.yaml` 中的 THOR Oracle 评测条件。每题由 Oracle 建立容器地图，保留原生视角和可见性规则。旧清单中的 `use_gt_relations` 和 `carrying_horizon` 须移除。两端更新代码和清单后重启 B，用新批次名运行，避免与历史观测条件混用。
+
+先执行 `art edge --plan-only` 预检所选题集。缺少必需文件或评测配置不匹配会阻止派发。可选文档检索关闭、Solo 工单未注明流量、配对文本游戏缺失及 PDDL 物体关系缺失只提示风险，保留原题和原生评分。详见[实验方法](experiment-method.md)。

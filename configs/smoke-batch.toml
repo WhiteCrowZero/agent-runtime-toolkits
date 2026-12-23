@@ -39,8 +39,6 @@ tasks = [
 ]
 [workloads.alfworld-visual]
 task_set = "visual_eval"
-use_gt_relations = true
-carrying_horizon = 45
 evaluation = "native"
 base_url = "http://192.168.136.1:18103"
 tasks = [

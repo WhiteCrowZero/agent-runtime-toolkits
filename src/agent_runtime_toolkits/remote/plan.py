@@ -19,7 +19,7 @@ from ..edge.gateway import encode
 from ..edge.model import MAX_RETRIES, _dotenv, load_model
 from ..edge.native import CLAW_TOOL_ITERATIONS, dsh_settings
 from ..edge.runner import HARNESSES, WORKLOADS
-from ..workloads.alfworld import ENVIRONMENT_STEPS
+from ..workloads.alfworld import ENVIRONMENT_STEPS, EVAL_CONFIG
 from .comparison import IDLE_TIMEOUT_SECONDS, read_comparison
 
 
@@ -136,23 +136,20 @@ def settings(args, *, server=False):
         "workloads": ws,
         "tasks": {w: cfg["workloads"][w]["tasks"] for w in ws},
     }
+    if "simuhome" in ws:
+        docs = cfg["workloads"]["simuhome"].get("cluster_doc", False)
+        if type(docs) is not bool:
+            raise ConfigError("Require boolean simuhome.cluster_doc")
+        if docs and args.live:
+            cfg["base"]["simuhome_cluster_doc"] = True
     if "alfworld-visual" in ws:
         visual = cfg["workloads"]["alfworld-visual"]
-        cfg["base"]["alfworld_observation"] = dict(frames=1, history="native_text",
-                                                   environment_steps=ENVIRONMENT_STEPS)
-        relations = visual.get("use_gt_relations", False)
-        if type(relations) is not bool:
-            raise ConfigError("Require boolean use_gt_relations")
-        options = {}
-        if relations:
-            options["use_gt_relations"] = True
-        if "carrying_horizon" in visual:
-            angle = visual["carrying_horizon"]
-            if type(angle) is not int or angle not in range(-30, 61, 15):
-                raise ConfigError("carrying_horizon must be -30..60 in 15 degree increments")
-            options["carrying_horizon"] = angle
-        if options:
-            cfg["base"]["alfworld_oracle"] = options
+        if "use_gt_relations" in visual or "carrying_horizon" in visual:
+            raise ConfigError("Remove use_gt_relations and carrying_horizon for the upstream ALFWorld evaluation")
+        cfg["base"]["alfworld_observation"] = dict(
+            frames=1, history="native_text", environment_steps=ENVIRONMENT_STEPS,
+            config=EVAL_CONFIG, controller="oracle", load_receps=False,
+        )
     if "comparison_file" in exp:
         comparison = read_comparison(exp["comparison_file"])
         if any(key in comparison or key == "zeroclaw_context_window" for key in model):
@@ -279,8 +276,16 @@ def preview_summary(plan):
     summary["workloads"] = {}
     for name in plan["selection"]["workload"]:
         total = ready = 0
-        judge_tasks = {task for _, w, task in plan["cases"].values()
-                       if w == name and plan["scenes"][w + "/" + task]["judge"]}
+        tasks_in_scope = {task for _, w, task in plan["cases"].values() if w == name}
+        warnings = {}
+        if name == "simuhome" and not plan.get("simuhome_cluster_doc"):
+            warnings["SimuHome get_cluster_doc disabled (no embeddings access)"] = sorted(tasks_in_scope)
+        judge_tasks = 0
+        for task in sorted(tasks_in_scope):
+            scene = plan["scenes"][name + "/" + task]
+            judge_tasks += int(scene["judge"])
+            for message in scene.get("warnings", []):
+                warnings.setdefault(message, []).append(task)
         reasons = {}
         for workloads in plan["coverage"].values():
             stats = workloads[name]
@@ -298,7 +303,8 @@ def preview_summary(plan):
         if len(reasons) > 5:
             details.append(f"{len(reasons) - 5} more reasons")
         summary["workloads"][name] = dict(
-            total=total, ready=ready, blocked=total - ready, llm_judge_tasks=len(judge_tasks), reasons=details
+            total=total, ready=ready, blocked=total - ready, llm_judge_tasks=judge_tasks, reasons=details,
+            warnings=warnings,
         )
     return summary
 

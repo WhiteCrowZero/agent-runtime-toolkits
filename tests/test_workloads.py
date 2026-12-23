@@ -5,13 +5,65 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from agent_runtime_toolkits.remote.plan import plan, verify_plan
+from agent_runtime_toolkits.remote.plan import plan, preview_summary, verify_plan
 from agent_runtime_toolkits.remote.evidence import assess
 from agent_runtime_toolkits.remote.server import agent_trace
-from agent_runtime_toolkits.workloads import simuhome, tau2
+from agent_runtime_toolkits.workloads import alfworld, simuhome, tau2
 
 
 class Workloads(unittest.TestCase):
+    def test_official_thor_eval_config(self):
+        cfg = dict(controller=dict(type="oracle", load_receps=False),
+                   env=dict(task_types=[1, 2, 3, 4, 5, 6], goal_desc_human_anns_prob=0,
+                            thor=dict(screen_width=300, screen_height=300, smooth_nav=False)),
+                   general=dict(training_method="dagger", evaluate=dict(envs=["AlfredThorEnv"], controllers=["oracle"])),
+                   dagger=dict(training=dict(max_nb_steps_per_episode=50)))
+        alfworld.validate_eval_config(cfg)
+        cfg["env"]["thor"]["screen_width"] = 320
+        with self.assertRaises(RuntimeError):
+            alfworld.validate_eval_config(cfg)
+        cfg["env"]["thor"]["screen_width"] = 300
+        cfg["controller"]["load_receps"] = True
+        with self.assertRaises(RuntimeError):
+            alfworld.validate_eval_config(cfg)
+
+    def test_thor_preview_does_not_filter_or_modify_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "visual"
+            directory = root.parent / "data/alfworld/json_2.1.1/valid_unseen/task/episode"
+            directory.mkdir(parents=True)
+            (directory / "traj_data.json").write_text(json.dumps(dict(
+                task_type="pick_two_obj_and_place", pddl_params=dict(object_target="KeyChain"))))
+            state = directory / "initial_state.pddl"
+            state.write_text("(inReceptacle KeyChain_1 Desk_1) (:goal (inReceptacle KeyChain_2 Desk_1))")
+            row, = alfworld.catalog(root, "visual_eval", {}, preview=True)
+            self.assertEqual(len(row.pop("warnings")), 2)
+            self.assertIn("configs/eval_config.yaml", row["files"])
+            self.assertEqual([row], list(alfworld.catalog(root, "visual_eval", {})))
+            (directory / "game.tw-pddl").write_text('{"solvable":true}')
+            state.write_text("(inReceptacle KeyChain_1 Desk_1) (inReceptacle KeyChain_2 Desk_2)")
+            self.assertEqual(next(alfworld.catalog(root, "visual_eval", {}, preview=True))["warnings"], [])
+            (directory / "game.tw-pddl").write_text("invalid")
+            state.write_bytes(b"\xff")
+            row, = alfworld.catalog(root, "visual_eval", {}, preview=True)
+            self.assertEqual(len(row["warnings"]), 2)
+
+    def test_solo_ticket_advisory_never_changes_prompt_or_block_count(self):
+        task = dict(ticket="Restore service", evaluation_criteria=dict(
+            env_assertions=[dict(func_name="assert_data_refueling_amount")]))
+        warnings = tau2.ticket_warnings(task)
+        self.assertEqual(task["ticket"], "Restore service")
+        self.assertEqual(len(warnings), 1)
+        self.assertFalse(tau2.ticket_warnings(dict(task, ticket="Refuel 2.0 GB if needed")))
+        doc = plan(dict(
+            harnesses=["pi", "dsh"], workloads=["tau2-bench"], calibration=False, trials=2, seed=42,
+            tasks={"tau2-bench": ["one"]}, catalogs={"tau2-bench": dict(ids=["one"], requires=[], blocked=[])},
+            scenes={"tau2-bench/one": dict(missing=[], judge=False, warnings=warnings)},
+        ), {})
+        preview = preview_summary(doc)
+        self.assertEqual((preview["blocked"], preview["executable"]), (0, 4))
+        self.assertEqual(preview["workloads"]["tau2-bench"]["warnings"], {warnings[0]: ["one"]})
+
     def test_snapshot_discovers_non_contiguous_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -408,6 +408,8 @@ function scoreMatrix(rows) {
 }
 function overview() {
   const rows = filtered,
+    peakKey = peakMetric(batch.rows),
+    peakLabel = metrics[peakKey][0],
     n = rows.length,
     count = (f) => rows.filter(f).length,
     values = (k) => rows.map((r) => r[k]),
@@ -423,7 +425,7 @@ function overview() {
     ],
     ['平均运行耗时', mean('wall'), 's', 'P95　' + fmt(stats(values('wall'), 'p95')) + ' s', 'clock'],
     ['平均 CPU 时间', mean('cpu'), 's', '平均占用　' + mean('cores') + ' 核', 'cpu'],
-    ['最大内存峰值', fmt(stats(values('peak'), 'max')), 'MiB', '平均内存　' + mean('mem') + ' MiB', 'mem'],
+    ['内存' + peakLabel, fmt(stats(values(peakKey), 'max')), 'MiB', '平均内存　' + mean('mem') + ' MiB', 'mem'],
     [
       '模型请求',
       total('requests'),
@@ -524,7 +526,7 @@ function overview() {
       : empty('缺少有效数值'),
     options,
   )
-  const xy = rows.filter((r) => num(r.wall) && num(r.peak))
+  const xy = rows.filter((r) => num(r.wall) && num(r[peakKey]))
   const distribution = panel(
     '耗时与内存分布',
     xy.length
@@ -539,7 +541,7 @@ function overview() {
             },
             grid: { left: 55, top: 34, right: 54, bottom: 55 },
             xAxis: { ...axis, type: 'value', name: '耗时 s' },
-            yAxis: { ...axis, type: 'value', name: '峰值 MiB' },
+            yAxis: { ...axis, type: 'value', name: peakLabel + ' MiB' },
             tooltip: {
               formatter: (p) =>
                 rowName(batch.rows[p.value[2]]) +
@@ -554,13 +556,13 @@ function overview() {
               name: h,
               symbolSize: 12,
               itemStyle: { color: color(h), opacity: 0.85, borderColor: 'white', borderWidth: 1 },
-              data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r.peak, r.id]),
+              data: xy.filter((r) => r.harness === h).map((r) => [r.wall, r[peakKey], r.id]),
             })),
           },
           (p) => run(p.value[2]),
           233,
         )
-      : empty('没有同时具备耗时和内核峰值的记录'),
+      : empty('没有同时具备耗时和' + peakLabel + '的记录'),
     '<small>点击散点查看运行</small>',
   )
   const groups = Object.groupBy(rows, (r) => r.harness)
@@ -595,6 +597,7 @@ function overview() {
     pair(interactions, scores) +
     hint(
       '统计包含筛选范围内有记录的失败项，缺失值不参与计算。点击条形可筛选分组。' +
+        (peakKey === 'sampled' ? ' 内存卡片和散点图使用单题采样峰值，可能漏掉采样间隔内的尖峰。' : '') +
         (count((r) => r.missing) ? ' 部分请求缺少 Token 用量。' : ''),
     )
   )
@@ -608,7 +611,9 @@ const views = [
 function list(scores = false) {
   const s = state,
     rows = filtered,
-    columns = scores ? [] : views[s.columns].slice(1)
+    columns = scores ? [] : views[s.columns].slice(1).map((k) =>
+      s.columns === 0 && k === 'peak' ? peakMetric(batch.rows) : k,
+    )
   const sort = (k, t) => btn(t + (s.sort === k ? (s.desc ? ' ↓' : ' ↑') : ' ↕'), 'sort', k, 'sort')
   const head = [
     '',

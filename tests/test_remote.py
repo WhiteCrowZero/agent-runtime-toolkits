@@ -148,6 +148,38 @@ class RemotePlan(unittest.TestCase):
         self.assertNotIn(cfg["control_key"], json.dumps(doc))
         self.assertEqual(provider(cfg, Path("/does-not-exist")), (None, None))
 
+    def test_eval_profile_rejects_old_oracle_overrides(self):
+        cfg = settings(self.args, server=True)
+        observation = cfg["base"]["alfworld_observation"]
+        self.assertEqual(observation["config"], "configs/eval_config.yaml")
+        self.assertFalse(observation["load_receps"])
+        self.args.config.write_text(self.args.config.read_text().replace(
+            '[workloads.alfworld-visual]', '[workloads.alfworld-visual]\ncarrying_horizon = 45'))
+        with self.assertRaisesRegex(ConfigError, "carrying_horizon"):
+            settings(self.args, server=True)
+
+    def test_document_search_is_explicit_live_only_and_secret_free(self):
+        from agent_runtime_toolkits.remote.scenes import freeze
+
+        self.args.config.write_text(self.args.config.read_text().replace(
+            '[workloads.simuhome]', '[workloads.simuhome]\ncluster_doc = true'))
+        self.assertNotIn("simuhome_cluster_doc", settings(self.args, server=True)["base"])
+        self.args.model, self.args.live = "real", True
+        base = settings(self.args, server=True)["base"]
+        root = self.args.config.parent
+        index = root / "simuhome/data/vector_db/matter_index"
+        index.mkdir(parents=True)
+        for name in ("index.pkl", "index.faiss"):
+            (index / name).touch()
+        with patch("agent_runtime_toolkits.workloads.simuhome.catalog", return_value=[{"task": "a"}]), \
+             patch.dict(os.environ, {"SIMUHOME_EMBEDDINGS_API_KEY": ""}):
+            blocked = freeze(root, base, ["simuhome"], {})["catalogs"]["simuhome"]["blocked"]
+            self.assertTrue(any("SIMUHOME_EMBEDDINGS_API_KEY" in reason for reason in blocked))
+            os.environ["SIMUHOME_EMBEDDINGS_API_KEY"] = "secret-for-embeddings"
+            frozen = freeze(root, base, ["simuhome"], {})
+            self.assertTrue(frozen["scenes"]["simuhome/a"]["cluster_doc"])
+            self.assertNotIn("secret-for-embeddings", json.dumps(frozen))
+
     def test_seeded_dispatch(self):
         base = synthetic_catalog(settings(self.args, server=True)["base"])
         one = plan(dict(base, seed=42, trials=2), {})

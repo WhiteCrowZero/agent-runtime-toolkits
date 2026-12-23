@@ -60,6 +60,18 @@ async function test() {
   assert.equal(row.cores, 0.25)
   assert.equal(row.mem, 1)
   assert.equal(row.peak, null)
+  const resident = { lifecycle_mode: 'resident' }
+  const meter = { scope: { end: { 'memory.peak': 9 * 1048576 } } }
+  const seconds = [{ sampled_peak_bytes: 1048576 }]
+  context.summarize(resident, meter, seconds, [], [], [], [{ memory_bytes: 2 * 1048576 }])
+  assert.equal(resident.peak, null)
+  assert.equal(resident.sampled, 2)
+  const isolated = { lifecycle_mode: 'isolated' }
+  context.summarize(isolated, meter, seconds, [], [], [])
+  assert.equal(isolated.peak, 9)
+  assert.equal(isolated.sampled, 1)
+  assert.equal(context.peakMetric([isolated]), 'peak')
+  assert.equal(context.peakMetric([isolated, resident]), 'sampled')
   assert.equal(row.first, 4)
   assert.equal(row.tokens, null)
   assert.equal(row.missing, 1)
@@ -118,6 +130,12 @@ assert.deepEqual(
 )
 assert.match(ui.scoreNotes({ required_actions: [{ invoked: false, tool: '<device>' }] }), /&lt;device&gt;/)
 assert.equal(ui.scoreNotes({ targets_eval: [{ ok: true }] }), '')
+assert.match(ui.scoreNotes({ terminal: { won: false }, average_steps: 50 }, 'step_limit'), /50 步/)
+assert.equal(ui.scoreNotes({ terminal: { won: true } }), '')
+assert.match(ui.scoreNotes({
+  env_assertions: [{ met: false, env_assertion: { func_name: 'amount' } }],
+  action_checks: [{ action_match: false, action: { name: 'refuel', arguments: { gb: 2 } } }],
+}, '', [{ action: '{"name":"refuel","arguments":{"gb":1}}' }]), /amount.*refuel.*2.*轨迹.*1/)
 
 const media = {
   $: () => ({ replaceChildren() {} }),
