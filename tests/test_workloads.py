@@ -60,6 +60,7 @@ class Workloads(unittest.TestCase):
         scenes = {"new/" + uid: dict(missing=[], judge=False) for uid in ids}
         base = dict(
             workloads=["new"],
+            calibration=False,
             harnesses=["pi", "dsh"],
             tasks={"new": "all"},
             vision=True,

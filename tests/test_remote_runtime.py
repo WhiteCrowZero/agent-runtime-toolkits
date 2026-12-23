@@ -69,6 +69,11 @@ class TerminalTests(unittest.TestCase):
             data = tomllib.loads((root / ".zeroclaw/config.toml").read_text())
             self.assertEqual(data["providers"]["models"]["custom"]["edge"]["context_window"], 131072)
             self.assertEqual(data["runtime_profiles"]["edge"]["max_tool_iterations"], 999)
+            risk = data["risk_profiles"]["edge"]
+            self.assertNotIn("allowed_tools", risk)
+            self.assertEqual(risk["level"], "full")
+            self.assertEqual(risk["allowed_commands"], ["*"])
+            self.assertFalse(risk["block_high_risk_commands"])
             with patch("socket.socket") as sock:
                 sock.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 1234)
                 pico(root, root, cfg, {})
@@ -83,7 +88,8 @@ class TerminalTests(unittest.TestCase):
                                       tool_url="http://localhost"), {})
             data = json.loads((root / ".picoclaw/config.json").read_text())
             self.assertEqual(data["agents"]["defaults"]["provider"], "deepseek")
-            self.assertEqual(data["tools"]["mcp"]["max_inline_text_chars"], 65536)
+            self.assertEqual(set(data["tools"]), {"mcp"})
+            self.assertNotIn("max_inline_text_chars", data["tools"]["mcp"])
             model = data["model_list"][0]
             self.assertEqual(model["model"], "deepseek/deepseek-flash")
             self.assertEqual(model["api_base"], "http://localhost/v1")

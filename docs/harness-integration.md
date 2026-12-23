@@ -23,7 +23,9 @@ Pi、Oh My Pi 复用 SDK 进程，逐题创建和释放 AgentSession。OpenHands
 
 PicoClaw 通过网关访问模型时，DeepSeek 协议同时设置 `deepseek/` 模型前缀和 `agents.defaults.provider=deepseek`，确保流式工具轮回传 `reasoning_content`。模型地址仍为题目专属网关，其他协议沿用 OpenAI 兼容配置。
 
-Edge 的 PicoClaw 配置禁用文件访问，并将 `tools.mcp.max_inline_text_chars` 设为 65536 个字符，让常见的 SimuHome 全屋状态直接进入模型上下文。超过该值仍遵循原生转存策略，转存通知不计为原文反馈。和旧批次对比时留意长结果引起的输入量变化。
+六个 Harness 在 A 端使用原生本地工具。Pi 激活会话已注册的所有工具。Oh My Pi 允许自动批准，关闭把工具挂在 Bash 命令下的展示方式，使 MCP 和本地工具同时以独立名称出现。OpenHands 加载 SDK 默认工具集。DSH 保留平台 Shell，在 `sdk-minimal` 启用文件读写、编辑和图片读取。ZeroClaw 使用 `full`，允许全部命令并关闭高风险命令拦截。PicoClaw 沿用原生工具开关。
+
+PicoClaw 的 `tools.mcp.max_inline_text_chars` 由上游决定，当前安装版本默认 16,384 字符。长文本会转存，模型可调用 `read_file` 读取。后续请求中出现回执时再关联反馈。旧批次中曾禁用文件读取或覆盖上限为 65,536 字符。
 
 PicoClaw 驱动在当前会话的 `message.create` 或 `message.update` 中识别带 `usage` 或 `context_usage` 的非空最终回复，忽略思考、工具调用和占位消息。收到原生 `Error processing message:` 失败消息时以退出码 1 结束，无需等待用量字段或空闲超时。收到原生 `max_tool_iterations` 耗尽提示时以退出码 2 结束，按执行失败处理。健康检查等待上限为 60 秒。独立运行时驱动连续 600 秒没有非空文本消息会以 124 退出。远程实验统一使用模型和工具进展计时，见部署与运行指南。
 
@@ -36,7 +38,7 @@ DSH 使用 `sdk-minimal`。SDK 显式传入 `reasoningEffort`，临时模型配�
 在 [workloads](../src/agent_runtime_toolkits/workloads/) 实现适配器并登记 REGISTRY。catalog 只枚举任务，原生依赖延迟到独立 worker 中导入。Session 公开 prompt、description、step 和 finalize。通用 workload 工具的 action 为字符串，视觉任务使用命令，其余适配器使用包含 name 和 arguments 的 JSON。不得把隐藏答案、用户侧指令或专家动作放入提示。
 
 
-A 的 [启动器](../src/agent_runtime_toolkits/remote/client.py) 只读取 Harness 及运行所需工具。B 独立加载 Workload。两者使用不同的临时 HOME 和最小环境。网关保留模型实际看到的工具定义。新增适配器必须在客户端初始化时限制外部操作，并记录仍可见的原生工具。
+A 的 [启动器](../src/agent_runtime_toolkits/remote/client.py) 只读取 Harness 及运行所需工具。B 独立加载 Workload。两者使用不同的临时 HOME 和最小环境。网关保留模型实际看到的工具定义。新增适配器保留框架本地工具，业务动作仍通过当前任务的 MCP 入口执行。
 
 第一阶段由 Gateway 记录模型请求、响应、耗时和用量，结合 Workload 回执关联工具调用与反馈。A 端保留整体资源采样。SDK 仅用于运行 Harness，不订阅内部事件、不包装方法、不解析会话或运行日志。OpenHands 丢弃流式增量以保持流式调用。上下文压缩事件、GC、内存分配和函数级分析留待后续阶段。
 
@@ -46,7 +48,7 @@ A 的 [启动器](../src/agent_runtime_toolkits/remote/client.py) 只读取 Harn
 
 [公共配置](../configs/controlled.toml)的窗口及输出上限分别写入 Pi 和 Oh My Pi 模型、DSH provider 模型、OpenHands LLM、ZeroClaw 自定义 provider 和 PicoClaw Agent defaults。OpenHands 的 `max_iteration_per_run`、ZeroClaw 的 `runtime_profiles.edge.max_tool_iterations` 和 PicoClaw 的 `agents.defaults.max_tool_iterations` 使用同一设置，默认 999。六者另在 Gateway 统一按逻辑决策轮数限制，Pi、Oh My Pi 和 DSH 无需修改上游主循环。原生防循环、环境结束和主动回答均可更早终止。
 
-Gateway 统一输出上限、温度、top_p、推理和流式用量选项，清除不同 SDK 注入的采样及缓存路由覆盖。仅向模型提供当前 workload 工具和原生 finish（如有），保留原生名称与定义。用户模拟器和离线评分器仍走原生协议。
+Gateway 统一输出上限、温度、top_p、推理和流式用量选项，清除不同 SDK 注入的采样及缓存路由覆盖。保留 Harness 提交的工具列表及 `tool_choice`。用户模拟器和离线评分器仍走原生协议。
 
 ZeroClaw 原生 MCP 客户端截短长描述后，Gateway 在发送前用当前会话的完整工具定义恢复 `edge__workload` 描述，保留来源标签。归档记录恢复后的模型输入。
 

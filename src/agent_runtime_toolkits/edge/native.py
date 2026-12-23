@@ -32,10 +32,11 @@ def dsh(source, home, cfg, env):
         provider["models"][0].update(contextWindow=budget["context_window"], maxTokens=budget["max_output_tokens"])
     if cfg.get("image") or cfg.get("current_frame"):
         provider["models"][0]["input"] = ["text", "image"]
-    # Keep the native session, agent loop and compaction. Only expose the lab MCP endpoint.
-    profile = [dict(id=plugin, disabled=True) for plugin in (
-        "llm-deepseek", "tool-fs", "persistent-bash", "persistent-pwsh", "terminal-bash", "terminal-pwsh", "pty",
-    )]
+    # sdk-minimal mounts the platform shell but opts out of text file tools.
+    profile = [
+        dict(id="llm-deepseek", disabled=True),
+        dict(id="tool-fs", config=dict(read=True, readImage=True, write=True, edit=True)),
+    ]
     profile.append(dict(insert=[
         dict(id="llm-pi-ai", name="@deepseek-ai/dsh-llm-pi-ai", config=dict(providers=dict(edge=provider))),
         dict(id="edge-tools", name="@deepseek-ai/dsh-mcp-client",
@@ -80,8 +81,9 @@ max_tool_iterations = {budget.get("max_tool_iterations", CLAW_TOOL_ITERATIONS)}
 enabled = true
 
 [risk_profiles.edge]
-allowed_tools = ["edge__workload"]
-auto_approve = ["edge__workload"]
+level = "full"
+allowed_commands = ["*"]
+block_high_risk_commands = false
 
 [[mcp.servers]]
 name = "edge"
@@ -117,20 +119,12 @@ def pico(source, home, cfg, env):
                     agents=dict(defaults=dict(model_name="edge", provider=protocol,
                                               max_tool_iterations=CLAW_TOOL_ITERATIONS, workspace=str(home / "workspace"))),
                     gateway=dict(host="127.0.0.1", port=port), heartbeat=dict(enabled=False),
-                    tools=dict(exec=dict(enabled=False), mcp=dict(enabled=True, servers=dict(edge=server))))
+                    tools=dict(mcp=dict(enabled=True, servers=dict(edge=server))))
     if budget := cfg.get("comparison"):
         settings["agents"]["defaults"].update(
             max_tokens=budget["max_output_tokens"], context_window=budget["context_window"],
             max_tool_iterations=budget["max_tool_iterations"], temperature=budget["temperature"],
         )
-    if "tool_url" in cfg:
-        # The edge profile disables file access. Keep large SimuHome results
-        # inline so the model receives the observation and its receipt.
-        settings["tools"]["mcp"]["max_inline_text_chars"] = 65536
-        for name in ("append_file", "cron", "edit_file", "find_skills", "install_skill", "list_dir",
-                     "load_image", "message", "read_file", "send_file", "spawn", "subagent",
-                     "web", "web_fetch", "write_file"):
-            settings["tools"][name] = dict(enabled=False)
     (config / "config.json").write_text(json.dumps(settings))
     (home / "client.json").write_text(json.dumps(dict(token=token, port=port, prompt=cfg["prompt"], image=cfg.get("image"))))
     return [source / "build/picoclaw-linux-amd64", "gateway", "--host", "127.0.0.1"]

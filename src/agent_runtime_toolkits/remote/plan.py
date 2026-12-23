@@ -120,6 +120,7 @@ def settings(args, *, server=False):
         "layout_version": 7,
         "protocol_version": 2,
         "sampler": "native_c",
+        "local_tools": "native",
         "network_scope": "application_and_host",
         "trajectory": "redacted",
         "shader_cache": bool(cfg["deployment"]["server"].get("shader_cache")),

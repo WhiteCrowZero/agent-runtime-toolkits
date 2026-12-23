@@ -116,15 +116,6 @@ def normalize(body, plan):
     for key in GENERATION_KEYS:
         body.pop(key, None)
     body.update(generation(plan))
-    if body.get("tools"):
-        # Keep native finish semantics but hide unrelated discovery and reaction tools.
-        body["tools"] = [tool for tool in body["tools"]
-                         if tool.get("function", {}).get("name", "").lower().endswith("workload")
-                         or tool.get("function", {}).get("name") == "finish"]
-        if body["tools"]:
-            body["tool_choice"] = "auto"
-        else:
-            raise ConfigError("No benchmark tools found in the request")
     if body.get("stream"):
         body["stream_options"] = {"include_usage": True}
 

@@ -55,12 +55,15 @@ async function pi() {
     });
     const resourceLoader = new sdk.DefaultResourceLoader({
         cwd: home, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager,
-        noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+        noPromptTemplates: true, noThemes: true, noContextFiles: true,
     });
     await resourceLoader.reload();
-    return sdk.createAgentSession({cwd: home, modelRuntime, model, resourceLoader, settingsManager,
+    const result = await sdk.createAgentSession({cwd: home, modelRuntime, model, resourceLoader, settingsManager,
         sessionManager: sdk.SessionManager.inMemory(),
-        tools: ["workload"], customTools: [workload]});
+        customTools: [workload]});
+    // Pi registers additional built-ins (grep, find, ls) as inactive by default.
+    result.session.setActiveToolsByName(result.session.getAllTools().map(tool => tool.name));
+    return result;
 }
 
 async function omp(manager) {
@@ -73,7 +76,11 @@ async function omp(manager) {
     phase = "missing_workload";
     if (!workload) throw new Error("Missing MCP workload tool");
     phase = "session_setup";
-    const settings = sdk.Settings.isolated({"compaction.enabled": true, "retry.maxRetries": 0});
+    // Keep workload callable by name alongside Bash. The default command
+    // transport otherwise mounts MCP tools inside Bash and hides their schemas.
+    const settings = sdk.Settings.isolated({
+        "compaction.enabled": true, "retry.maxRetries": 0, "tools.commands": false,
+    });
     const authStorage = await sdk.discoverAuthStorage();
     const modelRegistry = new sdk.ModelRegistry(authStorage);
     const template = modelRegistry.find("openai", "gpt-4o");
@@ -86,8 +93,7 @@ async function omp(manager) {
             allowsSyntheticReasoningContentForToolCalls: false, filterReasoningHistory: false};
     }
     return sdk.createAgentSession({cwd: home, model, authStorage, modelRegistry, settings,
-        skipPythonPreflight: true, disableExtensionDiscovery: true, restrictToolNames: true,
-        toolNames: [workload.name], allowRestrictedCustomTools: true, customTools: [workload]});
+        autoApprove: true, customTools: [workload]});
 }
 
 sdk = await import(resolve("packages/coding-agent/src/index.ts"));

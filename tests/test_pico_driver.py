@@ -18,14 +18,14 @@ globalThis.setTimeout = (callback, ms) => {
 globalThis.clearTimeout = timer => { timer.callback = () => {}; };
 globalThis.fetch = async () => ({ok: true});
 globalThis.WebSocket = class {
-    constructor() { globalThis.socket = this; }
-    send() {}
+    constructor() { queueMicrotask(() => this.onopen()); }
+    send() {
+        for (const data of JSON.parse(process.argv[2])) this.onmessage({data: JSON.stringify(data)});
+        timers.get(600000).callback();
+        process.exit(99);
+    }
 };
 await import(process.argv[1]);
-socket.onopen();
-for (const data of JSON.parse(process.argv[2])) socket.onmessage({data: JSON.stringify(data)});
-timers.get(600000).callback();
-process.exit(99);
 """
 
 

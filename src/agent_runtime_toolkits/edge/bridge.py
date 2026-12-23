@@ -8,6 +8,7 @@ from pathlib import Path
 from openhands.sdk import Agent, Conversation, LLM
 from openhands.sdk.context.condenser import LLMSummarizingCondenser
 from openhands.sdk.llm import ImageContent, Message, TextContent
+from openhands.tools.preset.default import get_default_tools
 
 
 def mark(event):
@@ -34,7 +35,8 @@ def openhands(config):
         capability_overrides=capabilities, **options,
     )
     server = dict(transport="streamable-http", url=config.get("tool_url", config["url"]) + "/mcp")
-    agent = Agent(llm=llm, tools=[], mcp_config={"edge": server}, condenser=LLMSummarizingCondenser(llm=llm))
+    agent = Agent(llm=llm, tools=get_default_tools(), mcp_config={"edge": server},
+                  condenser=LLMSummarizingCondenser(llm=llm))
     # Without a consumer this SDK disables streaming. Discard deltas immediately.
     try:
         conversation = Conversation(agent=agent, workspace=home, visualizer=None, token_callbacks=[lambda _: None], **limits)

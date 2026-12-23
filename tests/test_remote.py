@@ -143,6 +143,7 @@ class RemotePlan(unittest.TestCase):
         doc = plan(synthetic_catalog(cfg["base"], ["A/001", "中文"]), {})
         self.assertEqual(cfg["base"]["workloads"], ["simuhome", "tau2-bench", "alfworld-visual"])
         self.assertEqual(cfg["base"]["task_sets"]["tau2-bench"], "telecom_solo_base")
+        self.assertEqual(doc["local_tools"], "native")
         self.assertEqual(len(set(map(tuple, doc["cases"].values()))), 36)
         self.assertNotIn(cfg["control_key"], json.dumps(doc))
         self.assertEqual(provider(cfg, Path("/does-not-exist")), (None, None))
@@ -554,6 +555,22 @@ class Controls(unittest.TestCase):
             for paths in ([a, b, a, b], [a, d], [a, b, c, d], [b, a]):
                 with self.subTest(paths=paths), self.assertRaises(ConfigError):
                     pairs(paths)
+
+    def test_picoclaw_artifact_receipt_can_arrive_after_local_read(self):
+        from agent_runtime_toolkits.remote.evidence import feedback_kind
+
+        tool = dict(start_ns=2, end_ns=3, native_id=None, action="state", receipt="receipt-1")
+        reqs = [
+            dict(start_ns=1, request_id="mcp", ok=True, feedback=[],
+                 calls=[dict(id="one", name="mcp_edge_workload", arguments='{"action":"state"}')]),
+            dict(start_ns=4, request_id="read", ok=True, feedback=[],
+                 calls=[dict(id="two", name="read_file", arguments='{"path":"state.txt"}')]),
+            dict(start_ns=5, request_id="answer", ok=True, feedback=["receipt-1"],
+                 input=dict(messages=[dict(role="tool", tool_call_id="two", content="receipt-1")])),
+        ]
+        chain(reqs, [tool])
+        self.assertEqual((tool["tool_call_id"], tool["feedback_request"]), ("one", "answer"))
+        self.assertEqual(feedback_kind(tool, reqs, "picoclaw"), "linked")
 
     def test_preserve_native_artifact_notice(self):
         from agent_runtime_toolkits.remote.evidence import feedback_kind

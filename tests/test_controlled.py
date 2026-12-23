@@ -45,11 +45,17 @@ class Controlled(unittest.TestCase):
         self.assertEqual(body["max_tokens"], self.cfg["max_output_tokens"])
         self.assertEqual(body["temperature"], self.cfg["temperature"])
         self.assertEqual(body["thinking"], {"type": "enabled"})
-        self.assertEqual(len(body["tools"]), 1)
+        self.assertEqual([t["function"]["name"] for t in body["tools"]], ["reaction", "workload"])
         normalize(body, dict(self.plan, provider_protocol="openai"))
         self.assertNotIn("max_tokens", body)
         self.assertNotIn("thinking", body)
         self.assertEqual(body["max_completion_tokens"], self.cfg["max_output_tokens"])
+
+    def test_local_only_request_preserves_native_tool_choice(self):
+        body = dict(tools=[dict(function=dict(name="read_file"))], tool_choice="required")
+        normalize(body, self.plan)
+        self.assertEqual(body["tools"], [dict(function=dict(name="read_file"))])
+        self.assertEqual(body["tool_choice"], "required")
 
     def test_only_latest_observation(self):
         history = [dict(role="user", content="goal"), dict(role="assistant", content="look"),

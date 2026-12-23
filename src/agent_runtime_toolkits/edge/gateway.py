@@ -152,11 +152,7 @@ class Gateway(ThreadingHTTPServer):
             raise ValueError("Non-streaming request blocked")
         if self.pending:
             raise ValueError("Undispatched tool calls before next request")
-        # Suppress ambient shell/filesystem tools from general purpose agents.
-        allowed = {t["function"]["name"] for t in request.get("tools", [])
-                   if t["function"]["name"].lower().endswith("workload") or t["function"]["name"] == "finish"}
-        if "tools" in request:
-            request["tools"] = [t for t in request["tools"] if t["function"]["name"] in allowed]
+        allowed = {t["function"]["name"] for t in request.get("tools", [])}
         self.finished = False
         self.turns += 1
         turn_start = time.monotonic_ns()
@@ -236,7 +232,8 @@ class Gateway(ThreadingHTTPServer):
                     raise ConnectionError("Incomplete model response")
                 if any(c["name"] not in allowed or not c["id"] for c in calls.values()):
                     raise ValueError("Incomplete streamed tool call")
-                self.pending = [c["id"] for c in calls.values() if c["name"] != "finish"]
+                # Local tools execute inside the Harness and never reach the MCP worker.
+                self.pending = [c["id"] for c in calls.values() if c["name"].lower().endswith("workload")]
                 if len(set(self.pending)) != len(self.pending):
                     raise ValueError("Duplicate streamed tool ID")
                 if self.model and not self._charge(row) and self.budget:

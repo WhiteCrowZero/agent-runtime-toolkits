@@ -72,7 +72,7 @@ class StreamingBridge(unittest.TestCase):
         self.assertEqual(len(first), 3)
         self.assertEqual(sleep.call_count, 2)
         self.assertEqual(upstream.call_count, 3)
-        self.assertEqual(len(upstream.call_args.args[2]["tools"]), 1)
+        self.assertEqual(upstream.call_args.args[2]["tools"], request()["tools"])
         data = self.g.tool(dict(action="get_rooms"))
         req = request()
         req["messages"].append(dict(role="tool", content=json.dumps(data)))
@@ -128,6 +128,14 @@ class StreamingBridge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already dispatched"):
             self.g.tool(dict(action="get_rooms"))
         self.assertEqual(self.g.worker.stdin.getvalue(), b'"get_rooms"\n')
+
+    @patch.object(gateway, "upstream")
+    def test_local_tool_needs_no_workload_dispatch(self, upstream):
+        call = dict(id="local", function=dict(name="shell", arguments="{}"))
+        upstream.return_value = [dict(choices=[dict(delta=dict(tool_calls=[call]), finish_reason="tool_calls")])]
+        list(self.g.stream(request()))
+        self.assertEqual(self.g.pending, [])
+        self.assertEqual(self.g.worker.stdin.getvalue(), b"")
 
     @patch.object(gateway, "upstream")
     def test_split_tool_id_and_name(self, upstream):
@@ -192,8 +200,9 @@ class MatrixIntegrity(unittest.TestCase):
         cmd = runner.harness("dsh", self.path, self.path, {"model": "test", "url": "http://localhost"}, {})
         self.assertEqual(cmd[-1], "sdk-minimal")
         patch = json.loads((self.path / "profile.yml").read_text())
-        self.assertTrue({"persistent-bash", "persistent-pwsh", "tool-fs"} <=
-                        {row["id"] for row in patch if row.get("disabled")})
+        self.assertEqual({row["id"] for row in patch if row.get("disabled")}, {"llm-deepseek"})
+        fs = next(row["config"] for row in patch if row.get("id") == "tool-fs")
+        self.assertEqual(fs, dict(read=True, readImage=True, write=True, edit=True))
         self.assertEqual({row["id"] for row in patch[-1]["insert"]}, {"llm-pi-ai", "edge-tools"})
         self.assertEqual(json.loads((self.path / "bridge.json").read_text())["dsh"]["reasoning_effort"], "high")
         for protocol, dialect in (("deepseek", "deepseek"), ("bigmodel", "zai"), ("openai", "openai")):

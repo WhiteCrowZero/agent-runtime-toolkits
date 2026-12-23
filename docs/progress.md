@@ -1,5 +1,13 @@
 # 实施进度和验证记录
 
+## 2026-12-23 · 原生本地工具和 PicoClaw 转存回读
+
+六个 Harness 放开原生本地工具，PicoClaw 恢复上游内联上限。两端需同步工具集代码，重启服务并另开批次。见[接入指南](harness-integration.md)。
+
+- 本地临时 `local_http` 清单和定制固定 SSE 在 SimuHome 的 `qt3_feasible_seed_1` 验证了六个 Harness 的 Shell 写入、原生读文件与 Workload 调用。PicoClaw 的 `get_home_state` 返回 30,207 字符，转存后按固定指令执行 `read_file`，后续模型输入中的观测与回执均与 Workload 记录一致。另一次连续重复字符测试触发了 PicoClaw 原生大段类 Base64 内容过滤，回读可能仍被省略。
+- `art edge-report --details` 复核最后一批，6 项执行完成，6 项归档有效。使用 `--diagnostic-root-pid`，未做正式 cgroup 测量、评分或真实模型实验。固定调用无法验证模型能否主动回读。
+- `ART_REMOTE_HTTP_TEST=1 .venv/bin/python -m unittest discover -s tests` 共 197 项，191 项通过、6 项跳过。虚拟机仅只读检查，未部署。
+
 ## 2026-12-22 · τ² Telecom Solo 本地接入与验证
 
 `tau2-bench` 切换到英文 `telecom_solo_base`，选用 114 道工单。由外部 Harness 操作原生 Solo 工具，离线严格回放环境断言和动作检查，无用户模型和 Judge。详见[选题范围](experiment-method.md)和[运行命令](edge-matrix.md#单独运行-τ²-telecom-solo)。
