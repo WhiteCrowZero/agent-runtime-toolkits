@@ -4,6 +4,36 @@
 
 默认每题独立启动，显式 `--lifecycle resident` 才复用进程。执行上限 `--timeout` 取 (0, 900] 秒，默认 900，仅从提交算到执行结束。启动、退出、在线结算分别限 180、30、600 秒。新版使用新输出名，旧归档可复核。
 
+### 真实模型 Smoke（54 项）
+
+[smoke-live-54.toml](../configs/smoke-live-54.toml) 默认选用 real，沿用 controlled.toml、seed 42、每题一次、独立启动和完整采集。六个 Harness 各跑九题，包含 SimuHome QT2、QT3、QT4-1，τ² 移动数据、彩信、服务故障，以及 ALFWorld 看物体、放置、加热。QT4 在这里显式选入，用于验证执行超时保护。该批次单独归档，不计入正式实验。
+
+从对应的仓库根目录分别启动。B 端按 .env 配置，先启动服务并保持运行。
+
+```bash
+xvfb-run -a .venv/bin/art serve --config configs/smoke-live-54.toml --model real --live
+```
+
+Windows PowerShell 启动转发，已有相同转发时复用。
+
+```powershell
+python.exe scripts/vm_host_relay.py configs/smoke-live-54.toml --bind 192.168.136.1 --peer 192.168.136.141
+```
+
+VM 上预检只读计划。第二条命令才派发付费任务，同名续跑保持原参数。
+
+```bash
+sh scripts/vm_edge.sh --config configs/smoke-live-54.toml --model real --live --plan-only
+sh scripts/vm_edge.sh --config configs/smoke-live-54.toml --model real --live --lifecycle isolated --timeout 900
+```
+
+B 端检查执行和采集结果。按需执行 evaluate，模型判分可能计费。
+
+```bash
+.venv/bin/art edge-report runs/server-smoke-live/smoke-live-54 --require-grid --require-cgroup --details
+.venv/bin/art evaluate runs/server-smoke-live/smoke-live-54 --missing-only --aggregate
+```
+
 ### SimuHome 分批运行
 
 默认 `tasks = "all"` 跳过 SimuHome 的 QT4。QT4 使用独立清单显式列出任务 ID。两端切换清单后重启 B 端服务，每份清单使用独立输出名。真实模式两端都加 `--model real --live`。
