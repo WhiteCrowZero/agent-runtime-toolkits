@@ -31,7 +31,7 @@ mkdir -p .runtime
 
 - A 的 `deployment.edge.harness_root` 下准备六个外部项目。检查 `node -v`，本次使用 Node 24。另需 C 编译器、Linux procfs、cgroup v2。具体入口见[接入指南](harness-integration.md)。
 - B 的 `deployment.server.workload_root` 下准备所选的外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。B 端首次领取视觉任务时启动 Worker 和 Unity，之后保留进程与渲染缓存。每题重新构建 Thor 包装层、专家、控制器及评分状态，按原生轨迹重置场景。初始化或工具发生致命异常、未完成结算时丢弃 Worker。归档的 simulator 记录复用状态、Worker PID 和准备时间。
-- 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["qt3_feasible_seed_1"]`。命令行只能进一步缩小范围。A 不读取题库。B 按请求枚举所选 Workload。
+- 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["qt3_feasible_seed_1"]`。命令行只能进一步缩小范围。SimuHome 的 `all` 排除 QT4，另用[独立清单](remote-config.md#simuhome-分批运行)显式选择。A 不读取题库。B 按请求枚举所选 Workload。
 - `vm_host` 表示 VM 与宿主机。A 拒绝本机、回环和通配地址。`local_http` 供同机独立端口调试。仅受控网络显式开启 `allow_http`。HTTPS 需在 B 前配置 TLS 终止和客户端信任，禁用流缓冲及路径日志。授权路由仅在对应任务有效。
 - 默认 A 请求 systemd 用户委派。也可指定 `ART_CGROUP_PARENT` 为可写的现有委派父组，预先开启 cpu、memory、pids，完整 I/O 需要 io。缺 io 时记录降级。若用户树没有 io，可在管理员授权下使用下文的临时系统服务。WSL 无委派时仅允许 `local_http` 固定模式显式传 `--diagnostic-root-pid` 做功能诊断，v7 此时没有组采样，复核不能通过 `--require-cgroup`。
 
@@ -178,9 +178,11 @@ B 端可在评分前后查看清单。下例从一个已有批次中抽查 10 �
 
 Gateway 和离线 Judge 默认直连，不读取主机代理环境变量。系统级全局路由仍生效。传输失败时，Agent 和 Judge 每个模型请求均最多尝试 3 次（含首次）。每次 Workload 初始化最多等待 145 秒。超时后服务端终止对应子进程，初始化失败时跳过评分输入收集并清理会话，A 端可继续领取下一题。该限制独立于 Harness 的 `--timeout`。
 
-B 端创建会话的 HTTP 超时为 165 秒，A 端领取任务等待 180 秒。并发控制请求等锁超过 1 秒会收到 HTTP 409。请保留正在运行的客户端，避免重复启动同一实验。
+B 端创建会话的 HTTP 超时为 165 秒，A 端领取任务等待 180 秒。普通并发控制请求等锁超过 1 秒会收到 HTTP 409。同一 run_id 正在结算时，重复 PUT 等待首次归档的确认。仅上传遇到网络异常或控制锁繁忙的 409 时重试，含首次最多三次，未确认时保留暂存。请保留正在运行的客户端，避免重复启动同一实验。
 
 ### 空转保护与 ALFWorld 单题配置
+
+任务结束后，SimuHome QT4 在线结算最多等待 3,600 秒，其他结算为 600 秒。内部取结果多留 30 秒，清理限 30 秒，另留 60 秒归档。A 等待上传确认的上限分别为 3,720 秒和 720 秒。模拟器 tick 间隔不变。
 
 远程六个 Harness 默认连续 600 秒没有模型请求、有效响应数据或工具执行进展时终止。A 在可能超时时向 B 查询剩余时间，查询本身不续期。B 额外保留 60 秒接收归档。校准等待单独扣除。默认不限制整题时长，显式 `--timeout` 仍生效。
 

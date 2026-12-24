@@ -809,6 +809,35 @@ class RemoteIntegration(unittest.TestCase):
         self.control("/v1/runs/" + item["run_id"] + "/evidence", "PUT",
                      dict(run_id=item["run_id"], error="interrupted"))
 
+    def test_upload_retry_during_finalization_returns_same_ack(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from agent_runtime_toolkits.remote.client import upload
+
+        batch = self.control("/v1/batches/continue", body=self.body)
+        route = "/v1/batches/" + batch["session_id"] + "/next"
+        item = self.control(route)
+        uid = item["run_id"]
+        started = threading.Event()
+
+        def slow_finalize(**kwargs):
+            started.set()
+            threading.Event().wait(1.4)
+            return {"data": {}}
+
+        self.worker.exchange.side_effect = slow_finalize
+        evidence = dict(run_id=uid, error="test")
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(self.control, f"/v1/runs/{uid}/evidence", "PUT", evidence)
+            self.assertTrue(started.wait(3))
+            upload(dict(id=uid, folder=folder, key=self.key, url=self.host.local("control"),
+                        upload_timeout_s=item["upload_timeout_s"]), evidence)
+            self.assertEqual(self.host.history, [first.result()])
+        self.assertFalse(folder.exists())
+        self.worker.exchange.assert_called_once()
+        self.assertTrue(self.control(route)["complete"])
+
     def test_auth_preview_and_idempotent_upload(self):
         from agent_runtime_toolkits.remote.plan import request
         from agent_runtime_toolkits.remote.evidence import report

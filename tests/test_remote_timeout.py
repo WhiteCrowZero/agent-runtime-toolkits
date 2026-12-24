@@ -10,6 +10,34 @@ from agent_runtime_toolkits.remote.server import Run, Handler
 
 
 class RemoteTimeoutTests(unittest.TestCase):
+    def test_qt4_has_a_separate_finalize_budget(self):
+        from agent_runtime_toolkits.remote.plan import finalize_seconds, IDLE_TIMEOUT_SECONDS
+        self.assertEqual(finalize_seconds("simuhome", dict(online=True, split="qt2/feasible")),
+                         IDLE_TIMEOUT_SECONDS)
+        for kind in ("qt4-1", "qt4-2", "qt4-3"):
+            self.assertEqual(finalize_seconds("simuhome", dict(online=True, split=kind + "/feasible")), 3600)
+
+    @patch("agent_runtime_toolkits.remote.client.time.sleep")
+    def test_busy_upload_is_bounded_and_preserves_spool(self, sleep):
+        import tempfile
+        from pathlib import Path
+        from agent_runtime_toolkits.remote.client import upload
+        from agent_runtime_toolkits.remote.plan import CONTROL_BUSY, ConfigError, encode
+        with tempfile.TemporaryDirectory() as folder, patch("http.client.HTTPConnection") as conn:
+            state = dict(id="one", folder=folder, url="http://local", key="key", upload_timeout_s=3720)
+            response = conn.return_value.getresponse.return_value
+            response.status = 409
+            response.read.return_value = encode(CONTROL_BUSY)
+            with self.assertRaisesRegex(ConfigError, "--upload-only"):
+                upload(state, {"run_id": "one"})
+            self.assertEqual(conn.call_count, 3)
+            self.assertEqual(conn.call_args.kwargs["timeout"], 3720)
+            self.assertTrue((Path(folder) / "pending.json").is_file())
+            response.read.return_value = b'{"error":"Other conflict"}'
+            with self.assertRaisesRegex(ConfigError, "Other conflict"):
+                upload(state, {"run_id": "one"})
+            self.assertEqual(conn.call_count, 4)
+
     @patch("urllib.request.getproxies", return_value={"https": "http://localhost:8123"})
     def test_model_ignores_proxy_environment(self, proxies):
         model = SimpleNamespace(base_url="https://model.example/v1")

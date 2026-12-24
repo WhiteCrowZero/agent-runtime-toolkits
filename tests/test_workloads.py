@@ -12,6 +12,21 @@ from agent_runtime_toolkits.workloads import alfworld, simuhome, tau2
 
 
 class Workloads(unittest.TestCase):
+    def test_all_skips_qt4_but_explicit_ids_still_work(self):
+        from agent_runtime_toolkits.remote.scenes import freeze
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "simuhome/data/benchmark"
+            folder.mkdir(parents=True)
+            for qt in ("qt2", "qt4-1", "qt4-2", "qt4-3"):
+                episode = dict(meta=dict(seed=2, query_type=qt, case="feasible"),
+                               initial_home_config={"base_time": "x"}, query="q", eval={"goals": []})
+                (folder / (qt + ".json")).write_text(json.dumps(episode))
+            for selection, expected in (("all", ["qt2"]), (["all"], ["qt2"]), (["qt4-2"], ["qt4-2"])):
+                base = dict(task_sets={"simuhome": "snapshot"}, tasks={"simuhome": selection})
+                doc = freeze(root, base, ["simuhome"], {})
+                self.assertEqual(doc["catalogs"]["simuhome"]["ids"], expected)
+
     def test_official_thor_eval_config(self):
         cfg = dict(controller=dict(type="oracle", load_receps=False),
                    env=dict(task_types=[1, 2, 3, 4, 5, 6], goal_desc_human_anns_prob=0,

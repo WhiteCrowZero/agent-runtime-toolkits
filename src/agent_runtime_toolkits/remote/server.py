@@ -24,7 +24,10 @@ from .display import progress_line
 from .evidence import seal
 from .resume import restore
 from .evaluation import publish_online
-from .plan import IDLE_TIMEOUT_SECONDS, node, plan, preview_summary, provider, request, settings, selected
+from .plan import (
+    CLEANUP_SECONDS, CONTROL_BUSY, IDLE_TIMEOUT_SECONDS, RESULT_GRACE_SECONDS, UPLOAD_GRACE_SECONDS,
+    finalize_seconds, node, plan, preview_summary, provider, request, settings, selected,
+)
 from .scenes import Worker, freeze
 
 
@@ -48,6 +51,7 @@ class Run:
         self.final = {"error": "session result unavailable"}
         self.session_url = host.local(self.w) + "/v1/sessions"
         self.scene = self.plan["scenes"][f"{self.w}/{self.n}"]
+        self.upload_timeout = finalize_seconds(self.w, self.scene) + UPLOAD_GRACE_SECONDS
 
     def idle_remaining(self):
         return max(0, IDLE_TIMEOUT_SECONDS - (time.monotonic() - self.last_progress))
@@ -111,7 +115,7 @@ class Run:
             self.connection.close()
         url = self.session_url + "/" + self.id
         if self.failure and self.failure.startswith("initialization:"):
-            # No episode to finalize. Never queue two 180 s RPCs behind a stuck open.
+            # No episode to finalize. Keep cleanup within the dispatch deadline.
             try:
                 request(url, "DELETE", key=self.host.service_key, timeout=5)
             except (ConfigError, OSError):
@@ -119,10 +123,13 @@ class Run:
             return
         try:
             trace = agent_trace(self.requests)
-            result = request(url + "/result", "POST", trace, self.host.service_key)
+            timeout = finalize_seconds(self.w, self.scene) + RESULT_GRACE_SECONDS
+            result = request(url + "/result", "POST", trace, self.host.service_key, timeout=timeout)
             self.tools = result["tools"]
             self.network.extend(result["network"])
             self.final = result["final"]
+            if result.get("worker_failed"):
+                self.failure = self.failure or "session_result"
             if (self.w == "tau2-bench" and not self.plan["calibration"] and not self.termination_reason
                     and self.requests and self.requests[-1].get("ok")):
                 self.failure = self.failure or "agent_exit"
@@ -136,7 +143,7 @@ class Run:
             self.failure = self.failure or "session_result"
         finally:
             try:
-                request(url, "DELETE", key=self.host.service_key)
+                request(url, "DELETE", key=self.host.service_key, timeout=CLEANUP_SECONDS)
             except (ConfigError, OSError):
                 self.failure = self.failure or "session_cleanup"
         for row in self.requests:
@@ -454,7 +461,7 @@ class Host:
                                     workload=self.plan["cases"][case][1])
                     self.run = Run(self, case)
                     try:
-                        return dict(self.run.open(), **progress)
+                        return dict(self.run.open(), upload_timeout_s=self.run.upload_timeout, **progress)
                     except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
                         self.run.failure = "initialization:" + type(exc).__name__
                         return {"failed": self.finish({}), **progress}
@@ -517,14 +524,17 @@ class Handler(BaseHTTPRequestHandler):
                     server.session = None
                 return self.reply({})
             if session and self.command == "POST" and self.path == "/v1/sessions/" + session.id + "/result":
+                worker_failed = False
                 try:
                     final = session.worker.exchange(op="finalize", trace=json.loads(raw))
                     session.reusable = "data" in final
                     if session.visual and session.reusable:
                         final["data"]["simulator"] = session.run.simulator
                 except (ValueError, OSError, RuntimeError):
+                    worker_failed = True
                     final = {"error": "worker finalization failed"}
-                return self.reply({"tools": session.tools, "network": session.network, "final": final})
+                return self.reply({"tools": session.tools, "network": session.network, "final": final,
+                                   "worker_failed": worker_failed})
             return self.reply({}, 404)
         if (
             self.command != "POST"
@@ -581,8 +591,13 @@ class Handler(BaseHTTPRequestHandler):
             if role == "control":
                 if not self.authorized(host.key):
                     return self.reply({}, 403)
-                if not host.lock.acquire(timeout=1):
-                    return self.reply({"error": "Server busy processing another control request"}, 409)
+                # A retry after a lost connection can arrive during the original
+                # seal. Wait for its cached acknowledgment under the same lock.
+                run = host.run
+                duplicate = (self.command == "PUT" and run and run.done.is_set()
+                             and self.path == f"/v1/runs/{run.id}/evidence")
+                if not host.lock.acquire(timeout=run.upload_timeout - 5 if duplicate else 1):
+                    return self.reply(CONTROL_BUSY, 409)
                 try:
                     result = host.control(self, raw)
                     try:

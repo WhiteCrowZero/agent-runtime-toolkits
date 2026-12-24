@@ -20,7 +20,7 @@ Linux 边缘端 A 运行 Harness，服务端 B 运行 Workload、模型网关和
 .venv/bin/art edge-report runs/run-all/one --details
 ```
 
-`tasks = "all"` 展开所选原生清单。默认启用 SimuHome、τ² Telecom Solo 和 ALFWorld Visual。用 `--workload tau2-bench` 选择 114 道英文 Base 工单，六个 Harness 单轮 684 项，不需用户模拟器或 LLM Judge。SimuHome 全量含模型判分题，研究子集见[实验方法](docs/experiment-method.md)。用 `--plan-only` 检查材料和能力。两端同时用 `--model real --live` 启用真实模型，Agent 和需要模型的离线 Judge 可能计费。见[费用和失败处理](docs/edge-matrix.md#费用和失败处理)。
+`tasks = "all"` 展开所选原生清单，SimuHome 跳过 QT4，后续用[QT4 独立清单](docs/remote-config.md#simuhome-分批运行)运行。默认启用 SimuHome、τ² Telecom Solo 和 ALFWorld Visual。用 `--workload tau2-bench` 选择 114 道英文 Base 工单，六个 Harness 单轮 684 项，不需用户模拟器或 LLM Judge。SimuHome 全量含模型判分题，研究子集见[实验方法](docs/experiment-method.md)。用 `--plan-only` 检查材料和能力。两端同时用 `--model real --live` 启用真实模型，Agent 和需要模型的离线 Judge 可能计费。见[费用和失败处理](docs/edge-matrix.md#费用和失败处理)。
 
 同名批次默认断点续跑，批次名默认取配置文件名去掉扩展名。用 `--limit N` 分批采集，用 `--resume` 要求批次已存在。续跑旧批次请指定原 `--output`。详见[分批采集与断点续跑](docs/edge-matrix.md#分批采集与断点续跑)。
 

@@ -2,7 +2,24 @@
 
 [全量配置](../configs/remote.toml) · [Smoke 配置](../configs/smoke.toml) · [两端启动指南](edge-matrix.md) · [采集数据字段](data-contract.md)
 
-**性能批次用 [batch-preselect.toml](../configs/batch-preselect.toml)**，共 638 题，六个 Harness 单轮 3,828 项，详见[题单依据](experiment-method.md)。将启动指南中 B 端 serve、转发和 A 端 edge 的配置路径统一换为这份清单。两端同步后重启服务，真实模式均加 `--model real --live`，先用 `--plan-only` 核对总数和阻塞数，再用新批次名运行。全量与性能清单独立，变更地址或采集参数时请核对所用文件。
+### SimuHome 分批运行
+
+默认 `tasks = "all"` 跳过 SimuHome 的 QT4。QT4 使用独立清单显式列出任务 ID。两端切换清单后重启 B 端服务，每份清单使用独立输出名。真实模式两端都加 `--model real --live`。
+
+| 批次 | 配置 | 题数 | 六个 Harness 单轮 | 建议输出名 |
+|---|---|---:|---:|---|
+| 第一阶段 QT2、QT3 | [phase1-simuhome-real.toml](../configs/phase1-simuhome-real.toml) | 10 | 60 | `phase1-simuhome-qt23-real` |
+| 第一阶段 QT4 | [phase1-simuhome-qt4-real.toml](../configs/phase1-simuhome-qt4-real.toml) | 15 | 90 | `phase1-simuhome-qt4-real` |
+| 正式题单主批次，含另两个 Workload | [batch-preselect.toml](../configs/batch-preselect.toml) | 488 | 2,928 | `batch-preselect-main` |
+| 正式题单 QT4 | [batch-preselect-qt4.toml](../configs/batch-preselect-qt4.toml) | 150 | 900 | `batch-preselect-qt4` |
+
+第一阶段沿用原 25 题。按 qt2、qt3、qt4-1、qt4-2、qt4-3 顺序分组，各组按原生 seed 数值升序排列，共用一个 Python 3.12 的 `random.Random(42)` 实例，每组调用一次 `sample(group, 5)`。第一阶段与[正式题单](experiment-method.md)有重叠，分批报告，避免重复计数。
+
+旧 `phase1-simuhome-real` 已冻结 150 项，换题单后不能原名续跑。新批次不会自动跳过其他批次的已完成项。若旧批次已完成 ZeroClaw 的全部 QT2、QT3，可在 A 端用以下命令只跑另外五个 Harness，续跑保持相同选择。
+
+```bash
+.venv/bin/art edge --config configs/phase1-simuhome-real.toml --model real --live --harness picoclaw pi openhands dsh oh-my-pi --output phase1-simuhome-qt23-real
+```
 
 两端使用同一份实验配置。下表以 `remote.toml` 为主。当前 `smoke.toml` 选择六个 Harness，分别跑一道 SimuHome、τ² Telecom Solo 和 ALFWorld Visual 题，默认共 18 项。直接运行见第 6 节。
 

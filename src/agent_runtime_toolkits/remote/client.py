@@ -21,7 +21,10 @@ from ..edge.runner import HERE, environment, harness
 from .calibration import configure
 from .display import progress_line
 from .comparison import check_installation
-from .plan import IDLE_TIMEOUT_SECONDS, node, request, selected, settings, validate_url
+from .plan import (
+    ControlBusy, IDLE_TIMEOUT_SECONDS, QT4_FINALIZE_SECONDS, UPLOAD_GRACE_SECONDS,
+    node, request, selected, settings, validate_url,
+)
 
 
 def script(path, cwd, env, command, stdin="/dev/null", stdout="/dev/null"):
@@ -203,16 +206,17 @@ def upload(state, evidence):
                 "PUT",
                 payload,
                 state["key"],
+                timeout=state.get("upload_timeout_s") or QT4_FINALIZE_SECONDS + UPLOAD_GRACE_SECONDS,
             )
-            if result["run_id"] != state["id"]:
-                raise ConfigError("Invalid server acknowledgment")
-            print(progress_line(result), flush=True)
-            shutil.rmtree(folder)
-            return
-        except OSError:
+            break
+        except (OSError, ControlBusy) as exc:
             if attempt == 2:
-                raise
+                raise ConfigError(f"Upload unconfirmed: {exc}. Retry with --upload-only {folder}") from exc
             time.sleep(1)
+    if result["run_id"] != state["id"]:
+        raise ConfigError("Invalid server acknowledgment")
+    print(progress_line(result), flush=True)
+    shutil.rmtree(folder)
 
 
 def advance(state):
@@ -244,7 +248,7 @@ def advance(state):
                 active.close()
                 active = None
             folder = Path(tempfile.mkdtemp(dir=state["spool"]))
-            state.update(id=item["run_id"], folder=str(folder))
+            state.update(id=item["run_id"], folder=str(folder), upload_timeout_s=item.get("upload_timeout_s"))
             try:
                 executing = True
                 if stopping:

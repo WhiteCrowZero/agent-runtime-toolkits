@@ -23,6 +23,25 @@ from ..workloads.alfworld import ENVIRONMENT_STEPS, EVAL_CONFIG
 from .comparison import IDLE_TIMEOUT_SECONDS, read_comparison
 
 
+# PUT waits for the worker, the internal result RPC, cleanup and durable publication.
+# A QT4 evaluator can check thousands of ticks at the simulator's current interval.
+QT4_FINALIZE_SECONDS = 3600
+RESULT_GRACE_SECONDS = 30
+CLEANUP_SECONDS = 30
+UPLOAD_GRACE_SECONDS = RESULT_GRACE_SECONDS + CLEANUP_SECONDS + 60
+CONTROL_BUSY = {"error": "Server busy processing another control request"}
+
+
+class ControlBusy(ConfigError):
+    """The server rejected the request before dispatching it."""
+
+
+def finalize_seconds(workload, scene):
+    if workload == "simuhome" and scene.get("online") and scene["split"].startswith("qt4-"):
+        return QT4_FINALIZE_SECONDS
+    return IDLE_TIMEOUT_SECONDS
+
+
 def selected(values, available):
     if values in ("all", ["all"]):
         return list(available)
@@ -374,7 +393,8 @@ def request(url, method="GET", payload=None, key=None, headers=None, timeout=180
         response = conn.getresponse()
         data = response.read()
         if response.status != 200:
-            raise ConfigError(f"Remote {method} HTTP {response.status}: {data[:128]!r}")
+            error = ControlBusy if response.status == 409 and data == encode(CONTROL_BUSY) else ConfigError
+            raise error(f"Remote {method} HTTP {response.status}: {data[:128]!r}")
         return json.loads(data)
     finally:
         conn.close()

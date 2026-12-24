@@ -12,7 +12,7 @@ from ..config import ConfigError
 from ..edge.gateway import encode
 from ..edge.runner import HERE, environment, terminate
 from ..workloads import REGISTRY
-from .plan import IDLE_TIMEOUT_SECONDS
+from .plan import IDLE_TIMEOUT_SECONDS, finalize_seconds
 
 
 def freeze(root, base, workloads, env):
@@ -32,6 +32,11 @@ def freeze(root, base, workloads, env):
         ):
             raise ConfigError(f"{name}: expected unique native task IDs")
         rows = list(adapter.catalog(source, task_set, excluded, wanted, preview=env.get("preview", False)))
+        if name == "simuhome" and wanted is None:
+            for row in rows:
+                if row.get("split", "").startswith("qt4-"):
+                    excluded[row["task"]] = "QT4 runs separately using explicit task IDs"
+            rows = [row for row in rows if row["task"] not in excluded]
         if wanted is not None:
             absent = set(wanted).difference(row["task"] for row in rows)
             if absent:
@@ -77,6 +82,7 @@ EXCHANGE_SECONDS = 145
 class Worker:
     def __init__(self, name, home, source, context, cache):
         self.stack = ExitStack()
+        self.finalize_timeout = finalize_seconds(name, context["scene"])
         adapter = REGISTRY[name]
         try:
             extra = {}
@@ -121,6 +127,8 @@ class Worker:
             self.expire()
 
         limit = EXCHANGE_SECONDS if body["op"] == "open" else IDLE_TIMEOUT_SECONDS
+        if body["op"] == "finalize":
+            limit = self.finalize_timeout
         timer = threading.Timer(limit, abort)
         timer.daemon = True
         timer.start()

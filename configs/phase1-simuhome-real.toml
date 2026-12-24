@@ -1,0 +1,71 @@
+# Phase 1: six harnesses, five QT2 and five QT3 tasks each, real model only.
+# Stratified sample from batch-preselect.toml, five per type, seed 42.
+[experiment]
+comparison_file = "configs/controlled.toml"
+mode = "benchmark"
+trials = 1
+seed = 42
+deployment = "vm_host"
+control_url = "http://192.168.136.1:18400"
+allow_http = true
+control_key_file = ".runtime/remote-v6.key"
+harnesses = ["zeroclaw", "picoclaw", "pi", "openhands", "dsh", "oh-my-pi"]
+workloads = ["simuhome"]
+model = "real"
+order = "serial"
+
+[models.real]
+mode = "live"
+vision = true
+gateway_url = "http://192.168.136.1:18500/v1"
+protocol_env = "MODEL_PROTOCOL"
+name_env = "MODEL_NAME"
+base_url_env = "MODEL_BASE_URL"
+key_selector_env = "MODEL_API_KEY_ENV"
+
+# QT4 runs separately with configs/phase1-simuhome-qt4-real.toml.
+[workloads.simuhome]
+task_set = "snapshot"
+evaluation = "native"
+base_url = "http://192.168.136.1:18101"
+tasks = [
+    "qt2_feasible_seed_79",
+    "qt2_feasible_seed_13",
+    "qt2_feasible_seed_2",
+    "qt2_feasible_seed_93",
+    "qt2_feasible_seed_36",
+    "qt3_feasible_seed_16",
+    "qt3_feasible_seed_15",
+    "qt3_feasible_seed_9",
+    "qt3_feasible_seed_48",
+    "qt3_feasible_seed_7",
+]
+
+[collection]
+harness_interval_ms = 200
+detail_interval_ms = 2000
+server_metrics = true
+server_interval_ms = 2000
+edge_profile = "full"
+overhead_limit_pct = 5
+
+[model_trace]
+route = "gateway"
+gateway_capture = true
+retry_owner = "gateway"
+max_extra_attempts = 2
+
+[deployment.edge]
+harness_root = "../harnesses"
+spool = "runs/spool"
+
+[deployment.server]
+workload_root = "../workloads"
+output_root = "runs/run-all"
+bind_address = "127.0.0.1"
+control_port = 17400
+model_port = 17500
+fixture_port = 17501
+
+[deployment.server.ports]
+simuhome = 17101
