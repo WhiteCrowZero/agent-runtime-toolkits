@@ -774,6 +774,20 @@ def metrics(edge, fast, details, req, network, system_rows, seconds):
     tools = [r for r in network if r["role"] == "tool"]
     processes = [p for row in details for p in row["processes"]]
     cpu = end.get("cpu.stat", {}).get("usage_usec")
+    phases = lifecycle(edge, fast)
+    # Report interrupted work separately. Never fabricate a task_done event.
+    if (phases and meter.get("timeout_stage") == "task" and meter.get("task_submit")
+            and not meter.get("task_done") and not edge.get("lifetime")):
+        submit = meter["task_submit"]
+        start_cpu = submit.get("cpu_us")
+        memory = [p["memory_bytes"] for p in fast if p["t_mono_ns"] >= submit["t_mono_ns"]]
+        if submit.get("memory_bytes") is not None:
+            memory.append(submit["memory_bytes"])
+        phases["phases"]["task_until_exit"] = dict(
+            wall_ns=meter["end_ns"] - submit["t_mono_ns"],
+            cpu_us=cpu - start_cpu if None not in (cpu, start_cpu) and cpu >= start_cpu else None,
+            sampled_peak_bytes=max(memory, default=None),
+        )
     return {
         "sampled_peak_bytes": max((s["memory_bytes"] for s in fast), default=None),
         "time_weighted_bytes": total // covered if covered else None,
@@ -786,7 +800,7 @@ def metrics(edge, fast, details, req, network, system_rows, seconds):
             r["first_content_ns"] - r["start_ns"] if r.get("first_content_ns") else None for r in req
         ],
         "harness_wall_ns": wall or None,
-        "lifecycle": lifecycle(edge, fast),
+        "lifecycle": phases,
         "meter_cpu_ns": meter.get("meter_cpu_ns"),
         "mean_cores": cpu * 1000 / wall if cpu is not None and wall > 0 else None,
         "application_bytes_at_server": {

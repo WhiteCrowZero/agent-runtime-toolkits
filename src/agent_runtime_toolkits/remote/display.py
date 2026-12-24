@@ -61,7 +61,8 @@ def phase_line(row):
         return (f"{title} {value(data, 'wall_ns', 1e9)}s / "
                 f"{value(data, 'cpu_us', 1e6)}s / {value(data, 'sampled_peak_bytes', 2**20)}MiB")
 
-    return "  " + summary("startup", "启动") + "   " + summary("task", "执行")
+    task = summary("task_until_exit", "执行超时") if "task_until_exit" in phases else summary("task", "执行")
+    return "  " + summary("startup", "启动") + "   " + task
 
 
 def print_report(report, details, page):

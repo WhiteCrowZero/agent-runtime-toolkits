@@ -1,5 +1,11 @@
 # 实施进度和验证记录
 
+## 2026-12-24 · 默认独立启动与执行计时
+
+Windows SSH 连接 VM。B 端以 xvfb-run -a .venv/bin/art serve --config configs/smoke.toml 启动，使用 Windows 转发和固定 SSE。初次用户委派缺 io.stat，中断该诊断批次。临时系统服务委派 CPU、内存、pids 和 io 后，isolated-full-1224 的六个 Harness × 三个 Workload 共 18 项均完成，独立 PID 和 cgroup 各 18 个。evaluate --missing-only 复用 6 项、补评 12 项，edge-report --require-grid --require-cgroup 复核执行、归档、采集及评分各 18 项。
+
+VM 入口 sh scripts/vm_edge.sh --config configs/smoke.toml --workload simuhome --harness zeroclaw openhands --timeout 0.5 --output isolated-timeout-1224 验证超时接续。OpenHands 启动 10.87 秒后执行超时，58 个资源样本保留，缺模型轨迹，下一题 ZeroClaw 成功。仅验证固定响应链路，未做真实模型全量或 5% 采集开销验收。
+
 ## 2026-12-24 · 本地文件隔离与 Viewer 回归
 
 - A 端启用 bubblewrap，分离常驻采集目录和 HOME。两端同步代码并另开批次。详见[部署指南](edge-matrix.md)和[接入指南](harness-integration.md)。未部署 VM，未运行付费模型。
