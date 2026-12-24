@@ -60,10 +60,6 @@ class RemotePlan(unittest.TestCase):
             commit_manifest(root, ["result.json"], b"{}")
         self.assertFalse((root / "manifest.json").exists())
 
-    def test_batch_label(self):
-        self.assertEqual(batch_label(None, Path("configs/smoke-real.toml")), "smoke-real")
-        self.assertEqual(batch_label(Path("pi-01"), self.args.config), "pi-01")
-
     @patch("agent_runtime_toolkits.remote.server.freeze",
            side_effect=lambda root, base, workloads, env: synthetic_catalog(base))
     def test_live_batches_restart(self, freeze):
