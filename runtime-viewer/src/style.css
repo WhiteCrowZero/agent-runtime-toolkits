@@ -707,3 +707,32 @@ img {
   border-radius: 2px;
   margin-right: 5px;
 }
+.stages, .phase-key {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  color: #52647d;
+  font-size: 13px;
+}
+.stages > div {
+  border-left: 4px solid var(--tone);
+  padding-left: 12px;
+  flex: 1;
+}
+.stages strong {
+  display: block;
+  color: #172b46;
+  font-size: 19px;
+}
+.phase-key { margin-bottom: 6px; }
+.phase-dot {
+  display: inline-block;
+  border-radius: 3px;
+  width: 10px;
+  height: 10px;
+  margin-right: 7px;
+}
+@media (max-width: 1320px) {
+  nav button, .sub button { padding: 0 8px; font-size: 13px; }
+  header > .row { gap: 1vw; }
+}

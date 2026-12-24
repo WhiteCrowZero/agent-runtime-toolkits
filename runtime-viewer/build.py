@@ -9,6 +9,7 @@ SOURCES = {
     "APP": "src/app.js",
     "MEDIA": "src/media.js",
     "DETAIL": "src/detail.js",
+    "LIFECYCLE": "src/lifecycle.js",
     "DEMO": "src/demo.js",
     "CHART": "vendor/echarts.min.js",
 }

@@ -88,7 +88,7 @@ async function test() {
 test()
 
 const ui = { window: {}, document: { querySelector: () => null } }
-for (const file of ['data.js', 'app.js', 'detail.js'])
+for (const file of ['data.js', 'app.js', 'detail.js', 'lifecycle.js'])
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'src', file), 'utf8'), ui)
 const samples = [
   { score: 0 },
@@ -176,3 +176,23 @@ assert.equal(sampleAt(rates, 4e9, true), null)
 assert.equal(blockCounters({ 'io.stat': '8:0 rbytes=100 wbytes=3\n8:1 rbytes=50 wbytes=2' }).read, 150)
 assert.equal(blockCounters({ 'io.stat': '' }).read, 0)
 assert.equal(blockCounters({}).read, null)
+
+const processRow = (sequence, process_id = 'p') => ({
+  run_id: 'run' + sequence, sequence, process_id, lifecycle_mode: 'resident',
+  life: { events: { previous: { t_mono_ns: sequence - 1 }, session_closed: { t_mono_ns: sequence } } },
+})
+const groups = ui.processGroups([processRow(2), processRow(1), processRow(4), processRow(5, 'restart')])
+assert.equal(groups.length, 2)
+assert.deepEqual([...ui.processParts(groups[0])].map(g => g.length), [2, 1])
+const memory = ui.memoryWindow([{ memory_bytes: 1048576 }, { memory_bytes: 0 }])
+assert.equal(memory.memDelta, -1)
+assert.equal(memory.memRange, 1)
+assert.equal(ui.memoryWindow([]).memDelta, null)
+const server = {}
+ui.summarizeServer(server, [0, 1].map(i => ({
+  t_mono_ns: i * 1e9, cpu: { ticks: { idle: i * 7, user: i * 2, iowait: i } },
+  network: { lo: { rx_bytes: 300 * i }, eth0: { rx_bytes: i * 50 } },
+})))
+assert.equal(server.serverBusy, 20)
+assert.equal(server.serverRxBytes, 50)
+assert.equal(server.serverMem, null)

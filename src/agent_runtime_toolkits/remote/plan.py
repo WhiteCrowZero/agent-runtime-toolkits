@@ -19,6 +19,7 @@ from ..edge.gateway import encode
 from ..edge.model import MAX_RETRIES, _dotenv, load_model
 from ..edge.native import CLAW_TOOL_ITERATIONS, dsh_settings
 from ..edge.runner import HARNESSES, WORKLOADS
+from ..edge.sandbox import POLICY
 from ..workloads.alfworld import ENVIRONMENT_STEPS, EVAL_CONFIG
 from .comparison import IDLE_TIMEOUT_SECONDS, read_comparison
 
@@ -140,6 +141,7 @@ def settings(args, *, server=False):
         "protocol_version": 2,
         "sampler": "native_c",
         "local_tools": "native",
+        "harness_filesystem": POLICY,
         "network_scope": "application_and_host",
         "trajectory": "redacted",
         "shader_cache": bool(cfg["deployment"]["server"].get("shader_cache")),

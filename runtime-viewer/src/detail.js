@@ -4,11 +4,12 @@ const detailTabs = [
   '进程与 I/O',
   '模型请求',
   '工具与轨迹',
-  '系统环境',
+  'A/B 整机',
   '采集质量',
   '任务与评分',
   '原始文件',
   '联动时间线',
+  '进程时间线',
 ]
 const fold = (t, x) => '<details><summary>' + esc(t) + '</summary>' + pre(x) + '</details>'
 function eventLink(t, body, label = '详情') {
@@ -32,8 +33,9 @@ async function run(id, tab) {
   if (state.run == null) {
     backY = scrollY
     returnScroll = [...main.querySelectorAll('.scroll')].map((el) => [el.scrollLeft, el.scrollTop])
-    state.tab = tab ?? (state.page === 3 ? 7 : 0)
+    state.tab = tab ?? (state.page === 3 ? 7 : state.page === 5 ? 10 : 0)
   }
+  if (tab != null) state.tab = tab
   const r = batch.rows[id]
   if (!r) return
   const tick = ++serial
@@ -124,11 +126,23 @@ function drawDetail() {
     '　 ·　' +
     esc(r.run_id) +
     '</div><div class="sub">' +
-    [0, 9, 1, 2, 3, 4, 5, 6, 7, 8]
+    [0, 10, 9, 1, 2, 3, 4, 5, 6, 7, 8]
       .map((i) => btn(detailTabs[i], 'tab', i, state.tab === i ? 'active' : ''))
       .join('') +
     '</div>'
-  const pages = [summary, resource, processes, models, trajectory, systems, quality, taskScore, raw, timeline]
+  const pages = [
+    summary,
+    resource,
+    processes,
+    models,
+    trajectory,
+    systems,
+    quality,
+    taskScore,
+    raw,
+    timeline,
+    processDetail,
+  ]
   let body = ''
   try {
     body = r.run_id
@@ -200,12 +214,12 @@ function coreCharts(d) {
   const rate = (k) => (x, y) => div(delta(x[k], y?.[k]) * 1000, delta(x.t_mono_ns, y?.t_mono_ns))
   return pair(
     panel(
-      'CPU 占用',
+      'A 端 · CPU 占用',
       trend(d.fast, { 总计: rate('cpu_us'), 用户态: rate('user_us'), 内核态: rate('system_us') }, '核'),
       btn('资源详情 ›', 'tab', 1, 'link'),
     ),
     panel(
-      'Harness 内存占用',
+      'A 端 · Harness 内存占用',
       trend(d.fast, { 'memory.current': (x) => div(x.memory_bytes, MiB) }, 'MiB'),
       btn('进程明细 ›', 'tab', 2, 'link'),
     ),
@@ -221,7 +235,9 @@ function summary(r, d) {
       ['模型请求', fmt(r.requests), '次', '已知 ' + fmt(r.tokens) + ' Token', 'chat'],
       ['工具调用', fmt(r.tools), '次', '有反馈 ' + fmt(r.feedback) + ' 次', 'box'],
     ]) +
+    phaseSummary(r) +
     coreCharts(d) +
+    serverSummary(r, d) +
     pair(
       panel(
         '任务与回答',
@@ -244,14 +260,6 @@ function summary(r, d) {
       }) + hint('A 端只覆盖 Harness 及原生后代。图表按各自主机的单调时钟显示，不能直接相减。'),
     )
   )
-}
-function field(raw, key) {
-  if (raw && typeof raw === 'object') return raw[key]
-  const v = String(raw ?? '')
-    .split('\n')
-    .find((l) => l.startsWith(key + ' ') || l.startsWith(key + ':'))
-    ?.split(/\s+/)[1]
-  return v != null ? Number(v) : null
 }
 function resource(r, d) {
   const end = d.m.scope?.end || {},
@@ -278,6 +286,7 @@ function resource(r, d) {
       }),
     ) +
     coreCharts(d) +
+    memoryChange(r, d) +
     pair(
       panel(
         '内存构成',
@@ -700,40 +709,6 @@ function trajectory(r, d) {
     )
   )
 }
-function hostRows(rows) {
-  return rows.map((x) => {
-    const ticks = x.cpu?.ticks
-      ? Object.values(x.cpu.ticks)
-      : x['/proc/stat']?.split('\n')[0].split(/\s+/).slice(1, 9).map(Number)
-    const mem = (k) => x.memory_bytes?.[k] ?? field(x['/proc/meminfo'], k) * 1024
-    const network = x.network || {},
-      disk = x.disk || {}
-    for (const l of x['/proc/net/dev']?.split('\n').slice(2) || []) {
-      const [dev, ...v] = l.trim().split(/[:\s]+/)
-      if (dev) network[dev] = { rx_bytes: +v[0], tx_bytes: +v[8] }
-    }
-    for (const l of x['/proc/diskstats']?.split('\n') || []) {
-      const v = l.trim().split(/\s+/)
-      if (v[2]) disk[v[2]] = { read_bytes: +v[5] * 512, write_bytes: +v[9] * 512 }
-    }
-    return {
-      ...x,
-      network,
-      disk,
-      total: ticks ? sum(ticks) : null,
-      idle: x.cpu?.ticks?.idle ?? ticks?.[3],
-      wait: x.cpu?.ticks?.iowait ?? ticks?.[4],
-      available: mem('MemAvailable') / MiB,
-      used: (mem('MemTotal') - mem('MemAvailable')) / MiB,
-      load: parseFloat(x['/proc/loadavg']),
-      temp: div(x.temperature_millidegrees_c ?? parseFloat(x['/sys/class/thermal/thermal_zone0/temp']), 1000),
-      freq: div(
-        x.frequency_khz ?? parseFloat(x['/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq']),
-        1000,
-      ),
-    }
-  })
-}
 function host(title, source, info) {
   const rows = hostRows(source)
   const first = rows[0],
@@ -775,8 +750,7 @@ function host(title, source, info) {
       trend(
         rows,
         {
-          'CPU 忙碌': (x, y) =>
-            div((diff('total', x, y) - diff('idle', x, y) - diff('wait', x, y)) * 100, diff('total', x, y)),
+          'CPU 忙碌': hostBusy,
           'I/O 等待': (x, y) => div(diff('wait', x, y) * 100, diff('total', x, y)),
         },
         '%',
@@ -793,6 +767,7 @@ function host(title, source, info) {
 }
 function systems(r, d) {
   return (
+    serverSummary(r, d) +
     hint('整机曲线各自从首个采样点计时。网卡和磁盘展示首末差值，包含其他进程活动。') +
     pair(host('A 端 · 边缘设备', d.a, d.env.edge), host('B 端 · 服务主机', d.b, d.env.server))
   )
@@ -867,13 +842,23 @@ function scoreNotes(metrics, termination, history = []) {
       const attempts = (Array.isArray(history) ? history : [])
         .map((step) => parse(step?.action))
         .filter((call) => call?.name === action.name)
-      notes.push('动作未匹配　' + action.name + '　期望 ' + JSON.stringify(action.arguments ?? {}) +
-        (attempts.length ? '，轨迹中同名调用 ' + attempts.map((x) => JSON.stringify(x.arguments)).join('、') : ''))
+      notes.push(
+        '动作未匹配　' +
+          action.name +
+          '　期望 ' +
+          JSON.stringify(action.arguments ?? {}) +
+          (attempts.length
+            ? '，轨迹中同名调用 ' + attempts.map((x) => JSON.stringify(x.arguments)).join('、')
+            : ''),
+      )
     }
   }
   if (metrics.terminal?.won === false)
-    notes.push('环境未判定成功' + (termination === 'step_limit' ? '，已达步数上限' : '') +
-      (num(metrics.average_steps) ? '（' + metrics.average_steps + ' 步）' : ''))
+    notes.push(
+      '环境未判定成功' +
+        (termination === 'step_limit' ? '，已达步数上限' : '') +
+        (num(metrics.average_steps) ? '（' + metrics.average_steps + ' 步）' : ''),
+    )
   if (Array.isArray(metrics.required_actions)) {
     for (const action of metrics.required_actions)
       if (action?.invoked === false)
@@ -1062,24 +1047,31 @@ function comparison() {
 }
 
 function timeline(r, d) {
-  const { shift, note: clockNote } = timelineClock(d.env, d.m.control)
-  const network = hostRows(d.a).map((x) => {
-    const devices = Object.entries(x.network)
-      .filter(([k]) => k !== 'lo')
-      .map(([, v]) => v)
-    const total = (k) =>
-      devices.length && devices.every((v) => num(v[k])) ? sum(devices.map((v) => v[k])) : null
-    return { t_mono_ns: x.t_mono_ns, rx: total('rx_bytes'), tx: total('tx_bytes') }
-  })
+  const server = state.side === 'server'
+  const { shift, note: clockNote } = server
+    ? { shift: 0, note: '事件与资源使用 B 端同一单调时钟。' }
+    : timelineClock(d.env, d.m.control)
+  const host = hostCounters(hostRows(server ? d.b : d.a))
   const tracks = [
-    ['CPU · 核', intervalRates(d.fast, ['cpu_us'], 1e6), ['CPU']],
-    ['内存 · MiB', d.fast.map((x) => [x.t_mono_ns, div(x.memory_bytes, MiB)]), ['内存']],
-    ['整机网络 · KiB/s', intervalRates(network, ['rx', 'tx'], 1024), ['接收', '发送']],
-    ['块 I/O · KiB/s', intervalRates(d.slow.map(blockCounters), ['read', 'write'], 1024), ['读', '写']],
+    server
+      ? ['整机 CPU · %', host.map((x, i) => [x.t_mono_ns, hostBusy(x, host[i - 1])]), ['CPU 忙碌']]
+      : ['CPU · 核', intervalRates(d.fast, ['cpu_us'], 1e6), ['CPU']],
+    server
+      ? ['整机已用内存 · MiB', host.map((x) => [x.t_mono_ns, x.used]), ['已用内存']]
+      : ['内存 · MiB', d.fast.map((x) => [x.t_mono_ns, div(x.memory_bytes, MiB)]), ['内存']],
+    ['整机网络 · KiB/s', intervalRates(host, ['rx', 'tx'], 1024), ['接收', '发送']],
+    [
+      server ? '整机磁盘 · KiB/s' : '块 I/O · KiB/s',
+      intervalRates(server ? host : d.slow.map(blockCounters), ['read', 'write'], 1024),
+      ['读', '写'],
+    ],
   ]
-  const meter = d.m.meter
-  const origin = meter?.start_ns ?? d.fast[0]?.t_mono_ns ?? network[0]?.t_mono_ns ?? d.slow[0]?.t_mono_ns
-  if (!num(origin)) return empty('缺少 A 端时间基准')
+  const meter = server ? { start_ns: host[0]?.t_mono_ns ?? statsFirstEvent(d) } : d.m.meter
+  const origin = server
+    ? meter.start_ns
+    : (meter?.start_ns ?? d.fast[0]?.t_mono_ns ?? host[0]?.t_mono_ns ?? d.slow[0]?.t_mono_ns)
+  if (!num(origin))
+    return panel('运行联动时间线', empty(server ? '缺少 B 端采样和事件' : '缺少 A 端时间基准'), sideButtons())
   const sec = (t) => (t - origin) / 1e9
   let min = 0,
     max = num(meter?.end_ns) ? sec(meter.end_ns) : 0
@@ -1176,7 +1168,7 @@ function timeline(r, d) {
             axisTick: { show: false },
             axisLine: { show: false },
           }
-        : { ...axis, type: 'value', gridIndex: i, min: 0, splitNumber: 3 },
+        : { ...axis, type: 'value', gridIndex: i, scale: i === 1, splitNumber: 3 },
     ),
     dataZoom: ['slider', 'inside'].map((type) => ({
       type,
@@ -1188,16 +1180,17 @@ function timeline(r, d) {
     })),
     series,
   }
-  const note =
-    'CPU、内存和块 I/O 属于 Harness，网络汇总 A 端非回环网卡。速率按采样区间平均，内存取最近一次已采样值。' +
-    clockNote
+  const note = server
+    ? 'B 端整机含其他进程，网卡排除回环，磁盘可能重复统计分区。外部模型服务没有资源采样。' + clockNote
+    : 'CPU、内存和块 I/O 属于 Harness，网络汇总 A 端非回环网卡。速率按采样区间平均，内存取最近一次已采样值。' +
+      clockNote
   return panel(
     '运行联动时间线',
     hint(note) +
       '<div id="timeline-readout"></div><div class="timeline-wrap">' +
       chart(option, null, 790) +
       '<i hidden></i></div>',
-    '<small>移动查看 · 滚轮缩放 · 拖动平移 · 双击复位</small>',
+    '<small>移动查看 · 滚轮缩放 · 拖动平移 · 双击复位</small>' + sideButtons(),
   )
 }
 
@@ -1206,7 +1199,7 @@ function bindTimeline(c) {
     cursor = $('.timeline-wrap > i')
   const { series } = plots[0].option
   const spans = series.at(-1).data
-  const units = ['核', 'MiB', 'KiB/s', 'KiB/s', 'KiB/s', 'KiB/s']
+  const units = [state.side === 'server' ? '%' : '核', 'MiB', 'KiB/s', 'KiB/s', 'KiB/s', 'KiB/s']
   function show(x) {
     const t = c.convertFromPixel({ xAxisIndex: 0 }, x)
     if (!num(t)) return
@@ -1246,4 +1239,38 @@ function bindTimeline(c) {
   })
   c.on('datazoom', () => show(parseFloat(cursor.style.left)))
   c.on('finished', () => show(Math.min(c.getWidth() - 32, parseFloat(cursor.style.left))))
+}
+
+function statsFirstEvent(d) {
+  return [...d.q, ...d.t]
+    .map((x) => x.start_ns)
+    .filter(num)
+    .sort((a, b) => a - b)[0]
+}
+function sideButtons() {
+  return (
+    btn('A 端 · Harness', 'side', 'edge', state.side === 'edge' ? 'primary' : '') +
+    btn('B 端 · 整机', 'side', 'server', state.side === 'server' ? 'primary' : '')
+  )
+}
+function serverSummary(r, d) {
+  const time = (rows) => fmt(div(stats(rows.map(duration), 'sum'), 1000), 3)
+  return panel(
+    'B 端 · 服务主机与调用',
+    kv({
+      '整机 CPU 忙碌 %': fmt(r.serverBusy),
+      '已用内存峰值 MiB': fmt(r.serverMem),
+      '整机接收 / 发送': bytes(r.serverRxBytes) + ' / ' + bytes(r.serverTxBytes),
+      '观测窗口 s / 采样点': fmt(r.serverWall) + ' / ' + fmt(r.serverSamples),
+      '网关请求累计 s': time(d.q),
+      'Workload 调用累计 s': time(d.t),
+      '模型首内容均值 ms': fmt(r.first),
+      主机: d.env.server?.host,
+    }) +
+      hint(
+        (d.b.length ? '整机采样含其他进程，窗口可能长于 A 端会话。' : '缺少 B 端整机采样。') +
+          '调用时长按记录累加，可能重叠。网关耗时包含外部推理与传输。',
+      ),
+    btn('查看 B 端时间线 ›', 'serverTimeline', '', 'link'),
+  )
 }

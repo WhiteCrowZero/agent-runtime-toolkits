@@ -29,8 +29,8 @@ const icon = (k) =>
   '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' +
   paths[k] +
   '"/></svg>'
-const tabs = ['批次总览', '运行列表', '运行对比', '原生评分', '归档信息'],
-  icons = ['grid', 'list', 'compare', 'award', 'box']
+const tabs = ['批次总览', '运行列表', '运行对比', '原生评分', '归档信息', '进程时间线'],
+  icons = ['grid', 'list', 'compare', 'award', 'box', 'clock']
 const names = {
   completed: '已完成',
   failed: '失败',
@@ -63,6 +63,17 @@ const metrics = {
   peak: ['内核峰值', 'MiB'],
   mem: ['平均内存', 'MiB'],
   sampled: ['采样峰值', 'MiB'],
+  memStart: ['起点内存', 'MiB'],
+  memDelta: ['内存净变化', 'MiB'],
+  memRange: ['内存极差', 'MiB'],
+  localCalls: ['其他工具请求', ''],
+  ...Object.fromEntries(Object.entries(phaseSpec).map(([k, [name]]) => [k + 'Ms', [name, 'ms']])),
+  serverSamples: ['B 采样点', ''],
+  serverWall: ['B 观测窗口', 's'],
+  serverBusy: ['B 整机 CPU', '%'],
+  serverMem: ['B 已用峰值', 'MiB'],
+  serverRxBytes: ['B 接收', 'B'],
+  serverTxBytes: ['B 发送', 'B'],
   rounds: ['模型轮次', ''],
   requests: ['请求', ''],
   first: ['首内容均值', 'ms'],
@@ -211,6 +222,8 @@ const initial = () => ({
   offset: 0,
   chosen: new Set(),
   raw: 0,
+  lifeView: 'process',
+  side: 'edge',
 })
 const hs = () => uniq(batch.rows.map((r) => r.harness)),
   color = (h) => colors[hs().indexOf(h) % colors.length]
@@ -425,7 +438,13 @@ function overview() {
     ],
     ['平均运行耗时', mean('wall'), 's', 'P95　' + fmt(stats(values('wall'), 'p95')) + ' s', 'clock'],
     ['平均 CPU 时间', mean('cpu'), 's', '平均占用　' + mean('cores') + ' 核', 'cpu'],
-    ['内存' + peakLabel, fmt(stats(values(peakKey), 'max')), 'MiB', '平均内存　' + mean('mem') + ' MiB', 'mem'],
+    [
+      '内存' + peakLabel,
+      fmt(stats(values(peakKey), 'max')),
+      'MiB',
+      '平均内存　' + mean('mem') + ' MiB',
+      'mem',
+    ],
     [
       '模型请求',
       total('requests'),
@@ -605,15 +624,18 @@ function overview() {
 const views = [
   ['核心指标', 'wall', 'cpu', 'peak', 'requests', 'tools'],
   ['计算与内存', 'wall', 'cpu', 'cores', 'peak', 'sampled', 'mem'],
+  ['内存变化', 'memStart', 'memDelta', 'memRange', 'sampled', 'localCalls'],
+  ['生命周期', ...Object.keys(phaseSpec).map((k) => k + 'Ms')],
+  ['B 端整机', 'serverWall', 'serverSamples', 'serverBusy', 'serverMem', 'serverRxBytes', 'serverTxBytes'],
   ['模型与工具', 'rounds', 'requests', 'first', 'p95', 'tokens', 'cost', 'tools', 'feedback'],
   ['通信与采集', 'modelBytes', 'toolBytes', 'samples', 'missed', 'dropped', 'observer'],
 ]
 function list(scores = false) {
   const s = state,
     rows = filtered,
-    columns = scores ? [] : views[s.columns].slice(1).map((k) =>
-      s.columns === 0 && k === 'peak' ? peakMetric(batch.rows) : k,
-    )
+    columns = scores
+      ? []
+      : views[s.columns].slice(1).map((k) => (s.columns === 0 && k === 'peak' ? peakMetric(batch.rows) : k))
   const sort = (k, t) => btn(t + (s.sort === k ? (s.desc ? ' ↓' : ' ↑') : ' ↕'), 'sort', k, 'sort')
   const head = [
     '',
@@ -752,6 +774,8 @@ function info() {
         模式: p.mode,
         模型: p.model,
         采样器: p.sampler,
+        生命周期: p.lifecycle,
+        'A 端文件隔离': p.harness_filesystem ?? '未声明',
         采集档: p.collection?.edge_profile,
         '核心间隔 ms': p.collection?.harness_interval_ms,
         '明细间隔 ms': p.collection?.detail_interval_ms,
@@ -829,13 +853,21 @@ function render() {
     drawDetail()
     return
   }
-  const content = [() => overview() + list() + matrix(), () => list(), comparison, scoring, info]
+  const content = [
+    () => overview() + list() + matrix(),
+    () => list(),
+    comparison,
+    scoring,
+    info,
+    processOverview,
+  ]
   mount(pageHeader(scope) + content[state.page]())
 }
 function change(key, v) {
   if (key === 'batch') {
     batch = batches[+v]
     state = initial()
+    activeProcess = null
     compareData.clear()
   } else state[key] = v
   state.offset = 0
@@ -867,6 +899,7 @@ async function loadArchive(entries, append) {
     files = next
     batch = batches.find((b) => b.id === id) || batches[0]
     state = initial()
+    activeProcess = null
     compareData.clear()
     detailData = null
     render()
@@ -933,7 +966,9 @@ function start() {
   document.onchange = (e) => {
     const t = e.target,
       k = t.dataset.key
-    if (k === 'scoreGroup') {
+    if (k === 'lifeRun') {
+      run(+t.value, 10)
+    } else if (k === 'scoreGroup') {
       score(batch.rows[state.run], t.value)
       render()
     } else if (k) change(k, t.value)
@@ -970,6 +1005,22 @@ function start() {
         break
       case 'run':
         run(+v)
+        break
+      case 'process':
+        state.lifeView = 'process'
+        run(+v, 10)
+        break
+      case 'lifeView':
+        change('lifeView', v)
+        break
+      case 'serverTimeline':
+        state.tab = 9
+        state.side = 'server'
+        render()
+        scrollTo(0, 0)
+        break
+      case 'side':
+        change('side', v)
         break
       case 'grade':
         run(+v, 7)

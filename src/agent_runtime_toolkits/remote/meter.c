@@ -153,6 +153,18 @@ static pid_t launch(const char *script, int measured) {
     _exit(127);
 }
 
+// PicoClaw is PID 1 inside its namespace. Signal it, not the waiting
+// bubblewrap parent, so we observe the actual gateway exit status.
+static void stop_gateway(pid_t wrapper) {
+    char path[96], buf[80];
+    snprintf(path, sizeof path, "/proc/%d/task/%d/children", wrapper, wrapper);
+    if (load(AT_FDCWD, path, buf, sizeof buf) > 0) {
+        pid_t child = atoi(buf);
+        if (child > 0 && getpgid(child) == wrapper && kill(child, SIGTERM) == 0) return;
+    }
+    kill(wrapper, SIGTERM);
+}
+
 static int join(int dir) {
     int fd = openat(dir,"cgroup.procs",O_WRONLY|O_CLOEXEC);
     if (fd < 0) return -1;
@@ -330,7 +342,7 @@ int main(int argc, char **argv) {
                 fds[1].fd = -1;
                 driver = 0;
                 shutdown = t;
-                kill(child,SIGTERM);
+                stop_gateway(child);
             }
             if (driver < 0) cancelled = SIGTERM;
             if (idle_failure || cancelled || (shutdown && t-shutdown > 3000000000LL)) kill(-child,SIGKILL);

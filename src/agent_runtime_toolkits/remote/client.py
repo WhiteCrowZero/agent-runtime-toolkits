@@ -17,6 +17,7 @@ from ..collectors.scope import ResourceScope, counters
 from ..config import ConfigError
 from ..edge.delegation import delegate, parent_for
 from ..edge.gateway import encode
+from ..edge import sandbox
 from ..edge.runner import HERE, environment, harness
 from .calibration import configure
 from .display import progress_line
@@ -95,13 +96,15 @@ def launch(state, item):
         if name == "zeroclaw":
             stdin = home / "gate"
     if name == "picoclaw":
-        script(folder / "driver.sh", home, dict(env, ART_REMOTE_IDLE="1"), ["node", HERE / "pico.mjs"])
-    script(folder / "agent.sh", home if name in ("zeroclaw", "dsh") else sdk, env, cmd, stdin,
+        driver = sandbox.confined(["node", HERE / "pico.mjs"], None, home, env, home)
+        script(folder / "driver.sh", home, dict(env, ART_REMOTE_IDLE="1"), driver)
+    cwd = home if name in ("zeroclaw", "dsh") else sdk
+    script(folder / "agent.sh", cwd, env, sandbox.confined(cmd, sdk, home, env, cwd), stdin,
            stdout="&3" if name == "zeroclaw" else "/dev/null")
     state["node"] = node()
     state["harness"] = name
     artifact = Path(cmd[0]) if Path(cmd[0]).is_absolute() else Path(shutil.which(cmd[0], path=env["PATH"]))
-    state["runtime"] = {"path": str(artifact)}
+    state["runtime"] = {"path": str(artifact), "filesystem": sandbox.POLICY}
     if name == "dsh":
         state["runtime"]["node_options"] = env["NODE_OPTIONS"]
     os.environ["ART_REPL"] = str(int(name == "zeroclaw"))
@@ -144,7 +147,8 @@ FAILURE_CODES = {
 
 def failure_code(home):
     try:
-        with (home / "failure.code").open("rb") as source:
+        fd = os.open(home / "failure.code", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
             code = source.read(64).decode("ascii")
     except (OSError, UnicodeError):
         return None
@@ -392,6 +396,7 @@ def run(args, argv):
     if not args.diagnostic_root_pid and not os.getenv("ART_CGROUP_PARENT"):
         return delegate(argv)
     parent = parent_for(args.diagnostic_root_pid, args.live)
+    sandbox.preflight()
     deployment = cfg["deployment"]["edge"]
     spool = Path(deployment["spool"]).resolve()
     spool.mkdir(mode=0o700, parents=True, exist_ok=True)

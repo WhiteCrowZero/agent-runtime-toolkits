@@ -19,7 +19,7 @@ from agent_runtime_toolkits.edge.model import MAX_RETRIES, load_model
 from .delegation import delegate, parent_for
 from .gateway import Gateway, encode
 from ..workloads import REGISTRY as WORKLOADS
-from . import native
+from . import native, sandbox
 from .collection import Capture
 
 HERE = Path(__file__).resolve().parent
@@ -185,10 +185,13 @@ def run(root, output, case, name, workload, index, args, model, key):
                     env = environment(home)
                     gateway.tool_spec = dict(name="workload", description=cfg["description"], inputSchema=SCHEMA)
                     command = harness(name, sdk, home, cfg, env)
-                    with measured("harness", command, home if name in ("dsh", "zeroclaw") else sdk, env, capture, result) as agent:
+                    cwd = home if name in ("dsh", "zeroclaw") else sdk
+                    command = sandbox.confined(command, sdk, home, env, cwd)
+                    with measured("harness", command, cwd, env, capture, result) as agent:
                         if name == "picoclaw":
                             with (folder / "client.log").open("wb") as out:
-                                client = subprocess.Popen(["node", HERE / "pico.mjs"], cwd=home, env=env,
+                                driver = sandbox.confined(["node", HERE / "pico.mjs"], None, home, env, home)
+                                client = subprocess.Popen(driver, cwd=home, env=env,
                                                           stdout=out, stderr=out, start_new_session=True)
                                 try:
                                     while client.poll() is None:
@@ -199,7 +202,7 @@ def run(root, output, case, name, workload, index, args, model, key):
                                         raise RuntimeError("Pico channel failed")
                                 finally:
                                     terminate(client)
-                            agent.terminate()
+                            sandbox.stop_gateway(agent)
                         if name == "zeroclaw":
                             agent.stdin.write((cfg["prompt"] + "\n/exit\n").encode())
                             agent.stdin.close()
@@ -332,6 +335,7 @@ def main(args, argv=None):
         return remote_run(args, argv)
     if getattr(args, "limit", None) is not None or getattr(args, "retry_failed", False):
         raise ConfigError("Batch options require --config")
+    sandbox.preflight()
     args.task = args.task or [1]
     for limit in (args.timeout, args.budget):
         if limit is not None and (not math.isfinite(limit) or limit <= 0):
@@ -356,7 +360,7 @@ def main(args, argv=None):
     workloads = WORKLOADS if "all" in args.workload else args.workload
     cases = {f"{i:03d}-{h}-{w}-{n}": [h, w, n]
              for i, (h, w, n) in enumerate(product(harnesses, workloads, args.task), 1)}
-    plan = dict(layout_version=VERSION, cases=cases, profile=args.profile, lab=str(args.lab.resolve()), timeout=args.timeout,
+    plan = dict(layout_version=VERSION, harness_filesystem=sandbox.POLICY, cases=cases, profile=args.profile, lab=str(args.lab.resolve()), timeout=args.timeout,
                 mode="live" if args.live else "fixed_sse", model=model.name if model else "gpt-4o",
                 scope="cgroup_v2" if parent else "root_pid")
     return _run_batch(args, path, plan, model, key)

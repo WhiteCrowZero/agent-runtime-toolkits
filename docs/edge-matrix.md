@@ -20,7 +20,9 @@ B 端仍按原命令启动。以下命令在 Linux 或 WSL 的 A 端运行，共
 
 ## 清单与安装
 
-A 端允许框架提供的文件读写、Shell 等[原生工具](harness-integration.md)，部分框架也会暴露网络工具。工具按运行账户权限执行，临时 HOME 无法隔离宿主文件，常驻模式同一进程跨题共用工作目录。建议在专用 VM 上运行，避免将无关凭据放在该账户可读的位置。切换工具策略时同步两端代码，重启 B 端服务并使用新批次名。
+A 端允许框架提供的文件读写、Shell 等[原生工具](harness-integration.md)，部分框架也会暴露网络工具。A 端使用 bubblewrap 隔离文件系统。Ubuntu 可用 `sudo apt install bubblewrap` 安装。用实际运行账户在工具集根目录执行 `.venv/bin/python -c "from agent_runtime_toolkits.edge.sandbox import preflight; preflight()"`。实际执行会在领取批次前预检，工具缺失或系统禁止相应命名空间时停止。仅做计划预览不会验证隔离。
+
+外部 `../workloads` 和评分材料只需放在 B。保留工具集自身的 `src/agent_runtime_toolkits/workloads` 模块。A 的 SDK 目录与 spool 分开，SDK 使用真实目录，内部避免放置密钥、私有数据和无关挂载。常驻模式同一进程跨题共用工作目录，网络仍连通。建议在专用 VM 上运行，避免将无关凭据放在该账户可读的位置。切换工具策略时同步两端代码，重启 B 端服务并使用新批次名。
 
 两端在各自项目根目录运行 `uv sync --locked`。路径相对于命令的工作目录。配置参考 [remote.toml](../configs/remote.toml)。在 B 单独生成控制密钥，用已认证的通道将这一个文件放到 A 的同一相对位置，限制文件权限。勿复制模型密钥。已有控制密钥时沿用原文件。
 

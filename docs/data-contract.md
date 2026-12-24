@@ -4,7 +4,7 @@
 
 [合并批次](edge-matrix.md#合并已归档的批次)的计划分母只包含复制的活动运行。按新案例编号重建 cases、trials_by_case、任务清单、覆盖范围和索引。保留 run_id 和原始观测，同步更新副本的 result、manifest、config.resolved、evaluation-input 和单题评分 source、report 中的批次及案例引用。
 
-`plan.json` 的 `mcp_clients` 记录每个 Harness 的客户端类型。Pi 为 `adapter`，其余五个为 `native`。启用原生本地工具的计划带有 `local_tools = "native"`。缺少该字段的旧批次可复核，不能与新批次续跑或合并。
+`plan.json` 的 `mcp_clients` 记录每个 Harness 的客户端类型。Pi 为 `adapter`，其余五个为 `native`。启用原生本地工具的计划带有 `local_tools = "native"`。新计划还冻结 `harness_filesystem = "bubblewrap-v1"`，启动记录见 `observer/meter.json` 的 `runtime.filesystem`。隔离启动器计入对应进程组，PicoClaw 输入驱动仍归观察组。缺少该字段的旧批次可复核，不能与新批次续跑或合并。
 
 受控组在 `plan.json` 和 `config.resolved.json` 冻结 `comparison`。计划中 `max_tool_iterations` 记录六个所选 Harness 的统一上限。每条 Agent 请求的 `decision` 从 1 计数，同一决策的多次尝试共用编号。辅助摘要不占编号。`received_bytes` 是 Gateway 从 A 收到的请求体大小，`request_bytes` 和 `input` 对应统一参数后的上游请求。超限或图像不符时，可见 `iteration_limit`、`decision_limit`、`context_budget_exceeded`、`output_budget_exceeded` 或 `visual_mismatch`。
 

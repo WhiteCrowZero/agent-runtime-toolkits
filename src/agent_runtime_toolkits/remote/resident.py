@@ -19,6 +19,7 @@ from uuid import uuid4
 from ..collectors.scope import ResourceScope, counters
 from ..config import ConfigError
 from ..edge.gateway import encode
+from ..edge import sandbox
 from ..edge.runner import HERE, environment, harness
 from .frame_bridge import FrameHandler, ThreadingHTTPServer
 from .plan import IDLE_TIMEOUT_SECONDS, node, request
@@ -68,7 +69,9 @@ class Resident:
         self.events = self.original = self.observer = None
         self.scope = ResourceScope({"parent": state["parent"]} if state["parent"] else None)
         self.tmp = tempfile.TemporaryDirectory(dir=state["spool"])
-        self.home = Path(self.tmp.name)
+        self.folder = Path(self.tmp.name)
+        self.home = self.folder / "home"
+        self.home.mkdir(mode=0o700)
         self.stopped = False
         self.previous = None
 
@@ -98,15 +101,16 @@ class Resident:
             env["PATH"] = str(Path(self.state["node_bin"]).parent) + os.pathsep + env["PATH"]
         # No first-task prompt in the process-wide profile or driver state.
         cmd = harness(self.name, sdk, self.home, dict(cfg, prompt="", session_id=None), env)
-        self.runtime = dict(path=shutil.which(str(cmd[0]), path=env["PATH"]))
+        self.runtime = dict(filesystem=sandbox.POLICY, path=shutil.which(str(cmd[0]), path=env["PATH"]))
         if self.name == "dsh":
             self.runtime["node_options"] = env["NODE_OPTIONS"]
-        command = self.scope.wrap(cmd)
+        cwd = self.home if self.name in ("zeroclaw", "dsh") else sdk
+        command = self.scope.wrap(sandbox.confined(cmd, sdk, self.home, env, cwd))
         coll = self.state["collection"]
         self.meter = subprocess.Popen(
             [self.state["meter"], str(self.scope.folder or "-"), str(coll["harness_interval_ms"]),
              str(coll["detail_interval_ms"]), "resident", "0", str(self.observer or "-")],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.home, start_new_session=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.folder, start_new_session=True,
         )
         self.events, write_fd = os.pipe()
         try:
@@ -115,14 +119,14 @@ class Resident:
                       stderr=subprocess.DEVNULL, start_new_session=True)
             self.started = mark(snapshot(self.scope.folder))
             self.proc = subprocess.Popen(
-                command, cwd=self.home if self.name in ("zeroclaw", "dsh") else sdk,
+                command, cwd=cwd,
                 stdout=write_fd if self.name == "zeroclaw" else subprocess.DEVNULL, **io,
             )
             self.scope.await_join(self.proc)
             self.scope.verify(self.proc.pid)
             if self.name == "picoclaw":
-                self.driver = subprocess.Popen(["node", HERE / "pico.mjs"], cwd=self.home,
-                                               stdout=subprocess.DEVNULL, **io)
+                driver = sandbox.confined(["node", HERE / "pico.mjs"], None, self.home, env, self.home)
+                self.driver = subprocess.Popen(driver, cwd=self.home, stdout=subprocess.DEVNULL, **io)
         finally:
             os.close(write_fd)
         self.wait(b"R")
@@ -193,7 +197,7 @@ class Resident:
         if self.driver:
             stop(self.driver)
             if self.proc.poll() is None:
-                self.proc.terminate()
+                sandbox.stop_gateway(self.proc)
         stop(self.proc)
         if self.scope.folder and (self.scope.folder / "cgroup.kill").exists():
             (self.scope.folder / "cgroup.kill").write_text("1", encoding="utf-8")
@@ -285,7 +289,7 @@ class Resident:
         self.meter.stdin.flush()
         meter.update(json.loads(self.meter.stdout.readline()))
         for src, dest in (("fast.bin", "fast.bin"), ("segment.raw", "detail.raw")):
-            file = self.home / src
+            file = self.folder / src
             if file.is_file():
                 evidence[dest] = base64.b64encode(file.read_bytes()).decode("ascii")
                 file.unlink()

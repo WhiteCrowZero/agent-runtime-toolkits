@@ -130,6 +130,64 @@ function demo() {
         n.push({ role: 'tool', status: 200, request_bytes: 220, response_bytes: 570 })
       }
     }
+    // Two synthetic sessions for each Harness / Workload combination.
+    const prev = rows[i - 18]?.life.events.session_closed
+    const start = (prev?.t_mono_ns ?? 1e9) + 5e8
+    for (const x of [...fast, ...slow]) x.t_mono_ns += start
+    for (const x of fast) x.cpu_us += (prev?.cpu_us ?? 0) + 250000
+    for (const x of [m.meter, ...q, ...tools]) {
+      x.start_ns += start
+      x.end_ns += start
+      if (num(x.first_content_ns)) x.first_content_ns += start
+    }
+    Object.assign(r, {
+      lifecycle_mode: 'resident',
+      process_id: 'example-' + ((i % 18) + 1),
+      sequence: prev ? 2 : 1,
+    })
+    const events = {
+      previous: prev ?? { t_mono_ns: 1e9, cpu_us: 200000, memory_bytes: fast[0].memory_bytes },
+      session_start: fast[0],
+      task_submit: fast[1],
+      task_done: fast.at(-2),
+      session_closed: fast.at(-1),
+    }
+    if (!prev) {
+      events.process_start = { t_mono_ns: 0, cpu_us: 0, memory_bytes: 0 }
+      events.harness_ready = events.previous
+    } else
+      events.process_exit = {
+        t_mono_ns: m.meter.end_ns + 3e8,
+        cpu_us: fast.at(-1).cpu_us + 70000,
+        memory_bytes: 0,
+      }
+    const phases = {}
+    for (const [k, [, a, b]] of Object.entries(phaseSpec)) {
+      if (events[a] && events[b] && k !== 'waiting')
+        phases[k] = {
+          wall_ns: events[b].t_mono_ns - events[a].t_mono_ns,
+          cpu_us: events[b].cpu_us - events[a].cpu_us,
+        }
+    }
+    attachLifecycle(r, { events, phases, source: '合成演示', process_id: r.process_id, sequence: r.sequence })
+    write('observer/lifecycle.json', r.life)
+    const background = slow.map((x, n) => {
+      const total = fast[n * 10].memory_bytes
+      x['memory.stat'] = {
+        anon: Math.round(total * 0.63),
+        file: Math.round(total * 0.3),
+        kernel: Math.round(total * 0.07),
+      }
+      return {
+        t_mono_ns: x.t_mono_ns,
+        cpu: { ticks: { idle: 710 * n, user: 280 * n, iowait: 10 * n } },
+        memory_bytes: { MemTotal: 8192 * MiB, MemAvailable: (5800 - 20 * (n % 4)) * MiB },
+        network: { eth0: { rx_bytes: n * 7000, tx_bytes: n * 4000 } },
+        disk: { sda: { read_bytes: n * 32000, write_bytes: n * 9000 } },
+      }
+    })
+    write('remote/system.jsonl', background)
+    summarizeServer(r, background)
     const clock = { mono_ns: 0, utc_ns: 0, boot_id: 'demo' }
     write('environment.json', { edge: clock, server: clock })
     let read = 0,
@@ -162,7 +220,7 @@ function demo() {
         native_metrics: { score: i % 5 === 0 ? 0 : i % 7 === 0 ? 0.5 : 1 },
       })
     score(r)
-    summarize(r, m, sec, q, tools, n)
+    summarize(r, m, sec, q, tools, n, fast)
     rows.push(r)
   }
   batch = {
@@ -176,6 +234,7 @@ function demo() {
   batches = [batch]
   warnings = []
   files.clear()
+  activeProcess = null
   compareData.clear()
   detailData = null
   state = initial()

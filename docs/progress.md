@@ -1,5 +1,12 @@
 # 实施进度和验证记录
 
+## 2026-12-24 · 本地文件隔离与 Viewer 回归
+
+- A 端启用 bubblewrap，分离常驻采集目录和 HOME。两端同步代码并另开批次。详见[部署指南](edge-matrix.md)和[接入指南](harness-integration.md)。未部署 VM，未运行付费模型。
+- `ART_REMOTE_HTTP_TEST=1 .venv/bin/python -m unittest discover -s tests` 共 209 项，203 通过，6 跳过。临时 local_http 配置和定制固定 SSE 运行 `.venv/bin/art edge --config <临时清单> --diagnostic-root-pid --output <新批次> --timeout 45 --lifecycle resident`，再以 isolated 另跑一批。六个 Harness 各两题，两批 24 项完成。核对了五个 Harness 的 Shell 写入和文件回读，PicoClaw 四次长结果回读含对应回执。单题服务日志有客户端断开记录。诊断模式缺少 cgroup 采样，不能判断正式测量资格。
+- WSL 本机以相同临时 HOME、空 SDK 和 `/bin/true` 交替比较普通启动和隔离启动。2 对预热后 20 对，包含命令构造、启动和退出，墙钟中位数分别 0.65 和 7.42 ms，配对差中位数 6.84 ms。未测实际设备常驻内存、稳态 I/O 或采集器扰动。
+- 在 runtime-viewer 执行 `python3 build.py`、`node test-viewer.cjs`、`python3 -m unittest test_pack`。浏览器导入第五轮 SimuHome 60 条实际记录，核对 7 个进程、断点、单题增量和 B 端时间线。旧归档保留原值。
+
 ## 2026-12-23 · 原生本地工具和 PicoClaw 转存回读
 
 六个 Harness 放开原生本地工具，PicoClaw 恢复上游内联上限。两端需同步工具集代码，重启服务并另开批次。见[接入指南](harness-integration.md)。

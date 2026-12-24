@@ -713,6 +713,35 @@ img {
   border-radius: 2px;
   margin-right: 5px;
 }
+.stages, .phase-key {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  color: #52647d;
+  font-size: 13px;
+}
+.stages > div {
+  border-left: 4px solid var(--tone);
+  padding-left: 12px;
+  flex: 1;
+}
+.stages strong {
+  display: block;
+  color: #172b46;
+  font-size: 19px;
+}
+.phase-key { margin-bottom: 6px; }
+.phase-dot {
+  display: inline-block;
+  border-radius: 3px;
+  width: 10px;
+  height: 10px;
+  margin-right: 7px;
+}
+@media (max-width: 1320px) {
+  nav button, .sub button { padding: 0 8px; font-size: 13px; }
+  header > .row { gap: 1vw; }
+}
 </style>
 <body>
 <header><div class="wrap row"><strong class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#5be1bd"/><path d="M5 17h5l3-9 5 16 3-10 2 3h4" stroke="#13283a" stroke-width="2.4" fill="none" stroke-linejoin="round"/></svg> Runtime Viewer</strong>
@@ -823,6 +852,10 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
   const usage = (req || []).map((x) => x.usage || {})
   Object.assign(r, {
     wall,
+    ...memoryWindow(light),
+    localCalls: req
+      ? sum(req.map((x) => (x.calls || []).filter((c) => !/workload$/.test(c.name)).length))
+      : null,
     cpu: cpuTime,
     cores: div(cpuTime, wall),
     peak: r.lifecycle_mode === 'resident' ? null : div(end['memory.peak'], MiB),
@@ -830,8 +863,14 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
     covered: seconds.length ? covered / 1e9 : null,
     sampled: div(
       // The last boundary sample has no following interval in seconds.jsonl.
-      stats(light.map((x) => x.memory_bytes), 'max') ??
-        stats(seconds.map((x) => x.sampled_peak_bytes), 'max'),
+      stats(
+        light.map((x) => x.memory_bytes),
+        'max',
+      ) ??
+        stats(
+          seconds.map((x) => x.sampled_peak_bytes),
+          'max',
+        ),
       MiB,
     ),
     requests: req?.length,
@@ -979,6 +1018,8 @@ async function indexFiles(files, progress) {
       r.issues.push('清单缺失或身份不符')
     for (const f of manifest?.files || []) if (!map.has(f)) r.issues.push('缺少 ' + f)
     try {
+      attachLifecycle(r, await from(r, 'observer/lifecycle.json'))
+      summarizeServer(r, (await from(r, 'remote/system.jsonl')) || [])
       summarize(
         r,
         (await from(r, 'observer/meter.json')) || {},
@@ -1126,6 +1167,144 @@ function sampleAt(points, t, hold = false) {
   return points[hold && points[lo][0] > t ? lo - 1 : lo][1]
 }
 
+function field(raw, key) {
+  if (raw && typeof raw === 'object') return raw[key]
+  const v = String(raw ?? '')
+    .split('\n')
+    .find((l) => l.startsWith(key + ' ') || l.startsWith(key + ':'))
+    ?.split(/\s+/)[1]
+  return v != null ? Number(v) : null
+}
+function hostRows(rows) {
+  return rows.map((x) => {
+    const ticks = x.cpu?.ticks
+      ? Object.values(x.cpu.ticks)
+      : x['/proc/stat']?.split('\n')[0].split(/\s+/).slice(1, 9).map(Number)
+    const mem = (k) => x.memory_bytes?.[k] ?? (field(x['/proc/meminfo'], k) ?? NaN) * 1024
+    const network = x.network || {},
+      disk = x.disk || {}
+    for (const l of x['/proc/net/dev']?.split('\n').slice(2) || []) {
+      const [dev, ...v] = l.trim().split(/[:\s]+/)
+      if (dev) network[dev] = { rx_bytes: +v[0], tx_bytes: +v[8] }
+    }
+    for (const l of x['/proc/diskstats']?.split('\n') || []) {
+      const v = l.trim().split(/\s+/)
+      if (v[2]) disk[v[2]] = { read_bytes: +v[5] * 512, write_bytes: +v[9] * 512 }
+    }
+    return {
+      ...x,
+      network,
+      disk,
+      total: ticks ? sum(ticks) : null,
+      idle: x.cpu?.ticks?.idle ?? ticks?.[3],
+      wait: x.cpu?.ticks?.iowait ?? ticks?.[4],
+      available: mem('MemAvailable') / MiB,
+      used: (mem('MemTotal') - mem('MemAvailable')) / MiB,
+      load: parseFloat(x['/proc/loadavg']),
+      temp: div(x.temperature_millidegrees_c ?? parseFloat(x['/sys/class/thermal/thermal_zone0/temp']), 1000),
+      freq: div(
+        x.frequency_khz ?? parseFloat(x['/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq']),
+        1000,
+      ),
+    }
+  })
+}
+
+function memoryWindow(light) {
+  const values = light.map((x) => x.memory_bytes).filter(num)
+  const start = div(values[0], MiB),
+    end = div(values.at(-1), MiB)
+  const high = stats(values, 'max')
+  const low = values.length ? values.reduce((a, b) => Math.min(a, b)) : null
+  return { memStart: start, memEnd: end, memDelta: delta(end, start), memRange: div(delta(high, low), MiB) }
+}
+
+const phaseSpec = {
+  startup: ['进程启动', 'process_start', 'harness_ready', '#8261d3'],
+  idle: ['题前空闲', 'previous', 'session_start', '#c3ccdc'],
+  waiting: ['就绪等待', 'harness_ready', 'task_submit', '#c3ccdc'],
+  setup: ['会话准备', 'session_start', 'task_submit', '#db962b'],
+  task: ['任务执行', 'task_submit', 'task_done', '#3867e8'],
+  cleanup: ['会话清理', 'task_done', 'session_closed', '#079e88'],
+  shutdown: ['进程退出', 'session_closed', 'process_exit', '#d96180'],
+}
+function attachLifecycle(r, life) {
+  if (!life?.events || !life.phases) return
+  if (
+    (life.session_id && life.session_id !== r.run_id) ||
+    (life.process_id && (life.process_id !== r.process_id || life.sequence !== r.sequence))
+  ) {
+    r.issues.push('生命周期与运行身份不符')
+    return
+  }
+  r.life = life
+  for (const k of Object.keys(phaseSpec)) r[k + 'Ms'] = div(life.phases[k]?.wall_ns, 1e6)
+}
+function processGroups(rows) {
+  const groups = new Map()
+  for (const r of rows) {
+    if (!r.run_id) continue
+    const resident = r.lifecycle_mode === 'resident' && r.process_id && Number.isInteger(r.sequence)
+    const key = JSON.stringify([
+      r.batch_id,
+      r.harness,
+      r.workload,
+      resident ? 'process' : 'run',
+      resident ? r.process_id : r.run_id,
+    ])
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(r)
+  }
+  return [...groups.values()].map((g) => g.sort((a, b) => a.sequence - b.sequence))
+}
+function hostCounters(rows) {
+  return rows.map((x) => {
+    function total(devices, key) {
+      return devices.length && devices.every((v) => num(v[key])) ? sum(devices.map((v) => v[key])) : null
+    }
+    const net = Object.entries(x.network)
+      .filter(([k]) => k !== 'lo' && k !== 'loopback0')
+      .map(([, v]) => v)
+    const disk = Object.values(x.disk)
+    return {
+      ...x,
+      rx: total(net, 'rx_bytes'),
+      tx: total(net, 'tx_bytes'),
+      read: total(disk, 'read_bytes'),
+      write: total(disk, 'write_bytes'),
+    }
+  })
+}
+function hostBusy(x, prev) {
+  const diff = (k) => delta(x?.[k], prev?.[k])
+  const total = diff('total'),
+    idle = diff('idle'),
+    wait = diff('wait')
+  return [total, idle, wait].every((v) => num(v) && v >= 0) && total >= idle + wait
+    ? div((total - idle - wait) * 100, total)
+    : null
+}
+function summarizeServer(r, source) {
+  const rows = hostCounters(hostRows(source))
+  const first = rows[0],
+    last = rows.at(-1)
+  const inc = (k) => {
+    const v = delta(last?.[k], first?.[k])
+    return rows.length > 1 && num(v) && v >= 0 ? v : null
+  }
+  Object.assign(r, {
+    serverSamples: rows.length || null,
+    serverWall: div(inc('t_mono_ns'), 1e9),
+    serverBusy: hostBusy(last, first),
+    serverMem: stats(
+      rows.map((x) => x.used),
+      'max',
+    ),
+    serverRxBytes: inc('rx'),
+    serverTxBytes: inc('tx'),
+  })
+}
+
 const $ = (s) => document.querySelector(s),
   main = $('#main'),
   dialog = $('dialog')
@@ -1157,8 +1336,8 @@ const icon = (k) =>
   '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' +
   paths[k] +
   '"/></svg>'
-const tabs = ['批次总览', '运行列表', '运行对比', '原生评分', '归档信息'],
-  icons = ['grid', 'list', 'compare', 'award', 'box']
+const tabs = ['批次总览', '运行列表', '运行对比', '原生评分', '归档信息', '进程时间线'],
+  icons = ['grid', 'list', 'compare', 'award', 'box', 'clock']
 const names = {
   completed: '已完成',
   failed: '失败',
@@ -1191,6 +1370,17 @@ const metrics = {
   peak: ['内核峰值', 'MiB'],
   mem: ['平均内存', 'MiB'],
   sampled: ['采样峰值', 'MiB'],
+  memStart: ['起点内存', 'MiB'],
+  memDelta: ['内存净变化', 'MiB'],
+  memRange: ['内存极差', 'MiB'],
+  localCalls: ['其他工具请求', ''],
+  ...Object.fromEntries(Object.entries(phaseSpec).map(([k, [name]]) => [k + 'Ms', [name, 'ms']])),
+  serverSamples: ['B 采样点', ''],
+  serverWall: ['B 观测窗口', 's'],
+  serverBusy: ['B 整机 CPU', '%'],
+  serverMem: ['B 已用峰值', 'MiB'],
+  serverRxBytes: ['B 接收', 'B'],
+  serverTxBytes: ['B 发送', 'B'],
   rounds: ['模型轮次', ''],
   requests: ['请求', ''],
   first: ['首内容均值', 'ms'],
@@ -1339,6 +1529,8 @@ const initial = () => ({
   offset: 0,
   chosen: new Set(),
   raw: 0,
+  lifeView: 'process',
+  side: 'edge',
 })
 const hs = () => uniq(batch.rows.map((r) => r.harness)),
   color = (h) => colors[hs().indexOf(h) % colors.length]
@@ -1553,7 +1745,13 @@ function overview() {
     ],
     ['平均运行耗时', mean('wall'), 's', 'P95　' + fmt(stats(values('wall'), 'p95')) + ' s', 'clock'],
     ['平均 CPU 时间', mean('cpu'), 's', '平均占用　' + mean('cores') + ' 核', 'cpu'],
-    ['内存' + peakLabel, fmt(stats(values(peakKey), 'max')), 'MiB', '平均内存　' + mean('mem') + ' MiB', 'mem'],
+    [
+      '内存' + peakLabel,
+      fmt(stats(values(peakKey), 'max')),
+      'MiB',
+      '平均内存　' + mean('mem') + ' MiB',
+      'mem',
+    ],
     [
       '模型请求',
       total('requests'),
@@ -1733,15 +1931,18 @@ function overview() {
 const views = [
   ['核心指标', 'wall', 'cpu', 'peak', 'requests', 'tools'],
   ['计算与内存', 'wall', 'cpu', 'cores', 'peak', 'sampled', 'mem'],
+  ['内存变化', 'memStart', 'memDelta', 'memRange', 'sampled', 'localCalls'],
+  ['生命周期', ...Object.keys(phaseSpec).map((k) => k + 'Ms')],
+  ['B 端整机', 'serverWall', 'serverSamples', 'serverBusy', 'serverMem', 'serverRxBytes', 'serverTxBytes'],
   ['模型与工具', 'rounds', 'requests', 'first', 'p95', 'tokens', 'cost', 'tools', 'feedback'],
   ['通信与采集', 'modelBytes', 'toolBytes', 'samples', 'missed', 'dropped', 'observer'],
 ]
 function list(scores = false) {
   const s = state,
     rows = filtered,
-    columns = scores ? [] : views[s.columns].slice(1).map((k) =>
-      s.columns === 0 && k === 'peak' ? peakMetric(batch.rows) : k,
-    )
+    columns = scores
+      ? []
+      : views[s.columns].slice(1).map((k) => (s.columns === 0 && k === 'peak' ? peakMetric(batch.rows) : k))
   const sort = (k, t) => btn(t + (s.sort === k ? (s.desc ? ' ↓' : ' ↑') : ' ↕'), 'sort', k, 'sort')
   const head = [
     '',
@@ -1880,6 +2081,8 @@ function info() {
         模式: p.mode,
         模型: p.model,
         采样器: p.sampler,
+        生命周期: p.lifecycle,
+        'A 端文件隔离': p.harness_filesystem ?? '未声明',
         采集档: p.collection?.edge_profile,
         '核心间隔 ms': p.collection?.harness_interval_ms,
         '明细间隔 ms': p.collection?.detail_interval_ms,
@@ -1957,13 +2160,21 @@ function render() {
     drawDetail()
     return
   }
-  const content = [() => overview() + list() + matrix(), () => list(), comparison, scoring, info]
+  const content = [
+    () => overview() + list() + matrix(),
+    () => list(),
+    comparison,
+    scoring,
+    info,
+    processOverview,
+  ]
   mount(pageHeader(scope) + content[state.page]())
 }
 function change(key, v) {
   if (key === 'batch') {
     batch = batches[+v]
     state = initial()
+    activeProcess = null
     compareData.clear()
   } else state[key] = v
   state.offset = 0
@@ -1995,6 +2206,7 @@ async function loadArchive(entries, append) {
     files = next
     batch = batches.find((b) => b.id === id) || batches[0]
     state = initial()
+    activeProcess = null
     compareData.clear()
     detailData = null
     render()
@@ -2061,7 +2273,9 @@ function start() {
   document.onchange = (e) => {
     const t = e.target,
       k = t.dataset.key
-    if (k === 'scoreGroup') {
+    if (k === 'lifeRun') {
+      run(+t.value, 10)
+    } else if (k === 'scoreGroup') {
       score(batch.rows[state.run], t.value)
       render()
     } else if (k) change(k, t.value)
@@ -2098,6 +2312,22 @@ function start() {
         break
       case 'run':
         run(+v)
+        break
+      case 'process':
+        state.lifeView = 'process'
+        run(+v, 10)
+        break
+      case 'lifeView':
+        change('lifeView', v)
+        break
+      case 'serverTimeline':
+        state.tab = 9
+        state.side = 'server'
+        render()
+        scrollTo(0, 0)
+        break
+      case 'side':
+        change('side', v)
         break
       case 'grade':
         run(+v, 7)
@@ -2300,11 +2530,12 @@ const detailTabs = [
   '进程与 I/O',
   '模型请求',
   '工具与轨迹',
-  '系统环境',
+  'A/B 整机',
   '采集质量',
   '任务与评分',
   '原始文件',
   '联动时间线',
+  '进程时间线',
 ]
 const fold = (t, x) => '<details><summary>' + esc(t) + '</summary>' + pre(x) + '</details>'
 function eventLink(t, body, label = '详情') {
@@ -2328,8 +2559,9 @@ async function run(id, tab) {
   if (state.run == null) {
     backY = scrollY
     returnScroll = [...main.querySelectorAll('.scroll')].map((el) => [el.scrollLeft, el.scrollTop])
-    state.tab = tab ?? (state.page === 3 ? 7 : 0)
+    state.tab = tab ?? (state.page === 3 ? 7 : state.page === 5 ? 10 : 0)
   }
+  if (tab != null) state.tab = tab
   const r = batch.rows[id]
   if (!r) return
   const tick = ++serial
@@ -2420,11 +2652,23 @@ function drawDetail() {
     '　 ·　' +
     esc(r.run_id) +
     '</div><div class="sub">' +
-    [0, 9, 1, 2, 3, 4, 5, 6, 7, 8]
+    [0, 10, 9, 1, 2, 3, 4, 5, 6, 7, 8]
       .map((i) => btn(detailTabs[i], 'tab', i, state.tab === i ? 'active' : ''))
       .join('') +
     '</div>'
-  const pages = [summary, resource, processes, models, trajectory, systems, quality, taskScore, raw, timeline]
+  const pages = [
+    summary,
+    resource,
+    processes,
+    models,
+    trajectory,
+    systems,
+    quality,
+    taskScore,
+    raw,
+    timeline,
+    processDetail,
+  ]
   let body = ''
   try {
     body = r.run_id
@@ -2496,12 +2740,12 @@ function coreCharts(d) {
   const rate = (k) => (x, y) => div(delta(x[k], y?.[k]) * 1000, delta(x.t_mono_ns, y?.t_mono_ns))
   return pair(
     panel(
-      'CPU 占用',
+      'A 端 · CPU 占用',
       trend(d.fast, { 总计: rate('cpu_us'), 用户态: rate('user_us'), 内核态: rate('system_us') }, '核'),
       btn('资源详情 ›', 'tab', 1, 'link'),
     ),
     panel(
-      'Harness 内存占用',
+      'A 端 · Harness 内存占用',
       trend(d.fast, { 'memory.current': (x) => div(x.memory_bytes, MiB) }, 'MiB'),
       btn('进程明细 ›', 'tab', 2, 'link'),
     ),
@@ -2517,7 +2761,9 @@ function summary(r, d) {
       ['模型请求', fmt(r.requests), '次', '已知 ' + fmt(r.tokens) + ' Token', 'chat'],
       ['工具调用', fmt(r.tools), '次', '有反馈 ' + fmt(r.feedback) + ' 次', 'box'],
     ]) +
+    phaseSummary(r) +
     coreCharts(d) +
+    serverSummary(r, d) +
     pair(
       panel(
         '任务与回答',
@@ -2540,14 +2786,6 @@ function summary(r, d) {
       }) + hint('A 端只覆盖 Harness 及原生后代。图表按各自主机的单调时钟显示，不能直接相减。'),
     )
   )
-}
-function field(raw, key) {
-  if (raw && typeof raw === 'object') return raw[key]
-  const v = String(raw ?? '')
-    .split('\n')
-    .find((l) => l.startsWith(key + ' ') || l.startsWith(key + ':'))
-    ?.split(/\s+/)[1]
-  return v != null ? Number(v) : null
 }
 function resource(r, d) {
   const end = d.m.scope?.end || {},
@@ -2574,6 +2812,7 @@ function resource(r, d) {
       }),
     ) +
     coreCharts(d) +
+    memoryChange(r, d) +
     pair(
       panel(
         '内存构成',
@@ -2996,40 +3235,6 @@ function trajectory(r, d) {
     )
   )
 }
-function hostRows(rows) {
-  return rows.map((x) => {
-    const ticks = x.cpu?.ticks
-      ? Object.values(x.cpu.ticks)
-      : x['/proc/stat']?.split('\n')[0].split(/\s+/).slice(1, 9).map(Number)
-    const mem = (k) => x.memory_bytes?.[k] ?? field(x['/proc/meminfo'], k) * 1024
-    const network = x.network || {},
-      disk = x.disk || {}
-    for (const l of x['/proc/net/dev']?.split('\n').slice(2) || []) {
-      const [dev, ...v] = l.trim().split(/[:\s]+/)
-      if (dev) network[dev] = { rx_bytes: +v[0], tx_bytes: +v[8] }
-    }
-    for (const l of x['/proc/diskstats']?.split('\n') || []) {
-      const v = l.trim().split(/\s+/)
-      if (v[2]) disk[v[2]] = { read_bytes: +v[5] * 512, write_bytes: +v[9] * 512 }
-    }
-    return {
-      ...x,
-      network,
-      disk,
-      total: ticks ? sum(ticks) : null,
-      idle: x.cpu?.ticks?.idle ?? ticks?.[3],
-      wait: x.cpu?.ticks?.iowait ?? ticks?.[4],
-      available: mem('MemAvailable') / MiB,
-      used: (mem('MemTotal') - mem('MemAvailable')) / MiB,
-      load: parseFloat(x['/proc/loadavg']),
-      temp: div(x.temperature_millidegrees_c ?? parseFloat(x['/sys/class/thermal/thermal_zone0/temp']), 1000),
-      freq: div(
-        x.frequency_khz ?? parseFloat(x['/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq']),
-        1000,
-      ),
-    }
-  })
-}
 function host(title, source, info) {
   const rows = hostRows(source)
   const first = rows[0],
@@ -3071,8 +3276,7 @@ function host(title, source, info) {
       trend(
         rows,
         {
-          'CPU 忙碌': (x, y) =>
-            div((diff('total', x, y) - diff('idle', x, y) - diff('wait', x, y)) * 100, diff('total', x, y)),
+          'CPU 忙碌': hostBusy,
           'I/O 等待': (x, y) => div(diff('wait', x, y) * 100, diff('total', x, y)),
         },
         '%',
@@ -3089,6 +3293,7 @@ function host(title, source, info) {
 }
 function systems(r, d) {
   return (
+    serverSummary(r, d) +
     hint('整机曲线各自从首个采样点计时。网卡和磁盘展示首末差值，包含其他进程活动。') +
     pair(host('A 端 · 边缘设备', d.a, d.env.edge), host('B 端 · 服务主机', d.b, d.env.server))
   )
@@ -3163,13 +3368,23 @@ function scoreNotes(metrics, termination, history = []) {
       const attempts = (Array.isArray(history) ? history : [])
         .map((step) => parse(step?.action))
         .filter((call) => call?.name === action.name)
-      notes.push('动作未匹配　' + action.name + '　期望 ' + JSON.stringify(action.arguments ?? {}) +
-        (attempts.length ? '，轨迹中同名调用 ' + attempts.map((x) => JSON.stringify(x.arguments)).join('、') : ''))
+      notes.push(
+        '动作未匹配　' +
+          action.name +
+          '　期望 ' +
+          JSON.stringify(action.arguments ?? {}) +
+          (attempts.length
+            ? '，轨迹中同名调用 ' + attempts.map((x) => JSON.stringify(x.arguments)).join('、')
+            : ''),
+      )
     }
   }
   if (metrics.terminal?.won === false)
-    notes.push('环境未判定成功' + (termination === 'step_limit' ? '，已达步数上限' : '') +
-      (num(metrics.average_steps) ? '（' + metrics.average_steps + ' 步）' : ''))
+    notes.push(
+      '环境未判定成功' +
+        (termination === 'step_limit' ? '，已达步数上限' : '') +
+        (num(metrics.average_steps) ? '（' + metrics.average_steps + ' 步）' : ''),
+    )
   if (Array.isArray(metrics.required_actions)) {
     for (const action of metrics.required_actions)
       if (action?.invoked === false)
@@ -3358,24 +3573,31 @@ function comparison() {
 }
 
 function timeline(r, d) {
-  const { shift, note: clockNote } = timelineClock(d.env, d.m.control)
-  const network = hostRows(d.a).map((x) => {
-    const devices = Object.entries(x.network)
-      .filter(([k]) => k !== 'lo')
-      .map(([, v]) => v)
-    const total = (k) =>
-      devices.length && devices.every((v) => num(v[k])) ? sum(devices.map((v) => v[k])) : null
-    return { t_mono_ns: x.t_mono_ns, rx: total('rx_bytes'), tx: total('tx_bytes') }
-  })
+  const server = state.side === 'server'
+  const { shift, note: clockNote } = server
+    ? { shift: 0, note: '事件与资源使用 B 端同一单调时钟。' }
+    : timelineClock(d.env, d.m.control)
+  const host = hostCounters(hostRows(server ? d.b : d.a))
   const tracks = [
-    ['CPU · 核', intervalRates(d.fast, ['cpu_us'], 1e6), ['CPU']],
-    ['内存 · MiB', d.fast.map((x) => [x.t_mono_ns, div(x.memory_bytes, MiB)]), ['内存']],
-    ['整机网络 · KiB/s', intervalRates(network, ['rx', 'tx'], 1024), ['接收', '发送']],
-    ['块 I/O · KiB/s', intervalRates(d.slow.map(blockCounters), ['read', 'write'], 1024), ['读', '写']],
+    server
+      ? ['整机 CPU · %', host.map((x, i) => [x.t_mono_ns, hostBusy(x, host[i - 1])]), ['CPU 忙碌']]
+      : ['CPU · 核', intervalRates(d.fast, ['cpu_us'], 1e6), ['CPU']],
+    server
+      ? ['整机已用内存 · MiB', host.map((x) => [x.t_mono_ns, x.used]), ['已用内存']]
+      : ['内存 · MiB', d.fast.map((x) => [x.t_mono_ns, div(x.memory_bytes, MiB)]), ['内存']],
+    ['整机网络 · KiB/s', intervalRates(host, ['rx', 'tx'], 1024), ['接收', '发送']],
+    [
+      server ? '整机磁盘 · KiB/s' : '块 I/O · KiB/s',
+      intervalRates(server ? host : d.slow.map(blockCounters), ['read', 'write'], 1024),
+      ['读', '写'],
+    ],
   ]
-  const meter = d.m.meter
-  const origin = meter?.start_ns ?? d.fast[0]?.t_mono_ns ?? network[0]?.t_mono_ns ?? d.slow[0]?.t_mono_ns
-  if (!num(origin)) return empty('缺少 A 端时间基准')
+  const meter = server ? { start_ns: host[0]?.t_mono_ns ?? statsFirstEvent(d) } : d.m.meter
+  const origin = server
+    ? meter.start_ns
+    : (meter?.start_ns ?? d.fast[0]?.t_mono_ns ?? host[0]?.t_mono_ns ?? d.slow[0]?.t_mono_ns)
+  if (!num(origin))
+    return panel('运行联动时间线', empty(server ? '缺少 B 端采样和事件' : '缺少 A 端时间基准'), sideButtons())
   const sec = (t) => (t - origin) / 1e9
   let min = 0,
     max = num(meter?.end_ns) ? sec(meter.end_ns) : 0
@@ -3472,7 +3694,7 @@ function timeline(r, d) {
             axisTick: { show: false },
             axisLine: { show: false },
           }
-        : { ...axis, type: 'value', gridIndex: i, min: 0, splitNumber: 3 },
+        : { ...axis, type: 'value', gridIndex: i, scale: i === 1, splitNumber: 3 },
     ),
     dataZoom: ['slider', 'inside'].map((type) => ({
       type,
@@ -3484,16 +3706,17 @@ function timeline(r, d) {
     })),
     series,
   }
-  const note =
-    'CPU、内存和块 I/O 属于 Harness，网络汇总 A 端非回环网卡。速率按采样区间平均，内存取最近一次已采样值。' +
-    clockNote
+  const note = server
+    ? 'B 端整机含其他进程，网卡排除回环，磁盘可能重复统计分区。外部模型服务没有资源采样。' + clockNote
+    : 'CPU、内存和块 I/O 属于 Harness，网络汇总 A 端非回环网卡。速率按采样区间平均，内存取最近一次已采样值。' +
+      clockNote
   return panel(
     '运行联动时间线',
     hint(note) +
       '<div id="timeline-readout"></div><div class="timeline-wrap">' +
       chart(option, null, 790) +
       '<i hidden></i></div>',
-    '<small>移动查看 · 滚轮缩放 · 拖动平移 · 双击复位</small>',
+    '<small>移动查看 · 滚轮缩放 · 拖动平移 · 双击复位</small>' + sideButtons(),
   )
 }
 
@@ -3502,7 +3725,7 @@ function bindTimeline(c) {
     cursor = $('.timeline-wrap > i')
   const { series } = plots[0].option
   const spans = series.at(-1).data
-  const units = ['核', 'MiB', 'KiB/s', 'KiB/s', 'KiB/s', 'KiB/s']
+  const units = [state.side === 'server' ? '%' : '核', 'MiB', 'KiB/s', 'KiB/s', 'KiB/s', 'KiB/s']
   function show(x) {
     const t = c.convertFromPixel({ xAxisIndex: 0 }, x)
     if (!num(t)) return
@@ -3542,6 +3765,577 @@ function bindTimeline(c) {
   })
   c.on('datazoom', () => show(parseFloat(cursor.style.left)))
   c.on('finished', () => show(Math.min(c.getWidth() - 32, parseFloat(cursor.style.left))))
+}
+
+function statsFirstEvent(d) {
+  return [...d.q, ...d.t]
+    .map((x) => x.start_ns)
+    .filter(num)
+    .sort((a, b) => a - b)[0]
+}
+function sideButtons() {
+  return (
+    btn('A 端 · Harness', 'side', 'edge', state.side === 'edge' ? 'primary' : '') +
+    btn('B 端 · 整机', 'side', 'server', state.side === 'server' ? 'primary' : '')
+  )
+}
+function serverSummary(r, d) {
+  const time = (rows) => fmt(div(stats(rows.map(duration), 'sum'), 1000), 3)
+  return panel(
+    'B 端 · 服务主机与调用',
+    kv({
+      '整机 CPU 忙碌 %': fmt(r.serverBusy),
+      '已用内存峰值 MiB': fmt(r.serverMem),
+      '整机接收 / 发送': bytes(r.serverRxBytes) + ' / ' + bytes(r.serverTxBytes),
+      '观测窗口 s / 采样点': fmt(r.serverWall) + ' / ' + fmt(r.serverSamples),
+      '网关请求累计 s': time(d.q),
+      'Workload 调用累计 s': time(d.t),
+      '模型首内容均值 ms': fmt(r.first),
+      主机: d.env.server?.host,
+    }) +
+      hint(
+        (d.b.length ? '整机采样含其他进程，窗口可能长于 A 端会话。' : '缺少 B 端整机采样。') +
+          '调用时长按记录累加，可能重叠。网关耗时包含外部推理与传输。',
+      ),
+    btn('查看 B 端时间线 ›', 'serverTimeline', '', 'link'),
+  )
+}
+
+// Keep only numeric series for the currently inspected process. Never retain
+// process snapshots, model inputs, or other runs' full detail objects here.
+let activeProcess
+function processParts(rows) {
+  const segments = []
+  for (const r of rows) {
+    const prev = segments.at(-1)?.at(-1)
+    const last = prev?.life?.events.session_closed?.t_mono_ns
+    const start = r.life?.events.previous?.t_mono_ns
+    if (
+      !prev ||
+      r.sequence !== prev.sequence + 1 ||
+      !num(last) ||
+      start !== last ||
+      prev.life.events.process_exit ||
+      r.life.events.process_start
+    )
+      segments.push([])
+    segments.at(-1).push(r)
+  }
+  return segments
+}
+function phaseRows(r) {
+  if (!r.life) return []
+  const { events, phases } = r.life
+  return Object.entries(phaseSpec).flatMap(([key, [name, a, b, color]]) => {
+    const first = events[key === 'shutdown' && !r.life.process_id ? 'task_done' : a],
+      last = events[b]
+    if (!num(first?.t_mono_ns) || !num(last?.t_mono_ns) || !num(phases[key]?.wall_ns)) return []
+    return [{ key, name, color, first, last, wall: r[key + 'Ms'], cpu: div(phases[key].cpu_us, 1000) }]
+  })
+}
+const signed = (x) => (num(x) ? (x > 0 ? '+' : '') + fmt(x, 3) : '—')
+const stageTime = (x) => (!num(x) ? '—' : x >= 1000 ? fmt(x / 1000, 3) + ' s' : fmt(x, 3) + ' ms')
+function phaseSummary(r) {
+  const rows = phaseRows(r)
+  if (!rows.length) return ''
+  return panel(
+    'A 端 · 生命周期',
+    '<div class="stages">' +
+      rows
+        .map(
+          (p) =>
+            '<div style="--tone:' +
+            p.color +
+            '">' +
+            p.name +
+            '<strong>' +
+            stageTime(p.wall) +
+            '</strong></div>',
+        )
+        .join('') +
+      '</div>' +
+      (r.lifecycle_mode === 'resident'
+        ? hint(
+            '常驻进程第 ' + esc(r.sequence) + ' 题。单题耗时包含准备、任务和清理，启动与退出只记在对应边界。',
+          )
+        : ''),
+    btn('查看进程时间线 ›', 'tab', 10, 'link'),
+  )
+}
+function memoryChange(r, d) {
+  const start = r.memStart
+  return panel(
+    '相对起点的内存变化',
+    kv({
+      '起点 MiB': fmt(start, 3),
+      '末点 MiB': fmt(r.memEnd, 3),
+      '净变化 MiB': signed(r.memDelta),
+      '极差 MiB': fmt(r.memRange, 3),
+    }) +
+      trend(d.fast, { 相对起点: (x) => delta(div(x.memory_bytes, MiB), start) }, 'MiB') +
+      hint('以首个有效轻量样本为零。极差为最高值减最低值。文件页可能跨题保留，shmem 包含在文件页中。'),
+  )
+}
+function processOverview() {
+  const groups = processGroups(filtered)
+  const total = (rows, k) =>
+    stageTime(
+      stats(
+        rows.map((r) => r[k + 'Ms']),
+        'sum',
+      ),
+    )
+  return panel(
+    'A 端 · 按实际进程查看',
+    hint(
+      '按筛选结果汇总已记录的阶段。点击进程查看本批次中该进程的全部已导入会话。缺少进程标识时单独列出，缺失时段不补零。',
+    ) +
+      table(
+        [
+          'Harness',
+          'Workload',
+          '进程 / 单题',
+          '题数',
+          '连续段',
+          '启动',
+          '空闲',
+          '准备 / 等待',
+          '任务',
+          '清理',
+          '退出',
+          '采样峰值 MiB',
+        ],
+        groups.map((rows) => {
+          const r = rows[0]
+          return tr(
+            [
+              dot(r.harness),
+              esc(r.workload),
+              btn(esc(String(r.process_id || r.run_id).slice(0, 10)) + ' ›', 'process', r.id, 'link'),
+              rows.length,
+              processParts(rows).length,
+              ...[
+                'startup',
+                'idle',
+                r.lifecycle_mode === 'resident' ? 'setup' : 'waiting',
+                'task',
+                'cleanup',
+                'shutdown',
+              ].map((k) => total(rows, k)),
+              fmt(
+                stats(
+                  rows.map((x) => x.sampled),
+                  'max',
+                ),
+              ),
+            ],
+            r.id,
+          )
+        }),
+      ),
+    tag(groups.length + ' 组'),
+  )
+}
+function compactSeries(light, slow) {
+  return {
+    fast: light.map((x) => [x.t_mono_ns, div(x.memory_bytes, MiB), x.cpu_us]),
+    detail: slow.map((x) => [
+      x.t_mono_ns,
+      ...['anon', 'file', 'kernel'].map((k) => div(field(x['memory.stat'], k), MiB)),
+    ]),
+  }
+}
+async function loadProcess(cache, rows) {
+  try {
+    await pool(rows, async (r) => {
+      if (cache !== activeProcess) return
+      const [fast, slow, between, detail] = await Promise.all(
+        ['light', 'processes', 'between-sessions', 'between-sessions-detail'].map((k) => resources(r, k)),
+      )
+      cache.data.set(
+        r,
+        compactSeries([...(between || []), ...(fast || [])], [...(detail || []), ...(slow || [])]),
+      )
+    })
+    cache.ready = true
+  } catch {
+    cache.error = true
+  }
+  if (
+    activeProcess === cache &&
+    $('#loading').hidden &&
+    state.tab === 10 &&
+    rows.includes(batch.rows[state.run])
+  )
+    render()
+}
+function processDetail(r, d) {
+  const all = processGroups(batch.rows),
+    rows = all.find((g) => g.includes(r))
+  const full = state.lifeView === 'process',
+    relative = state.lifeView === 'delta'
+  if (full && activeProcess?.first !== rows[0]) {
+    activeProcess = { first: rows[0], data: new Map() }
+    loadProcess(activeProcess, rows)
+  }
+  const cache = full ? activeProcess : { ready: true, data: new Map([[r, compactSeries(d.fast, d.slow)]]) }
+  const segments = processParts(rows)
+  const resident = r.lifecycle_mode === 'resident'
+  const selected = full ? rows : [r]
+  const totals = (k) =>
+    stageTime(
+      stats(
+        selected.map((x) => x[k + 'Ms']),
+        'sum',
+      ),
+    )
+  const phases = phaseRows(r)
+  const label = (x) => '#' + (x.sequence ?? x.id + 1) + '　' + x.task_id
+  const navigation =
+    select(
+      'lifeRun',
+      all.map((g) => [
+        g.includes(r) ? r.id : g[0].id,
+        g[0].harness +
+          ' · ' +
+          g[0].workload +
+          ' · ' +
+          (g[0].process_id?.slice(0, 7) || g[0].case_id) +
+          ' · ' +
+          g.length +
+          ' 题',
+      ]),
+      r.id,
+      '进程',
+    ) +
+    select(
+      'lifeRun',
+      rows.map((x) => [x.id, label(x)]),
+      r.id,
+      '会话',
+    )
+  const controls = [
+    ['process', '整个进程'],
+    ['session', '单题绝对值'],
+    ['delta', '单题增量'],
+  ]
+    .map(([v, t]) => btn(t, 'lifeView', v, state.lifeView === v ? 'primary' : ''))
+    .join('')
+  const first = rows[0],
+    last = rows.at(-1)
+  const caption = resident
+    ? [
+        rows.length + ' 题',
+        segments.length + ' 个连续段',
+        num(first.startupMs) ? '启动 ' + stageTime(first.startupMs) : '启动未收录',
+        num(last.shutdownMs) ? '退出 ' + stageTime(last.shutdownMs) : '退出未收录',
+      ].join('　·　')
+    : '独立运行或缺少常驻标识'
+  return (
+    panel(
+      'A 端 · ' + esc(caption),
+      '<div class="row">' + navigation + '<div class="push row">' + controls + '</div></div>',
+    ) +
+    kpis([
+      [resident ? '空闲合计' : '就绪等待', totals(resident ? 'idle' : 'waiting'), '', '含调度等待', 'clock'],
+      ['任务合计', totals('task'), '', '提交至完成', 'chat'],
+      ['会话清理', totals('cleanup'), '', '完成至关闭', 'check'],
+      ['所选题净变化', signed(r.memDelta), 'MiB', '极差 ' + fmt(r.memRange, 3) + ' MiB', 'mem'],
+      ['所选题工具请求', fmt(r.localCalls), '次', '不含 Workload 调用', 'box'],
+    ]) +
+    panel(
+      relative ? '内存变化 · 相对本题起点' : '进程资源 · cgroup v2',
+      (cache.error
+        ? empty('无法读取进程资源')
+        : !cache.ready
+          ? empty('正在读取同一进程的采样…')
+          : lifeChart(full ? segments : [[r]], cache.data, r, full, relative)) +
+        hint(
+          (full ? '按 A 端单调时间显示。留白表示缺题或采样中断，边界点含阶段快照。' : '单题采用会话窗口。') +
+            (relative ? '总量和各分项分别减去各自首个有效值。' : '') +
+            '匿名页、文件页和内核内存来自低频明细，采样时刻可能不同。点击阶段条切换题目。',
+        ),
+      tag('当前题 #' + (r.sequence ?? r.id + 1)),
+    ) +
+    panel(
+      '所选题 · 阶段明细',
+      (phases.length
+        ? table(
+            ['阶段', '墙钟', 'CPU 时间', '开始 MiB', '结束 MiB', '净变化 MiB'],
+            phases.map((p) =>
+              tr([
+                '<i class="phase-dot" style="background:' + p.color + '"></i>' + p.name,
+                stageTime(p.wall),
+                stageTime(p.cpu),
+                fmt(div(p.first.memory_bytes, MiB), 3),
+                fmt(div(p.last.memory_bytes, MiB), 3),
+                signed(div(delta(p.last.memory_bytes, p.first.memory_bytes), MiB)),
+              ]),
+            ),
+          )
+        : empty('未记录生命周期事件')) +
+        hint('退出表示进程结束。会话清理只覆盖适配器关闭会话的时间，后续归档和观察组清理另计。') +
+        (r.life ? fold('生命周期原始记录', r.life) : ''),
+      tag(r.life?.source || '缺少来源'),
+    ) +
+    panel(
+      '同一进程 · 会话顺序',
+      table(
+        [
+          '序号',
+          '任务',
+          '空闲',
+          '准备 / 等待',
+          '执行',
+          '清理',
+          '起点 MiB',
+          '末点 MiB',
+          '净变化 MiB',
+          '极差 MiB',
+          '其他工具请求',
+        ],
+        rows.map((x) =>
+          tr(
+            [
+              x === r ? tag('当前 ' + (x.sequence ?? 1)) : esc(x.sequence ?? 1),
+              esc(x.task_id),
+              stageTime(x.idleMs),
+              stageTime(x.setupMs ?? x.waitingMs),
+              stageTime(x.taskMs),
+              stageTime(x.cleanupMs),
+              fmt(x.memStart, 3),
+              fmt(x.memEnd, 3),
+              signed(x.memDelta),
+              fmt(x.memRange, 3),
+              fmt(x.localCalls),
+            ],
+            x.id,
+          ),
+        ),
+      ),
+      btn('查看全部进程', 'page', 5, 'link'),
+    )
+  )
+}
+
+function lifeChart(segments, data, focus, full, relative) {
+  const spans = [],
+    chunks = []
+  let origin = Infinity,
+    end = -Infinity
+  const include = (t) => {
+    if (num(t)) {
+      origin = Math.min(origin, t)
+      end = Math.max(end, t)
+    }
+  }
+  for (const group of segments) {
+    const fast = [],
+      detail = []
+    for (const r of group) {
+      const samples = data.get(r)
+      for (const p of samples.fast) fast.push(p)
+      for (const p of samples.detail) detail.push(p)
+      for (const p of phaseRows(r)) {
+        if (!full && r.lifecycle_mode === 'resident' && !['setup', 'task', 'cleanup'].includes(p.key))
+          continue
+        spans.push({ r, ...p })
+        for (const point of [p.first, p.last]) {
+          include(point.t_mono_ns)
+          if (full && num(point.memory_bytes)) fast.push([point.t_mono_ns, point.memory_bytes / MiB])
+        }
+      }
+    }
+    for (const points of [fast, detail]) {
+      points.sort((a, b) => a[0] - b[0])
+      include(points[0]?.[0])
+      include(points.at(-1)?.[0])
+    }
+    chunks.push({ fast, detail })
+  }
+  if (!num(origin)) return empty('没有可用的采样或阶段记录')
+  const secs = (t) => (t - origin) / 1e9
+  const lines = ['总内存', '匿名页', '文件页', '内核内存']
+    .map((name, i) => {
+      const points = []
+      const period = batch.plan.collection?.[i ? 'detail_interval_ms' : 'harness_interval_ms']
+      for (const c of chunks) {
+        const values = i ? c.detail : c.fast,
+          idx = i || 1
+        const base = relative ? values.find((x) => num(x[idx]))?.[idx] : 0
+        let last
+        for (const x of values) {
+          if (!num(x[0]) || x[0] === last) continue
+          if (points.length && (!num(last) || (period > 0 && x[0] - last > period * 2e6))) {
+            points.push([(points.at(-1)[0] + secs(x[0])) / 2, null])
+          }
+          points.push([secs(x[0]), delta(x[idx], base)])
+          last = x[0]
+        }
+      }
+      return {
+        type: 'line',
+        name,
+        data: points,
+        showSymbol: points.length < 30,
+        symbolSize: 5,
+        symbol: 'circle',
+        itemStyle: { color: colors[i] },
+        lineStyle: { width: i ? 1.6 : 2.3 },
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        emphasis: { focus: 'series' },
+      }
+    })
+    .filter((s) => s.data.some((p) => num(p[1])))
+  const period = batch.plan.collection?.harness_interval_ms
+  const cpu = []
+  for (const c of chunks) {
+    let prev
+    for (const x of c.fast) {
+      // Phase snapshots can be just microseconds apart. Use the original
+      // light stream only, with no differencing across missing sessions.
+      if (!num(x[2])) continue
+      const elapsed = delta(x[0], prev?.[0])
+      const used = delta(x[2], prev?.[2])
+      const valid = elapsed > 0 && used >= 0 && (!period || elapsed <= period * 2e6)
+      cpu.push([secs(x[0]), valid ? div(used * 1000, elapsed) : null])
+      prev = x
+    }
+  }
+  const hasCpu = cpu.some((p) => num(p[1]))
+  const ids = hasCpu ? [0, 1, 2] : [0, 1]
+  const task = spans.find((p) => p.r === focus && p.key === 'task')
+  if (full && task && lines.length)
+    lines[0].markArea = {
+      silent: true,
+      itemStyle: { color: 'rgba(56,103,232,.07)' },
+      data: [[{ xAxis: secs(task.first.t_mono_ns) }, { xAxis: secs(task.last.t_mono_ns) }]],
+    }
+  const bars = spans.map((p) => ({
+    name: '#' + (p.r.sequence ?? p.r.id + 1) + ' ' + p.name + '  ' + stageTime(p.wall),
+    value: [secs(p.first.t_mono_ns), secs(p.last.t_mono_ns), 0, p.r.id],
+    itemStyle: { color: p.color, opacity: p.r === focus ? 1 : 0.52 },
+  }))
+  const lane = {
+    type: 'custom',
+    name: '生命周期',
+    clip: true,
+    data: bars,
+    encode: { x: [0, 1], y: 2 },
+    z: 5,
+    renderItem(params, api) {
+      const [x, y] = api.coord([api.value(0), 0]),
+        right = api.coord([api.value(1), 0])[0]
+      const w = Math.max(2, right - x)
+      const items = [
+        {
+          type: 'rect',
+          shape: { x, y: y - 13, width: w, height: 26, r: 2 },
+          style: { fill: api.visual('color'), opacity: api.value(3) === focus.id ? 1 : 0.58 },
+        },
+      ]
+      const span = spans[params.dataIndex]
+      if (w > 36 && span.key === 'task')
+        items.push({
+          type: 'text',
+          style: {
+            x: x + w / 2,
+            y,
+            text: '#' + (span.r.sequence ?? span.r.id + 1),
+            fill: 'white',
+            align: 'center',
+            verticalAlign: 'middle',
+            font: 'bold 12px sans-serif',
+          },
+        })
+      return { type: 'group', children: items }
+    },
+    tooltip: { trigger: 'item', formatter: (p) => p.name },
+  }
+  const max = Math.max(0.001, secs(end))
+  const key =
+    '<div class="phase-key">' +
+    uniq(spans.map((p) => p.key))
+      .map(
+        (k) =>
+          '<span><i class="phase-dot" style="background:' +
+          phaseSpec[k][3] +
+          '"></i>' +
+          phaseSpec[k][0] +
+          '</span>',
+      )
+      .join('') +
+    '</div>'
+  return (
+    key +
+    chart(
+      {
+        legend: {
+          data: lines.map((s) => s.name),
+          top: 50,
+          right: 22,
+          icon: 'roundRect',
+          itemWidth: 13,
+          itemHeight: 7,
+        },
+        grid: [
+          { left: 75, right: 36, top: 2, height: 38 },
+          { left: 75, right: 36, top: 89, height: 228 },
+          ...(hasCpu ? [{ left: 75, right: 36, top: 362, height: 98 }] : []),
+        ],
+        xAxis: ids.map((i) => ({
+          ...axis,
+          type: 'value',
+          gridIndex: i,
+          min: 0,
+          max,
+          axisLabel: { show: i === ids.at(-1), formatter: (v) => fmt(v, 2) + ' s' },
+        })),
+        yAxis: [
+          { type: 'category', data: ['阶段'], axisLine: { show: false }, axisTick: { show: false } },
+          { ...axis, gridIndex: 1, type: 'value', name: 'MiB', scale: relative || !full },
+          ...(hasCpu ? [{ ...axis, gridIndex: 2, type: 'value', name: 'CPU · 核', splitNumber: 3 }] : []),
+        ],
+        axisPointer: { link: [{ xAxisIndex: ids.slice(1) }] },
+        dataZoom: ['slider', 'inside'].map((type) => ({
+          type,
+          xAxisIndex: ids,
+          filterMode: 'none',
+          bottom: 6,
+          height: 18,
+          showDetail: false,
+        })),
+        tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v, 3) + ' MiB' },
+        series: [
+          lane,
+          ...lines,
+          ...(hasCpu
+            ? [
+                {
+                  type: 'line',
+                  name: 'CPU',
+                  step: 'start',
+                  showSymbol: false,
+                  xAxisIndex: 2,
+                  yAxisIndex: 2,
+                  data: cpu,
+                  lineStyle: { width: 1.4 },
+                  itemStyle: { color: '#35869a' },
+                  areaStyle: { opacity: 0.1 },
+                  tooltip: { valueFormatter: (v) => fmt(v, 3) + ' 核' },
+                },
+              ]
+            : []),
+        ],
+      },
+      (p) => {
+        if (p.seriesIndex === 0) run(p.value[3], 10)
+      },
+      hasCpu ? 525 : 385,
+    ) +
+    (lines.length ? '' : hint('此区间未记录内存样本。'))
+  )
 }
 
 // Synthetic data stays in memory and is replaced when a directory is opened.
@@ -3676,6 +4470,64 @@ function demo() {
         n.push({ role: 'tool', status: 200, request_bytes: 220, response_bytes: 570 })
       }
     }
+    // Two synthetic sessions for each Harness / Workload combination.
+    const prev = rows[i - 18]?.life.events.session_closed
+    const start = (prev?.t_mono_ns ?? 1e9) + 5e8
+    for (const x of [...fast, ...slow]) x.t_mono_ns += start
+    for (const x of fast) x.cpu_us += (prev?.cpu_us ?? 0) + 250000
+    for (const x of [m.meter, ...q, ...tools]) {
+      x.start_ns += start
+      x.end_ns += start
+      if (num(x.first_content_ns)) x.first_content_ns += start
+    }
+    Object.assign(r, {
+      lifecycle_mode: 'resident',
+      process_id: 'example-' + ((i % 18) + 1),
+      sequence: prev ? 2 : 1,
+    })
+    const events = {
+      previous: prev ?? { t_mono_ns: 1e9, cpu_us: 200000, memory_bytes: fast[0].memory_bytes },
+      session_start: fast[0],
+      task_submit: fast[1],
+      task_done: fast.at(-2),
+      session_closed: fast.at(-1),
+    }
+    if (!prev) {
+      events.process_start = { t_mono_ns: 0, cpu_us: 0, memory_bytes: 0 }
+      events.harness_ready = events.previous
+    } else
+      events.process_exit = {
+        t_mono_ns: m.meter.end_ns + 3e8,
+        cpu_us: fast.at(-1).cpu_us + 70000,
+        memory_bytes: 0,
+      }
+    const phases = {}
+    for (const [k, [, a, b]] of Object.entries(phaseSpec)) {
+      if (events[a] && events[b] && k !== 'waiting')
+        phases[k] = {
+          wall_ns: events[b].t_mono_ns - events[a].t_mono_ns,
+          cpu_us: events[b].cpu_us - events[a].cpu_us,
+        }
+    }
+    attachLifecycle(r, { events, phases, source: '合成演示', process_id: r.process_id, sequence: r.sequence })
+    write('observer/lifecycle.json', r.life)
+    const background = slow.map((x, n) => {
+      const total = fast[n * 10].memory_bytes
+      x['memory.stat'] = {
+        anon: Math.round(total * 0.63),
+        file: Math.round(total * 0.3),
+        kernel: Math.round(total * 0.07),
+      }
+      return {
+        t_mono_ns: x.t_mono_ns,
+        cpu: { ticks: { idle: 710 * n, user: 280 * n, iowait: 10 * n } },
+        memory_bytes: { MemTotal: 8192 * MiB, MemAvailable: (5800 - 20 * (n % 4)) * MiB },
+        network: { eth0: { rx_bytes: n * 7000, tx_bytes: n * 4000 } },
+        disk: { sda: { read_bytes: n * 32000, write_bytes: n * 9000 } },
+      }
+    })
+    write('remote/system.jsonl', background)
+    summarizeServer(r, background)
     const clock = { mono_ns: 0, utc_ns: 0, boot_id: 'demo' }
     write('environment.json', { edge: clock, server: clock })
     let read = 0,
@@ -3708,7 +4560,7 @@ function demo() {
         native_metrics: { score: i % 5 === 0 ? 0 : i % 7 === 0 ? 0.5 : 1 },
       })
     score(r)
-    summarize(r, m, sec, q, tools, n)
+    summarize(r, m, sec, q, tools, n, fast)
     rows.push(r)
   }
   batch = {
@@ -3722,6 +4574,7 @@ function demo() {
   batches = [batch]
   warnings = []
   files.clear()
+  activeProcess = null
   compareData.clear()
   detailData = null
   state = initial()

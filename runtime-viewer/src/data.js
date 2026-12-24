@@ -46,6 +46,10 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
   const usage = (req || []).map((x) => x.usage || {})
   Object.assign(r, {
     wall,
+    ...memoryWindow(light),
+    localCalls: req
+      ? sum(req.map((x) => (x.calls || []).filter((c) => !/workload$/.test(c.name)).length))
+      : null,
     cpu: cpuTime,
     cores: div(cpuTime, wall),
     peak: r.lifecycle_mode === 'resident' ? null : div(end['memory.peak'], MiB),
@@ -53,8 +57,14 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
     covered: seconds.length ? covered / 1e9 : null,
     sampled: div(
       // The last boundary sample has no following interval in seconds.jsonl.
-      stats(light.map((x) => x.memory_bytes), 'max') ??
-        stats(seconds.map((x) => x.sampled_peak_bytes), 'max'),
+      stats(
+        light.map((x) => x.memory_bytes),
+        'max',
+      ) ??
+        stats(
+          seconds.map((x) => x.sampled_peak_bytes),
+          'max',
+        ),
       MiB,
     ),
     requests: req?.length,
@@ -202,6 +212,8 @@ async function indexFiles(files, progress) {
       r.issues.push('清单缺失或身份不符')
     for (const f of manifest?.files || []) if (!map.has(f)) r.issues.push('缺少 ' + f)
     try {
+      attachLifecycle(r, await from(r, 'observer/lifecycle.json'))
+      summarizeServer(r, (await from(r, 'remote/system.jsonl')) || [])
       summarize(
         r,
         (await from(r, 'observer/meter.json')) || {},
@@ -347,4 +359,142 @@ function sampleAt(points, t, hold = false) {
   }
   if (!points.length || t < points[0][0] || lo === points.length) return null
   return points[hold && points[lo][0] > t ? lo - 1 : lo][1]
+}
+
+function field(raw, key) {
+  if (raw && typeof raw === 'object') return raw[key]
+  const v = String(raw ?? '')
+    .split('\n')
+    .find((l) => l.startsWith(key + ' ') || l.startsWith(key + ':'))
+    ?.split(/\s+/)[1]
+  return v != null ? Number(v) : null
+}
+function hostRows(rows) {
+  return rows.map((x) => {
+    const ticks = x.cpu?.ticks
+      ? Object.values(x.cpu.ticks)
+      : x['/proc/stat']?.split('\n')[0].split(/\s+/).slice(1, 9).map(Number)
+    const mem = (k) => x.memory_bytes?.[k] ?? (field(x['/proc/meminfo'], k) ?? NaN) * 1024
+    const network = x.network || {},
+      disk = x.disk || {}
+    for (const l of x['/proc/net/dev']?.split('\n').slice(2) || []) {
+      const [dev, ...v] = l.trim().split(/[:\s]+/)
+      if (dev) network[dev] = { rx_bytes: +v[0], tx_bytes: +v[8] }
+    }
+    for (const l of x['/proc/diskstats']?.split('\n') || []) {
+      const v = l.trim().split(/\s+/)
+      if (v[2]) disk[v[2]] = { read_bytes: +v[5] * 512, write_bytes: +v[9] * 512 }
+    }
+    return {
+      ...x,
+      network,
+      disk,
+      total: ticks ? sum(ticks) : null,
+      idle: x.cpu?.ticks?.idle ?? ticks?.[3],
+      wait: x.cpu?.ticks?.iowait ?? ticks?.[4],
+      available: mem('MemAvailable') / MiB,
+      used: (mem('MemTotal') - mem('MemAvailable')) / MiB,
+      load: parseFloat(x['/proc/loadavg']),
+      temp: div(x.temperature_millidegrees_c ?? parseFloat(x['/sys/class/thermal/thermal_zone0/temp']), 1000),
+      freq: div(
+        x.frequency_khz ?? parseFloat(x['/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq']),
+        1000,
+      ),
+    }
+  })
+}
+
+function memoryWindow(light) {
+  const values = light.map((x) => x.memory_bytes).filter(num)
+  const start = div(values[0], MiB),
+    end = div(values.at(-1), MiB)
+  const high = stats(values, 'max')
+  const low = values.length ? values.reduce((a, b) => Math.min(a, b)) : null
+  return { memStart: start, memEnd: end, memDelta: delta(end, start), memRange: div(delta(high, low), MiB) }
+}
+
+const phaseSpec = {
+  startup: ['进程启动', 'process_start', 'harness_ready', '#8261d3'],
+  idle: ['题前空闲', 'previous', 'session_start', '#c3ccdc'],
+  waiting: ['就绪等待', 'harness_ready', 'task_submit', '#c3ccdc'],
+  setup: ['会话准备', 'session_start', 'task_submit', '#db962b'],
+  task: ['任务执行', 'task_submit', 'task_done', '#3867e8'],
+  cleanup: ['会话清理', 'task_done', 'session_closed', '#079e88'],
+  shutdown: ['进程退出', 'session_closed', 'process_exit', '#d96180'],
+}
+function attachLifecycle(r, life) {
+  if (!life?.events || !life.phases) return
+  if (
+    (life.session_id && life.session_id !== r.run_id) ||
+    (life.process_id && (life.process_id !== r.process_id || life.sequence !== r.sequence))
+  ) {
+    r.issues.push('生命周期与运行身份不符')
+    return
+  }
+  r.life = life
+  for (const k of Object.keys(phaseSpec)) r[k + 'Ms'] = div(life.phases[k]?.wall_ns, 1e6)
+}
+function processGroups(rows) {
+  const groups = new Map()
+  for (const r of rows) {
+    if (!r.run_id) continue
+    const resident = r.lifecycle_mode === 'resident' && r.process_id && Number.isInteger(r.sequence)
+    const key = JSON.stringify([
+      r.batch_id,
+      r.harness,
+      r.workload,
+      resident ? 'process' : 'run',
+      resident ? r.process_id : r.run_id,
+    ])
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(r)
+  }
+  return [...groups.values()].map((g) => g.sort((a, b) => a.sequence - b.sequence))
+}
+function hostCounters(rows) {
+  return rows.map((x) => {
+    function total(devices, key) {
+      return devices.length && devices.every((v) => num(v[key])) ? sum(devices.map((v) => v[key])) : null
+    }
+    const net = Object.entries(x.network)
+      .filter(([k]) => k !== 'lo' && k !== 'loopback0')
+      .map(([, v]) => v)
+    const disk = Object.values(x.disk)
+    return {
+      ...x,
+      rx: total(net, 'rx_bytes'),
+      tx: total(net, 'tx_bytes'),
+      read: total(disk, 'read_bytes'),
+      write: total(disk, 'write_bytes'),
+    }
+  })
+}
+function hostBusy(x, prev) {
+  const diff = (k) => delta(x?.[k], prev?.[k])
+  const total = diff('total'),
+    idle = diff('idle'),
+    wait = diff('wait')
+  return [total, idle, wait].every((v) => num(v) && v >= 0) && total >= idle + wait
+    ? div((total - idle - wait) * 100, total)
+    : null
+}
+function summarizeServer(r, source) {
+  const rows = hostCounters(hostRows(source))
+  const first = rows[0],
+    last = rows.at(-1)
+  const inc = (k) => {
+    const v = delta(last?.[k], first?.[k])
+    return rows.length > 1 && num(v) && v >= 0 ? v : null
+  }
+  Object.assign(r, {
+    serverSamples: rows.length || null,
+    serverWall: div(inc('t_mono_ns'), 1e9),
+    serverBusy: hostBusy(last, first),
+    serverMem: stats(
+      rows.map((x) => x.used),
+      'max',
+    ),
+    serverRxBytes: inc('rx'),
+    serverTxBytes: inc('tx'),
+  })
 }
