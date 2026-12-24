@@ -61,7 +61,8 @@ def probe(folder):
         if state["harness"] == "zeroclaw":
             point = idle_point(h)
             (folder / "submitted").write_text(json.dumps(
-                dict(t_mono_ns=point["t_mono_ns"], cpu_us=point["cpu.stat"]["usage_usec"])))
+                dict(t_mono_ns=point["t_mono_ns"], cpu_us=point["cpu.stat"]["usage_usec"],
+                     memory_bytes=point["memory.current"])))
         fifo.write((home / "input").read_text() if state["harness"] == "zeroclaw" else "go")
 
 

@@ -249,7 +249,7 @@ def add_cli(commands):
     from ..remote.calibration import CONTROLS
     parser.add_argument("--config", type=Path, help="Shared native experiment TOML")
     parser.add_argument("--lifecycle", choices=("resident", "isolated"),
-                        help="One native process per Harness/Workload (default) or per task")
+                        help="One native process per task (default) or per Harness/Workload")
     parser.add_argument("--idle-seconds", type=int, default=0, help="Wait at a calibration input gate")
     parser.add_argument("--control", choices=tuple(CONTROLS), help="Fixed-response calibration group")
     parser.add_argument("--model")
@@ -262,7 +262,7 @@ def add_cli(commands):
     parser.add_argument("--diagnostic-root-pid", action="store_true",
                         help="Local fixed responses only: sample the root PID instead of delegated groups")
     parser.add_argument("--live", action="store_true", help="Explicitly permit billing through the selected host gateway")
-    parser.add_argument("--timeout", type=float, help="User wall clock protection per case, seconds")
+    parser.add_argument("--timeout", type=float, help="Task execution only, seconds (default and maximum 900)")
     parser.add_argument("--budget", type=float, help=SUPPRESS)
     parser.add_argument("--profile", choices=("light", "standard"), default="standard", help=SUPPRESS)
     parser.add_argument("--output", type=Path, help="Remote batch label (default: config filename without extension)")

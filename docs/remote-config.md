@@ -2,6 +2,8 @@
 
 [全量配置](../configs/remote.toml) · [Smoke 配置](../configs/smoke.toml) · [两端启动指南](edge-matrix.md) · [采集数据字段](data-contract.md)
 
+默认每题独立启动，显式 `--lifecycle resident` 才复用进程。执行上限 `--timeout` 取 (0, 900] 秒，默认 900，仅从提交算到执行结束。启动、退出、在线结算分别限 180、30、600 秒。新版使用新输出名，旧归档可复核。
+
 ### SimuHome 分批运行
 
 默认 `tasks = "all"` 跳过 SimuHome 的 QT4。QT4 使用独立清单显式列出任务 ID。两端切换清单后重启 B 端服务，每份清单使用独立输出名。真实模式两端都加 `--model real --live`。

@@ -1,5 +1,7 @@
 # Edge 实验数据契约 v7
 
+新批次的 `observer/lifecycle.json` 按 startup、waiting、task、shutdown 分段。各阶段记录 wall_ns、cpu_us、sampled_peak_bytes 和 end_memory_bytes，峰值来自阶段内采样与边界读数，缺测留空。ZeroClaw 使用 REPL 提示符估计边界。超时缺失结束标记时保留原始采样，不构造正常结束事件。旧归档按原字段复核。
+
 `plan.json` 冻结部署方式、任务顺序、批次 ID、task_set、seed、trial、题目标识和输入文件可用性、模型、路径、采集档、控制组和超时。每次尝试用独立 run_id。批次分母来自计划。活动索引为 `batch.jsonl`，固定和真实模式续跑均保留原批次 ID 与历史尝试。每次启动使用独立派发会话，派发上限不改变计划。归档已封存但索引追加中断时，从 manifest.json 和 result.json 恢复，修复前备份非空原索引。v7 单独复核一批，不混算固定与真实模式。
 
 [合并批次](edge-matrix.md#合并已归档的批次)的计划分母只包含复制的活动运行。按新案例编号重建 cases、trials_by_case、任务清单、覆盖范围和索引。保留 run_id 和原始观测，同步更新副本的 result、manifest、config.resolved、evaluation-input 和单题评分 source、report 中的批次及案例引用。

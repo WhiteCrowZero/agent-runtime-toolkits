@@ -25,8 +25,9 @@ from .comparison import IDLE_TIMEOUT_SECONDS, read_comparison
 
 
 # PUT waits for the worker, the internal result RPC, cleanup and durable publication.
-# A QT4 evaluator can check thousands of ticks at the simulator's current interval.
-QT4_FINALIZE_SECONDS = 3600
+EXECUTION_SECONDS = 900
+STARTUP_SECONDS = 180
+FINALIZE_SECONDS = 600
 RESULT_GRACE_SECONDS = 30
 CLEANUP_SECONDS = 30
 UPLOAD_GRACE_SECONDS = RESULT_GRACE_SECONDS + CLEANUP_SECONDS + 60
@@ -37,10 +38,12 @@ class ControlBusy(ConfigError):
     """The server rejected the request before dispatching it."""
 
 
-def finalize_seconds(workload, scene):
-    if workload == "simuhome" and scene.get("online") and scene["split"].startswith("qt4-"):
-        return QT4_FINALIZE_SECONDS
-    return IDLE_TIMEOUT_SECONDS
+def execution_seconds(value):
+    if value is None:
+        return EXECUTION_SECONDS
+    if type(value) not in (int, float) or not 0 < value <= EXECUTION_SECONDS:
+        raise ConfigError("--timeout must be positive and at most 900 seconds")
+    return value
 
 
 def selected(values, available):
@@ -206,7 +209,7 @@ def plan(base, body, *, model_protocol="openai"):
         or any(h not in ("zeroclaw", "picoclaw") for h in hs)
     ):
         raise ConfigError("Idle probes require S/G controls and a supported REPL or gateway")
-    lifecycle = body.get("lifecycle") or ("isolated" if base["calibration"] else "resident")
+    lifecycle = body.get("lifecycle") or "isolated"
     if lifecycle not in ("resident", "isolated") or (base["calibration"] and lifecycle != "isolated"):
         raise ConfigError("Calibration controls require --lifecycle isolated")
     order, coverage, chosen = [], {}, {}
@@ -273,7 +276,10 @@ def plan(base, body, *, model_protocol="openai"):
         coverage=coverage,
         blocked=blocked,
         executable=len(cases) - blocked,
-        timeout_s=body.get("timeout_s"),
+        timeout_s=execution_seconds(body.get("timeout_s")),
+        timeout_scope="task_submit_to_task_done",
+        startup_timeout_s=STARTUP_SECONDS,
+        finalize_timeout_s=FINALIZE_SECONDS,
         selection={"harness": hs, "workload": ws, "task": body.get("task")},
     )
     comparison = base.get("comparison")

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import tempfile
 import threading
@@ -26,7 +27,7 @@ from .resume import restore
 from .evaluation import publish_online
 from .plan import (
     CLEANUP_SECONDS, CONTROL_BUSY, IDLE_TIMEOUT_SECONDS, RESULT_GRACE_SECONDS, UPLOAD_GRACE_SECONDS,
-    finalize_seconds, node, plan, preview_summary, provider, request, settings, selected,
+    FINALIZE_SECONDS, node, plan, preview_summary, provider, request, settings, selected,
 )
 from .scenes import Worker, freeze
 
@@ -47,11 +48,12 @@ class Run:
         self.server_node = node()
         self.done = threading.Event()
         self.connection = self.monitor = self.failure = None
+        self.worker = self.upstream = self.timeout_stage = None
         self.requests, self.tools, self.system, self.network = [], [], [], []
         self.final = {"error": "session result unavailable"}
         self.session_url = host.local(self.w) + "/v1/sessions"
         self.scene = self.plan["scenes"][f"{self.w}/{self.n}"]
-        self.upload_timeout = finalize_seconds(self.w, self.scene) + UPLOAD_GRACE_SECONDS
+        self.upload_timeout = FINALIZE_SECONDS + UPLOAD_GRACE_SECONDS
 
     def idle_remaining(self):
         return max(0, IDLE_TIMEOUT_SECONDS - (time.monotonic() - self.last_progress))
@@ -123,12 +125,14 @@ class Run:
             return
         try:
             trace = agent_trace(self.requests)
-            timeout = finalize_seconds(self.w, self.scene) + RESULT_GRACE_SECONDS
+            timeout = FINALIZE_SECONDS + RESULT_GRACE_SECONDS
             result = request(url + "/result", "POST", trace, self.host.service_key, timeout=timeout)
             self.tools = result["tools"]
             self.network.extend(result["network"])
             self.final = result["final"]
-            if result.get("worker_failed"):
+            if result.get("timed_out"):
+                self.failure, self.timeout_stage = "timeout", "finalize"
+            elif result.get("worker_failed"):
                 self.failure = self.failure or "session_result"
             if (self.w == "tau2-bench" and not self.plan["calibration"] and not self.termination_reason
                     and self.requests and self.requests[-1].get("ok")):
@@ -204,7 +208,7 @@ class Session:
             **host.plan["trials_by_case"][run.case],
         )
         source = Path(host.plan["catalogs"][role]["source"])
-        warm = self.visual and host.simulator is not None
+        warm = self.visual and host.plan["lifecycle"] == "resident" and host.simulator is not None
         if warm:
             self.worker, self.tmp = host.simulator
             host.simulator = None
@@ -227,6 +231,7 @@ class Session:
             except BaseException:
                 self.tmp.cleanup()
                 raise
+        run.worker = self.worker
         if self.visual:
             run.simulator = dict(reused=warm, worker_pid=self.worker.process.pid,
                                  prepare_ns=time.monotonic_ns() - started)
@@ -234,7 +239,8 @@ class Session:
         self.spec = {"name": "workload", "description": desc, "inputSchema": SCHEMA}
 
     def close(self):
-        if self.visual and self.reusable and not any(t.get("fatal") for t in self.tools):
+        if (self.visual and self.run.plan["lifecycle"] == "resident" and self.reusable
+                and not self.run.failure and not any(t.get("fatal") for t in self.tools)):
             self.worker.spec = None
             self.host.simulator = self.worker, self.tmp
         else:
@@ -257,7 +263,11 @@ class Session:
             return dict(ok=False, done=True, error="Episode already ended",
                         termination_reason=self.run.termination_reason)
         self.run.last_progress = time.monotonic()
-        result = self.worker.exchange(op="step", action=action)
+        try:
+            result = self.worker.exchange(op="step", action=action)
+        except TimeoutError:
+            self.run.failure, self.run.timeout_stage = "timeout", "tool"
+            result = dict(ok=False, fatal="timeout", error="Tool timeout")
         self.run.last_progress = time.monotonic()
         if result.get("done") or result.get("fatal"):
             result["done"] = True
@@ -423,6 +433,21 @@ class Host:
 
     def finish(self, evidence):
         run = self.run
+        # Stop outstanding streams before waiting for the model lock.
+        run.done.set()
+        error = evidence.get("error") or evidence.get("native_failure")
+        if error in ("interrupted", "timeout", "idle_timeout"):
+            run.failure = error
+            run.timeout_stage = evidence.get("timeout_stage", "task")
+        if run.failure in ("timeout", "idle_timeout", "interrupted", "server_shutdown"):
+            if run.worker:
+                run.worker.expire()
+        for sock in (run.upstream, getattr(run.connection, "sock", None)):
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
         with run.mutex:
             run.close()
             result = seal(run, evidence)
@@ -524,21 +549,29 @@ class Handler(BaseHTTPRequestHandler):
                     server.session = None
                 return self.reply({})
             if session and self.command == "POST" and self.path == "/v1/sessions/" + session.id + "/result":
-                worker_failed = False
+                worker_failed = timed_out = False
                 try:
-                    final = session.worker.exchange(op="finalize", trace=json.loads(raw))
+                    if session.run.failure in ("timeout", "idle_timeout", "interrupted", "server_shutdown"):
+                        final = {"error": session.run.failure}
+                    else:
+                        final = session.worker.exchange(op="finalize", trace=json.loads(raw))
+                        worker_failed = "error" in final
                     session.reusable = "data" in final
                     if session.visual and session.reusable:
                         final["data"]["simulator"] = session.run.simulator
+                except TimeoutError:
+                    timed_out = True
+                    final = {"error": "timeout"}
                 except (ValueError, OSError, RuntimeError):
                     worker_failed = True
                     final = {"error": "worker finalization failed"}
                 return self.reply({"tools": session.tools, "network": session.network, "final": final,
-                                   "worker_failed": worker_failed})
+                                   "worker_failed": worker_failed, "timed_out": timed_out})
             return self.reply({}, 404)
         if (
             self.command != "POST"
             or not session
+            or session.run.done.is_set()
             or self.path not in (f"/{session.tool}/mcp", f"/{session.tool}/v1/tools/call")
         ):
             return self.reply({}, 404)
@@ -584,6 +617,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 <= size <= 64 * 1024**2:
                 self.close_connection = True
                 return self.reply({}, 413)
+            self.connection.settimeout(CLEANUP_SECONDS)
             raw = self.rfile.read(size)
             if role in host.base["workloads"]:
                 with self.server.session_lock:

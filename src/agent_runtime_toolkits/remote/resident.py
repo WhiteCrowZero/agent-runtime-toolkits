@@ -22,7 +22,7 @@ from ..edge.gateway import encode
 from ..edge import sandbox
 from ..edge.runner import HERE, environment, harness
 from .frame_bridge import FrameHandler, ThreadingHTTPServer
-from .plan import IDLE_TIMEOUT_SECONDS, node, request
+from .plan import IDLE_TIMEOUT_SECONDS, STARTUP_SECONDS, CLEANUP_SECONDS, execution_seconds, node, request
 
 
 def snapshot(folder):
@@ -171,24 +171,35 @@ class Resident:
 
     def send(self, raw):
         stream = (self.driver or self.proc).stdin
-        stream.write(raw + b"\n")
-        stream.flush()
+        fd = stream.fileno()
+        os.set_blocking(fd, False)
+        view = memoryview(raw + b"\n")
+        while view:
+            left = self.deadline - time.monotonic()
+            if left <= 0 or not select.select([], [fd], [], left)[1]:
+                raise TimeoutError("timeout")
+            try:
+                view = view[os.write(fd, view):]
+            except BlockingIOError:
+                continue
 
     def turn(self, cfg, meter):
-        if self.name == "zeroclaw":
-            meter["task_submit"] = mark(snapshot(self.scope.folder))
-            self.send(" ".join(cfg["prompt"].splitlines()).encode("utf-8"))
-            self.wait(b"D")
-            meter["task_done"] = mark(snapshot(self.scope.folder))
-            self.send(b"/new\ny")
-            self.wait(b"C")
-        else:
+        repl = self.name == "zeroclaw"
+        if not repl:
             self.send(encode(cfg))
             self.wait(b"S")
-            meter["task_submit"] = mark(snapshot(self.scope.folder))
-            self.wait(b"D")
-            meter["task_done"] = mark(snapshot(self.scope.folder))
-            self.wait(b"C")
+        meter["task_submit"] = mark(snapshot(self.scope.folder))
+        self.stage = "task"
+        self.deadline = time.monotonic() + execution_seconds(self.state["timeout"])
+        if repl:
+            self.send(" ".join(cfg["prompt"].splitlines()).encode("utf-8"))
+        self.wait(b"D")
+        meter["task_done"] = mark(snapshot(self.scope.folder))
+        self.stage = "shutdown"
+        self.deadline = time.monotonic() + CLEANUP_SECONDS
+        if repl:
+            self.send(b"/new\ny")
+        self.wait(b"C")
 
     def shutdown(self):
         if self.stopped:
@@ -231,7 +242,8 @@ class Resident:
         self.index += 1
         state = self.state
         started = time.monotonic()
-        self.deadline = started + (state["timeout"] or float("inf"))
+        self.stage = "startup"
+        self.deadline = started + STARTUP_SECONDS
         self.probe = started + IDLE_TIMEOUT_SECONDS
         if self.index == 1 and state["parent"]:
             original = Path("/proc/self/cgroup").read_text(encoding="utf-8").strip().split("::")[1]
@@ -250,7 +262,7 @@ class Resident:
         # counters() timestamps the beginning of a multi-file read. A fast
         # sample taken during that read may predate the initial CPU counter.
         before["t_mono_ns"] = time.monotonic_ns()
-        meter = dict(format=1, pid=self.proc.pid, exit_code=0, verified=self.scope.report["verified"],
+        meter = dict(format=1, phase_memory=True, pid=self.proc.pid, exit_code=0, verified=self.scope.report["verified"],
                      start_ns=before["t_mono_ns"], phase_source="repl_prompt_proxy" if self.name == "zeroclaw"
                      else "native_session")
         lifetime = dict(process_id=self.identity, sequence=self.index, restart=self.restart,
@@ -266,6 +278,7 @@ class Resident:
         except (OSError, RuntimeError, ConfigError) as exc:
             meter["exit_code"] = 1
             if isinstance(exc, TimeoutError):
+                evidence["timeout_stage"] = self.stage
                 evidence["error"] = "idle_timeout" if str(exc) == "idle_timeout" else "timeout"
             if code := failure_code(self.home):
                 evidence["native_failure"] = code
@@ -287,7 +300,9 @@ class Resident:
         evidence.update(scope=scope, clock_end=node())
         self.meter.stdin.write(b"F")
         self.meter.stdin.flush()
-        meter.update(json.loads(self.meter.stdout.readline()))
+        if not select.select([self.meter.stdout], [], [], 10)[0]:
+            raise RuntimeError("meter did not finish")
+        meter.update(json.loads(os.read(self.meter.stdout.fileno(), 4096)))
         for src, dest in (("fast.bin", "fast.bin"), ("segment.raw", "detail.raw")):
             file = self.folder / src
             if file.is_file():

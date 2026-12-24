@@ -23,7 +23,8 @@ from .calibration import configure
 from .display import progress_line
 from .comparison import check_installation
 from .plan import (
-    ControlBusy, IDLE_TIMEOUT_SECONDS, QT4_FINALIZE_SECONDS, UPLOAD_GRACE_SECONDS,
+    ControlBusy, IDLE_TIMEOUT_SECONDS, FINALIZE_SECONDS, STARTUP_SECONDS, CLEANUP_SECONDS,
+    UPLOAD_GRACE_SECONDS, execution_seconds,
     node, request, selected, settings, validate_url,
 )
 
@@ -47,6 +48,9 @@ def start_frames(state, cfg):
         proc.stdin.write(encode(dict(url=cfg["url"], tool_url=cfg["tool_url"], image=cfg.pop("image"),
                                      timeout=IDLE_TIMEOUT_SECONDS, observer=state.get("observer"))))
         proc.stdin.close()
+        import select
+        if not select.select([proc.stdout], [], [], CLEANUP_SECONDS)[0]:
+            raise TimeoutError("Frame bridge startup")
         url = proc.stdout.readline().decode().strip()
     if not url.startswith("http://127.0.0.1:"):
         raise ConfigError("ALFWorld frame bridge failed to start")
@@ -58,7 +62,7 @@ def stop_frames(state):
     if pid:
         try:
             if not os.waitpid(pid, os.WNOHANG)[0]:
-                os.kill(pid, signal.SIGTERM)
+                os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
         except (ChildProcessError, ProcessLookupError):
             pass
@@ -118,6 +122,9 @@ def launch(state, item):
     if state.get("idle_seconds"):
         subprocess.Popen([sys.executable, "-m", __package__ + ".idle", str(folder)])
     os.environ["ART_IDLE_WINDOW"] = str(IDLE_TIMEOUT_SECONDS + state.get("idle_seconds", 0))
+    os.environ["ART_STARTUP_SECONDS"] = str(STARTUP_SECONDS + state.get("idle_seconds", 0))
+    os.environ["ART_CLEANUP_SECONDS"] = str(CLEANUP_SECONDS)
+    os.environ["ART_GATE_SECONDS"] = str(state.get("idle_seconds", 0))
     os.chdir(folder)
     os.execv(
         state["meter"],
@@ -127,7 +134,7 @@ def launch(state, item):
             str(fast),
             str(slow),
             str(int(name == "picoclaw")),
-            str(state["timeout"] or 0),
+            str(execution_seconds(state["timeout"])),
             state.get("observer", "-"),
             state.get("original", "-"),
             sys.executable,
@@ -159,6 +166,7 @@ def collect(state):
     folder = Path(state["folder"])
     scope = state["scope"]
     meter = json.loads((folder / "meter.json").read_bytes())
+    meter["phase_memory"] = True
     meter["phase_source"] = {
         "zeroclaw": "repl_prompt_proxy", "picoclaw": "websocket", "dsh": "sdk_start_lazy_session",
         "openhands": "conversation", "pi": "session", "oh-my-pi": "session",
@@ -186,7 +194,10 @@ def collect(state):
         "clock_end": node(),
         "control": state["control"],
     }
-    if meter.get("idle_failure"):
+    if meter.get("cancelled") == signal.SIGALRM:
+        evidence["error"] = "timeout"
+        evidence["timeout_stage"] = meter.get("timeout_stage", "task")
+    elif meter.get("idle_failure"):
         evidence["native_failure"] = "idle_timeout" if meter["idle_failure"] == 1 else "idle_control_error"
     elif meter["exit_code"] or meter.get("driver_status"):
         if code := failure_code(folder / "home"):
@@ -210,7 +221,7 @@ def upload(state, evidence):
                 "PUT",
                 payload,
                 state["key"],
-                timeout=state.get("upload_timeout_s") or QT4_FINALIZE_SECONDS + UPLOAD_GRACE_SECONDS,
+                timeout=state.get("upload_timeout_s") or FINALIZE_SECONDS + UPLOAD_GRACE_SECONDS,
             )
             break
         except (OSError, ControlBusy) as exc:
@@ -252,6 +263,9 @@ def advance(state):
                 active.close()
                 active = None
             folder = Path(tempfile.mkdtemp(dir=state["spool"]))
+            # execv resumes the client with the previous isolated lease's state.
+            for key in ("observer", "observer_start", "original", "scope", "runtime", "frame_pid"):
+                state.pop(key, None)
             state.update(id=item["run_id"], folder=str(folder), upload_timeout_s=item.get("upload_timeout_s"))
             try:
                 executing = True
@@ -373,7 +387,7 @@ def run(args, argv):
         "harness": args.harness,
         "workload": args.workload,
         "task": args.task,
-        "timeout_s": args.timeout,
+        "timeout_s": execution_seconds(args.timeout),
         "label": str(args.output or ""),
         "resume": args.resume,
         "limit": args.limit,
@@ -381,6 +395,7 @@ def run(args, argv):
     }
     if args.plan_only:
         preview = request(url + "/v1/batches", "POST", body, cfg["control_key"])
+        print(f"Lifecycle: {args.lifecycle or 'isolated'}  Execution limit: {body['timeout_s']}s")
         print(f"Harnesses: {preview['harnesses']}  Total: {preview['count']}  "
               f"Ready: {preview['executable']}  Blocked: {preview['blocked']}")
         print(f"{'Workload':<22} {'Total':>6} {'Ready':>6} {'Blocked':>8} {'LLM judge tasks':>16}")
@@ -432,7 +447,7 @@ def run(args, argv):
             "parent": parent,
             "meter": str(meter),
             "spool": str(spool),
-            "timeout": args.timeout,
+            "timeout": execution_seconds(args.timeout),
             "idle_seconds": args.idle_seconds,
         }
     )

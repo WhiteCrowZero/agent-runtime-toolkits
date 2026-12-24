@@ -5,14 +5,14 @@
 B 端仍按原命令启动。以下命令在 Linux 或 WSL 的 A 端运行，共用同一份固定 SSE 配置。示例只派发一个 Harness 的两道视觉题。
 
 ```bash
-.venv/bin/art edge --config configs/remote.toml --workload alfworld-visual --harness pi --limit 2 --output visual-resident
+.venv/bin/art edge --config configs/remote.toml --workload alfworld-visual --harness pi --limit 2 --lifecycle resident --output visual-resident
 .venv/bin/art edge --config configs/remote.toml --workload alfworld-visual --harness pi --limit 2 --lifecycle isolated --output visual-isolated
 ```
 
-- 常规批次默认使用常驻模式 `resident`，按 Workload、Harness 分组。同一 Workload 的任务和 trial 由 seed 打乱一次，六个 Harness 共用题序。每题独立会话、授权与归档，不按固定题数重启。遇到进程异常、会话关闭失败或超时时回收该进程，下一题重新启动。失败题按原规则处理。
-- `isolated` 每题启动新进程，全部组合打乱。具名校准组和空转探针使用该模式。两种模式都复用视觉仿真器。
+- 可选 `--lifecycle resident` 按 Workload、Harness 分组，每题切换会话，进程和目录可跨题保留。异常重建另计。
+- 默认 `isolated`。全部组合按种子打乱，每题新建 Harness、目录、资源组及 Workload 进程，包括视觉仿真器。
 - `--limit` 按整个批次计数。批次暂停或本次调用结束会回收进程，续跑创建新进程。切换模式、修改顺序或使用改造前计划时另开批次。
-- 在 B 端查看 `art edge-report <批次目录> --details --json`。同组连续成功的两题应有相同的 `process_id`、递增的 `sequence`、不同的 `run_id`。视觉任务的 `workload/native/input.json` 中检查 `simulator.reused`、`worker_pid` 和 `prepare_ns`。固定 SSE 仅验证链路。
+- 在 B 端查看 `art edge-report <批次目录> --details --json`。常驻模式下同组连续成功的两题应有相同的 `process_id`、递增的 `sequence`、不同的 `run_id`。视觉任务的 `workload/native/input.json` 中检查 `simulator.reused`、`worker_pid` 和 `prepare_ns`。固定 SSE 仅验证链路。
 - 三组独立 A/B 可使用不同的控制、网关和工具端口。一组负责一个 Workload，合并时按 Workload 保留路由，仍校验实验模式、生命周期、模型、采集参数等共同设置。
 
 
@@ -32,7 +32,7 @@ mkdir -p .runtime
 ```
 
 - A 的 `deployment.edge.harness_root` 下准备六个外部项目。检查 `node -v`，本次使用 Node 24。另需 C 编译器、Linux procfs、cgroup v2。具体入口见[接入指南](harness-integration.md)。
-- B 的 `deployment.server.workload_root` 下准备所选的外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。B 端首次领取视觉任务时启动 Worker 和 Unity，之后保留进程与渲染缓存。每题重新构建 Thor 包装层、专家、控制器及评分状态，按原生轨迹重置场景。初始化或工具发生致命异常、未完成结算时丢弃 Worker。归档的 simulator 记录复用状态、Worker PID 和准备时间。
+- B 的 `deployment.server.workload_root` 下准备所选的外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。仅常驻模式下，B 端首次领取视觉任务时启动 Worker 和 Unity，之后保留进程与渲染缓存。每题重新构建 Thor 包装层、专家、控制器及评分状态，按原生轨迹重置场景。初始化或工具发生致命异常、未完成结算时丢弃 Worker。归档的 simulator 记录复用状态、Worker PID 和准备时间。
 - 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["qt3_feasible_seed_1"]`。命令行只能进一步缩小范围。SimuHome 的 `all` 排除 QT4，另用[独立清单](remote-config.md#simuhome-分批运行)显式选择。A 不读取题库。B 按请求枚举所选 Workload。
 - `vm_host` 表示 VM 与宿主机。A 拒绝本机、回环和通配地址。`local_http` 供同机独立端口调试。仅受控网络显式开启 `allow_http`。HTTPS 需在 B 前配置 TLS 终止和客户端信任，禁用流缓冲及路径日志。授权路由仅在对应任务有效。
 - 默认 A 请求 systemd 用户委派。也可指定 `ART_CGROUP_PARENT` 为可写的现有委派父组，预先开启 cpu、memory、pids，完整 I/O 需要 io。缺 io 时记录降级。若用户树没有 io，可在管理员授权下使用下文的临时系统服务。WSL 无委派时仅允许 `local_http` 固定模式显式传 `--diagnostic-root-pid` 做功能诊断，v7 此时没有组采样，复核不能通过 `--require-cgroup`。
@@ -102,8 +102,8 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 .venv/bin/art serve --config configs/remote.toml
 # A
 .venv/bin/art edge --config configs/remote.toml --workload tau2-bench --plan-only
-.venv/bin/art edge --config configs/remote.toml --workload tau2-bench --output telecom-solo --timeout 1800 --limit 1
-.venv/bin/art edge --config configs/remote.toml --workload tau2-bench --output telecom-solo --timeout 1800 --resume
+.venv/bin/art edge --config configs/remote.toml --workload tau2-bench --output telecom-solo --limit 1
+.venv/bin/art edge --config configs/remote.toml --workload tau2-bench --output telecom-solo --resume
 # B
 .venv/bin/art evaluate runs/run-all/telecom-solo --missing-only --aggregate
 .venv/bin/art edge-report runs/run-all/telecom-solo --details
@@ -184,9 +184,9 @@ B 端创建会话的 HTTP 超时为 165 秒，A 端领取任务等待 180 秒。
 
 ### 空转保护与 ALFWorld 单题配置
 
-任务结束后，SimuHome QT4 在线结算最多等待 3,600 秒，其他结算为 600 秒。内部取结果多留 30 秒，清理限 30 秒，另留 60 秒归档。A 等待上传确认的上限分别为 3,720 秒和 720 秒。模拟器 tick 间隔不变。
+各 Workload 的在线结算单独限 600 秒，包括 SimuHome QT4。内部取结果多留 30 秒，清理限 30 秒，另留 60 秒归档。A 等待一次上传确认最多 720 秒。保留原生时钟工具，任务结束后丢弃该模拟器。
 
-远程六个 Harness 默认连续 600 秒没有模型请求、有效响应数据或工具执行进展时终止。A 在可能超时时向 B 查询剩余时间，查询本身不续期。B 额外保留 60 秒接收归档。校准等待单独扣除。默认不限制整题时长，显式 `--timeout` 仍生效。
+六个 Harness 的 `--timeout` 仅覆盖 task_submit 至 task_done，默认且最多 900 秒。Harness 启动另限 180 秒，退出另限 30 秒。600 秒无进展保护仍独立生效。发生执行超时后保留已采样数据，跳过在线结算，归档确认后继续。启动、执行、退出和在线结算超时分别标记 startup、task、shutdown、finalize。
 
 视觉任务使用上游 `configs/eval_config.yaml` 中的 THOR Oracle 评测条件。每题由 Oracle 建立容器地图，保留原生视角和可见性规则。旧清单中的 `use_gt_relations` 和 `carrying_horizon` 须移除。两端更新代码和清单后重启 B，用新批次名运行，避免与历史观测条件混用。
 

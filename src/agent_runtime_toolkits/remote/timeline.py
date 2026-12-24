@@ -45,7 +45,7 @@ def windows(points, period_ms):
     return rows
 
 
-def lifecycle(edge):
+def lifecycle(edge, fast=()):
     """Partition the edge process window using observed adapter boundaries only."""
     meter = edge.get("meter", {})
     if not meter.get("phase_source"):
@@ -80,6 +80,13 @@ def lifecycle(edge):
                 # Close cgroup reads may observe a delayed per-CPU flush.
                 cpu = None
         phases[label] = {"wall_ns": duration, "cpu_us": cpu}
+        if meter.get("phase_memory"):
+            readings = [p["memory_bytes"] for p in fast
+                        if first["t_mono_ns"] <= p["t_mono_ns"] <= last["t_mono_ns"]]
+            readings.extend(point["memory_bytes"] for point in (first, last)
+                            if point.get("memory_bytes") is not None)
+            phases[label]["sampled_peak_bytes"] = max(readings, default=None)
+            phases[label]["end_memory_bytes"] = last.get("memory_bytes")
     result = {"source": meter["phase_source"], "events": events, "phases": phases}
     if life:
         result.update({k: life[k] for k in ("process_id", "sequence", "restart", "session_id")})

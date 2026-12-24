@@ -346,6 +346,9 @@ def seal(run, edge):
         result.update({k: life[k] for k in ("process_id", "sequence", "restart")})
     if result["status"] != "ok":
         stage, reason = failure_details(edge, run.requests, run.tools, result["status"])
+        if result["status"] == "timeout" and getattr(run, "timeout_stage", None):
+            stage = run.timeout_stage
+            reason = stage + "_timeout"
         result.update(failure_stage=stage, failure_reason=reason)
         if not run.requests and not run.tools:
             result["trace_status"] = ("not_started" if before_prompt(edge, run.requests, run.tools)
@@ -368,7 +371,7 @@ def seal(run, edge):
     )
     write_lines(remote / "system.jsonl", run.system)
     write_lines(remote / "network.jsonl", run.network)
-    phases = lifecycle(edge)
+    phases = lifecycle(edge, fast)
     if phases:
         (root / "observer/lifecycle.json").write_bytes(encode(phases))
     if edge.get("control"):
@@ -396,6 +399,8 @@ def seal(run, edge):
                 "mode": run.plan["mode"],
                 "deployment": run.plan["deployment"],
                 "lifecycle": run.plan["lifecycle"],
+                "execution_timeout_s": run.plan.get("timeout_s"),
+                "finalize_timeout_s": run.plan.get("finalize_timeout_s"),
                 "routes": {k: run.plan["routes"][k] for k in ("control", "model", run.w)},
                 "case": run.plan["cases"][run.case],
                 "scene": run.scene,
@@ -567,7 +572,7 @@ def check_run(path, plan, item):
         computed = assess(dict(plan, terminal_feedback="termination_reason" in item), edge, req, tools, fast, details)
         if any(item[k] != value for k, value in computed.items()):
             return result
-        if (root / "observer/lifecycle.json").exists() and read(root / "observer/lifecycle.json") != lifecycle(edge):
+        if (root / "observer/lifecycle.json").exists() and read(root / "observer/lifecycle.json") != lifecycle(edge, fast):
             return result
         scope = edge.get("scope", {})
         end = scope.get("end", {})
@@ -779,7 +784,7 @@ def metrics(edge, fast, details, req, network, system_rows, seconds):
             r["first_content_ns"] - r["start_ns"] if r.get("first_content_ns") else None for r in req
         ],
         "harness_wall_ns": wall or None,
-        "lifecycle": lifecycle(edge),
+        "lifecycle": lifecycle(edge, fast),
         "meter_cpu_ns": meter.get("meter_cpu_ns"),
         "mean_cores": cpu * 1000 / wall if cpu is not None and wall > 0 else None,
         "application_bytes_at_server": {

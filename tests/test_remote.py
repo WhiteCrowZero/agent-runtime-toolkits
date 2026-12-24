@@ -809,6 +809,26 @@ class RemoteIntegration(unittest.TestCase):
         self.control("/v1/runs/" + item["run_id"] + "/evidence", "PUT",
                      dict(run_id=item["run_id"], error="interrupted"))
 
+    def test_timeout_preserves_lease_and_next_task(self):
+        batch = self.control("/v1/batches/continue", body=dict(self.body, task=["A/01", "A/02"]))
+        route = "/v1/batches/" + batch["session_id"] + "/next"
+        item = self.control(route)
+        self.assertEqual(item["lifecycle"], "isolated")
+        self.assertEqual(self.host.plan["timeout_s"], 900)
+        uid = item["run_id"]
+        first = self.control(f"/v1/runs/{uid}/evidence", "PUT",
+                             dict(run_id=uid, error="timeout", timeout_stage="task"))
+        self.assertEqual((first["status"], first["failure_stage"]), ("timeout", "task"))
+        self.worker.expire.assert_called_once()
+        self.worker.exchange.assert_not_called()
+        second = self.control(route)
+        self.assertNotEqual(uid, second["run_id"])
+        self.worker.exchange.side_effect = TimeoutError()
+        uid = second["run_id"]
+        last = self.control(f"/v1/runs/{uid}/evidence", "PUT", dict(run_id=uid))
+        self.assertEqual((last["status"], last["failure_stage"]), ("timeout", "finalize"))
+        self.assertTrue(self.control(route)["complete"])
+
     def test_upload_retry_during_finalization_returns_same_ack(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor

@@ -10,12 +10,14 @@ from agent_runtime_toolkits.remote.server import Run, Handler
 
 
 class RemoteTimeoutTests(unittest.TestCase):
-    def test_qt4_has_a_separate_finalize_budget(self):
-        from agent_runtime_toolkits.remote.plan import finalize_seconds, IDLE_TIMEOUT_SECONDS
-        self.assertEqual(finalize_seconds("simuhome", dict(online=True, split="qt2/feasible")),
-                         IDLE_TIMEOUT_SECONDS)
-        for kind in ("qt4-1", "qt4-2", "qt4-3"):
-            self.assertEqual(finalize_seconds("simuhome", dict(online=True, split=kind + "/feasible")), 3600)
+    def test_execution_budget(self):
+        from agent_runtime_toolkits.remote.plan import execution_seconds, FINALIZE_SECONDS, ConfigError
+        self.assertEqual(execution_seconds(None), 900)
+        self.assertEqual(execution_seconds(30), 30)
+        self.assertEqual(FINALIZE_SECONDS, 600)
+        for value in (0, -1, 901, float("nan"), True):
+            with self.assertRaises(ConfigError):
+                execution_seconds(value)
 
     @patch("agent_runtime_toolkits.remote.client.time.sleep")
     def test_busy_upload_is_bounded_and_preserves_spool(self, sleep):
@@ -24,14 +26,14 @@ class RemoteTimeoutTests(unittest.TestCase):
         from agent_runtime_toolkits.remote.client import upload
         from agent_runtime_toolkits.remote.plan import CONTROL_BUSY, ConfigError, encode
         with tempfile.TemporaryDirectory() as folder, patch("http.client.HTTPConnection") as conn:
-            state = dict(id="one", folder=folder, url="http://local", key="key", upload_timeout_s=3720)
+            state = dict(id="one", folder=folder, url="http://local", key="key", upload_timeout_s=720)
             response = conn.return_value.getresponse.return_value
             response.status = 409
             response.read.return_value = encode(CONTROL_BUSY)
             with self.assertRaisesRegex(ConfigError, "--upload-only"):
                 upload(state, {"run_id": "one"})
             self.assertEqual(conn.call_count, 3)
-            self.assertEqual(conn.call_args.kwargs["timeout"], 3720)
+            self.assertEqual(conn.call_args.kwargs["timeout"], 720)
             self.assertTrue((Path(folder) / "pending.json").is_file())
             response.read.return_value = b'{"error":"Other conflict"}'
             with self.assertRaisesRegex(ConfigError, "Other conflict"):
@@ -88,6 +90,27 @@ class RemoteTimeoutTests(unittest.TestCase):
                        requests=[dict(request_id="r", ok=True, calls=[dict(name="workload")])])
             Run.close(run)
             self.assertEqual(run.failure, "agent_exit" if reason is None else None)
+
+    def test_only_submit_to_done_counts(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from agent_runtime_toolkits.remote import client
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(["cc", "-pthread", Path(client.__file__).with_name("meter.c"),
+                            "-o", root / "meter"], check=True)
+            for duration, timeout in (("2", True), ("0.02", False)):
+                command = f"sleep 0.3; printf RS >&3; sleep {duration}; printf D >&3; sleep 0.3"
+                (root / "agent.sh").write_text(command, encoding="utf8")
+                subprocess.run([root / "meter", "-", "0", "0", "0", "0.2", "-", "-", "/bin/true", "-"],
+                               cwd=root, timeout=4, check=True)
+                meter = json.loads((root / "meter.json").read_bytes())
+                self.assertIn("task_submit", meter)
+                self.assertEqual("task_done" in meter, not timeout)
+                self.assertEqual(meter["cancelled"], 14 if timeout else 0)
+                self.assertEqual(meter.get("timeout_stage"), "task" if timeout else None)
 
     def test_meter_idle_probe(self):
         import os

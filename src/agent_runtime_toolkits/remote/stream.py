@@ -253,6 +253,9 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
     try:
         row.update(upstream_ns=now(), reused=conn.sock is not None, proxy=False)
         conn.request("POST", url.path.rstrip("/") + "/chat/completions", raw, headers)
+        run.upstream = conn.sock
+        if getattr(run, "done", None) and run.done.is_set():
+            raise ConnectionAbortedError("Run closed")
         response = conn.getresponse()
         row.update(headers_ns=now(), status=response.status, content_type=response.headers.get_content_type())
         if model and (
@@ -314,6 +317,7 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
             row["delivered_bytes"] = handler.reply({"error": "upstream unavailable"}, 502)
         handler.close_connection = True
     finally:
+        run.upstream = None
         row["end_ns"] = now()
         if observer:
             blocks.put(None)

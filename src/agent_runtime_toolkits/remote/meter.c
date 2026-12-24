@@ -175,7 +175,8 @@ static int join(int dir) {
 
 // Record observations on one edge clock. Do not parse or persist model output.
 // ZeroClaw flushes a "> " prompt before reading each REPL command.
-static struct phase { ns time, usage; } ready, submitted, done;
+static struct phase { ns time, usage, memory; } ready, submitted, done;
+static int gated_repl;
 static void drain(int repl) {
     static int line_start = 1, greater;
     char buf[4096], stat[2048];
@@ -194,7 +195,8 @@ static void drain(int repl) {
             if (!p || p->time) continue;
             p->time = now();
             p->usage = readbuf(cpu,stat,sizeof stat)>0 ? number(stat,"usage_usec ") : -1;
-            if (repl && c=='R') submitted = ready;
+            p->memory = readbuf(mem,stat,sizeof stat)>0 ? atoll(stat) : -1;
+            if (repl && c=='R' && !gated_repl) submitted = ready;
         }
     }
 }
@@ -203,6 +205,7 @@ static void emit_phase(FILE *out, const char *name, struct phase p) {
     if (!p.time) return;
     fprintf(out,",\"%s\":{\"t_mono_ns\":%lld",name,p.time);
     if (p.usage >= 0) fprintf(out,",\"cpu_us\":%lld",p.usage);
+    if (p.memory >= 0) fprintf(out,",\"memory_bytes\":%lld",p.memory);
     fputc('}',out);
 }
 
@@ -274,6 +277,10 @@ int main(int argc, char **argv) {
     slow = atoll(argv[3])*1000000;
     int pico = atoi(argv[4]);
     ns limit = (ns)(atof(argv[5])*1e9);
+    ns startup = (ns)(atof(getenv("ART_STARTUP_SECONDS") ?: "180")*1e9);
+    ns cleanup = (ns)(atof(getenv("ART_CLEANUP_SECONDS") ?: "30")*1e9);
+    gated_repl = repl && getenv("ART_GATE_SECONDS") && atoi(getenv("ART_GATE_SECONDS"));
+    const char *timeout_stage = NULL;
     cpu = openat(cg,"cpu.stat",O_RDONLY|O_CLOEXEC);
     mem = openat(cg,"memory.current",O_RDONLY|O_CLOEXEC);
     int status = 0, driver_status = 0, verified = 0;
@@ -335,7 +342,14 @@ int main(int argc, char **argv) {
                     } else if (t - check_at > 30000000000LL) idle_failure = 2;
                 }
             }
-            if (limit && t-start > limit) cancelled = SIGALRM;
+            if (gated_repl && ready.time && !submitted.time && !access("submitted", F_OK))
+                submitted.time = t; // The gate provides the exact snapshot to collect().
+            ns deadline = done.time ? done.time + cleanup :
+                          submitted.time ? (limit ? submitted.time + limit : 0) : start + startup;
+            if (!cancelled && deadline && t >= deadline) {
+                cancelled = SIGALRM;
+                timeout_stage = done.time ? "shutdown" : submitted.time ? "task" : "startup";
+            }
             if (driver > 0 && (fds[1].fd < 0 || fds[1].revents) &&
                     waitpid(driver,&driver_status,WNOHANG)==driver) {
                 if (fds[1].fd >= 0) close(fds[1].fd);
@@ -350,10 +364,11 @@ int main(int argc, char **argv) {
             if (shutdown && wake > shutdown+3000000000LL) wake = shutdown+3000000000LL;
             if (probe && wake > t+100000000) wake = t+100000000;
             if (check_at > t && wake > check_at) wake = check_at;
-            if (limit && wake > start+limit) wake = start+limit;
+            if (deadline && wake > deadline) wake = deadline;
             if (fds[0].fd < 0 || (driver && fds[1].fd < 0)) wake = t+10000000;
             ns wait = wake - now();
-            if (wait > 0) poll(fds,3,(int)((wait+999999)/1000000));
+            // Always refresh pidfd readiness after a kill, even past the deadline.
+            poll(fds,3,wait > 0 ? (int)((wait+999999)/1000000) : 1);
         }
         drain(repl);
         end = now();
@@ -383,6 +398,7 @@ int main(int argc, char **argv) {
     fprintf(report,"{\"format\":1,\"pid\":%d,\"verified\":%d,\"exit_code\":%d,\"driver_status\":%d,"
             "\"start_ns\":%lld,\"end_ns\":%lld,\"errors\":%d,\"samples\":%d,\"missed\":%d,"
             "\"idle_failure\":%d,\"cancelled\":%d,\"dropped\":%d",child,verified,code,driver_status,start,end,errors,count,missed,idle_failure,cancelled,dropped);
+    if (timeout_stage) fprintf(report,",\"timeout_stage\":\"%s\"",timeout_stage);
     emit_phase(report,"harness_ready",ready);
     emit_phase(report,"task_submit",submitted);
     emit_phase(report,"task_done",done);

@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import json
 import os
 import threading
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,7 +13,7 @@ from ..config import ConfigError
 from ..edge.gateway import encode
 from ..edge.runner import HERE, environment, terminate
 from ..workloads import REGISTRY
-from .plan import IDLE_TIMEOUT_SECONDS, finalize_seconds
+from .plan import IDLE_TIMEOUT_SECONDS, FINALIZE_SECONDS
 
 
 def freeze(root, base, workloads, env):
@@ -82,7 +83,6 @@ EXCHANGE_SECONDS = 145
 class Worker:
     def __init__(self, name, home, source, context, cache):
         self.stack = ExitStack()
-        self.finalize_timeout = finalize_seconds(name, context["scene"])
         adapter = REGISTRY[name]
         try:
             extra = {}
@@ -115,7 +115,10 @@ class Worker:
 
     def expire(self):
         if self.process.poll() is None:
-            self.process.kill()
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                self.process.kill()
 
     def exchange(self, **body):
         # A socket timeout alone cannot bound SDK retries or a blocked pipe.
@@ -128,7 +131,7 @@ class Worker:
 
         limit = EXCHANGE_SECONDS if body["op"] == "open" else IDLE_TIMEOUT_SECONDS
         if body["op"] == "finalize":
-            limit = self.finalize_timeout
+            limit = FINALIZE_SECONDS
         timer = threading.Timer(limit, abort)
         timer.daemon = True
         timer.start()
@@ -136,6 +139,9 @@ class Worker:
             self.process.stdin.write(encode(body) + b"\n")
             self.process.stdin.flush()
             line = self.process.stdout.readline()
+        except OSError:
+            if not timed_out:
+                raise
         finally:
             timer.cancel()
             timer.join()
@@ -158,6 +164,6 @@ def offline(source, name, body, extra):
             input=encode(body) + b"\n",
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            check=True,
+            check=True, timeout=FINALIZE_SECONDS,
         )
         return json.loads(proc.stdout)
