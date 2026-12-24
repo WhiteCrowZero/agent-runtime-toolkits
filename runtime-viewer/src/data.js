@@ -48,7 +48,7 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
     wall,
     ...memoryWindow(light),
     localCalls: req
-      ? sum(req.map((x) => (x.calls || []).filter((c) => !/workload$/.test(c.name)).length))
+      ? sum(req.map((x) => localCalls(x).length))
       : null,
     cpu: cpuTime,
     cores: div(cpuTime, wall),
@@ -334,18 +334,55 @@ function intervalRates(rows, keys, divisor) {
   })
 }
 
-function blockCounters(x) {
+function blockDevices(raw) {
+  return typeof raw === 'string' ? raw.match(/^\d+:\d+(?=\s)/gm) || [] : []
+}
+
+function blockCounters(x, device) {
   const raw = x['io.stat']
-  const total = (key) => {
-    if (typeof raw !== 'string') return null
-    const values = raw
-      .trim()
-      .split(/\s+/)
-      .filter((t) => t.startsWith(key + '='))
-      .map((t) => Number(t.split('=')[1]))
-    return values.length || !raw.trim() ? sum(values) : null
+  const line = typeof raw === 'string' && raw.split('\n').find((s) => s.split(/\s+/, 1)[0] === device)
+  const fields = line ? Object.fromEntries(line.split(/\s+/).slice(1).map((s) => s.split('='))) : {}
+  const count = (k) => (/^\d+$/.test(fields[k]) ? Number(fields[k]) : null)
+  return { t_mono_ns: x.t_mono_ns, read: count('rbytes'), write: count('wbytes') }
+}
+
+function localCalls(x) {
+  return (x.delivered_calls ?? x.calls ?? []).filter((c) => c.name && !/workload$/i.test(c.name))
+}
+
+// One gateway gap per round, even when tools are concurrent or mixed with Workload calls.
+function localToolWindows(requests, harness) {
+  const rows = []
+  const agent = requests.map((q, i) => ({ q, id: i + 1 })).filter(({ q }) => q.role !== 'auxiliary')
+  for (const [i, { q, id }] of agent.entries()) {
+    const calls = localCalls(q)
+    if (!calls.length) continue
+    const next = agent[i + 1]
+    const input = q.input?.messages || []
+    const feedback = next?.q.input?.messages || []
+    const results = calls.map((call) => {
+      const matches = (m) => m.role === 'tool' && m.tool_call_id === call.id
+      const found = feedback.filter(matches)
+      const linked = !!call.id && found.length === 1 && !input.some(matches) &&
+        calls.filter((c) => c.id === call.id).length === 1
+      // A rounded text notice is only supporting evidence, never a pair of timestamps.
+      const notice = linked && harness === 'oh-my-pi' && call.name === 'bash' &&
+        typeof found[0].content === 'string' &&
+        found[0].content.match(/(?:^|\n)\[took (\d+\.\d{2})s\](?:\n\n\[(?:exit code -?\d+|Some lines truncated [^\]\n]+)\])?\s*$/)
+      return { name: call.name, linked, reported: notice ? Number(notice[1]) : null }
+    })
+    const gap = delta(next?.q.start_ns, q.end_ns)
+    const reason = !q.ok || q.dropped_bytes ? '响应不完整'
+      : !next ? '没有下一轮'
+      : !results.every((x) => x.linked) ? '回执不完整'
+      : !num(gap) || gap < 0 ? '时间边界无效' : ''
+    const mixed = calls.length !== (q.delivered_calls ?? q.calls).length
+    rows.push({
+      id, next: next?.id, results, mixed, reason,
+      start_ns: q.end_ns, end_ns: reason ? null : next.q.start_ns,
+    })
   }
-  return { t_mono_ns: x.t_mono_ns, read: total('rbytes'), write: total('wbytes') }
+  return rows
 }
 
 // Rates describe the interval ending at the sample. Memory holds its last observed value.

@@ -31,7 +31,9 @@ SCHEMA = {"type": "object", "properties": {"action": {"type": "string"}},
 def harness(name, source, home, cfg, env):
     if name == "dsh" and "dsh" not in cfg:
         cfg = dict(cfg, dsh=native.dsh_settings())
-    (home / "bridge.json").write_bytes(encode(cfg))
+    # Only the toolkit launchers below consume this one-shot file.
+    if name in ("pi", "oh-my-pi", "dsh") or (name == "openhands" and not env.get("ART_RESIDENT")):
+        (home / "bridge.json").write_bytes(encode(cfg))
     if name == "picoclaw":
         return native.pico(source, home, cfg, env)
     if name == "dsh":

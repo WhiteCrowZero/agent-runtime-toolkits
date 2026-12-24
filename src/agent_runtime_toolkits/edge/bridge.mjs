@@ -1,9 +1,9 @@
-import {phaseMark, tasks} from "./phase.mjs";
-import {readFileSync, writeFileSync} from "node:fs";
+import {phaseMark, readLaunchConfig, tasks} from "./phase.mjs";
+import {writeFileSync} from "node:fs";
 import {resolve, join} from "node:path";
 
 const home = process.env.HOME;
-let cfg = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
+let cfg = readLaunchConfig(home);
 const limits = cfg.comparison ? {
     contextWindow: cfg.comparison.context_window, maxTokens: cfg.comparison.max_output_tokens,
 } : {};

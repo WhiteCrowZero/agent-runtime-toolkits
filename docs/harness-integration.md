@@ -23,6 +23,8 @@ Pi、Oh My Pi 复用 SDK 进程，逐题创建和释放 AgentSession。OpenHands
 
 PicoClaw 通过网关访问模型时，DeepSeek 协议同时设置 `deepseek/` 模型前缀和 `agents.defaults.provider=deepseek`，确保流式工具轮回传 `reasoning_content`。模型地址仍为题目专属网关，其他协议沿用 OpenAI 兼容配置。
 
+工具包的启动适配器在 Pi、Oh My Pi、DSH 和独立模式 OpenHands 读取启动参数后立即移除临时 `bridge.json`。其余入口不生成此文件。原生工具、模型配置和 MCP 配置仍由原有接口使用。若本地工具读回原生配置，B 端 Gateway 在转发和记录之前只遮盖工具结果文本中本次运行的模型及工具路由令牌，记录 `tool_route_redacted=true`。控制凭证或其他位置仍含令牌时拒绝转发。
+
 A 端的 [启动隔离](../src/agent_runtime_toolkits/edge/sandbox.py) 在每次启动 Harness 时建立独立挂载、PID 和 IPC 命名空间。原生 Shell 和读写工具继承这个范围。只读提供系统运行库、必要配置、桥接脚本、当前 SDK 或编译出的网关程序。可写范围包括私有 HOME 和临时文件系统。控制密钥、外部题库、其他 SDK、归档和采集器工作目录不在常规挂载范围。PicoClaw 输入驱动单独隔离，与网关共享该 HOME。常驻期间不清除原生记忆、转存文件或页缓存。需要逐题重建 HOME 时用 `--lifecycle isolated`。该机制没有限制网络访问。
 
 六个 Harness 在 A 端使用原生本地工具。Pi 激活会话已注册的所有工具。Oh My Pi 允许自动批准，关闭把工具挂在 Bash 命令下的展示方式，使 MCP 和本地工具同时以独立名称出现。OpenHands 加载 SDK 默认工具集。DSH 保留平台 Shell，在 `sdk-minimal` 启用文件读写、编辑和图片读取。ZeroClaw 使用 `full`，允许全部命令并关闭高风险命令拦截。PicoClaw 沿用原生工具开关。

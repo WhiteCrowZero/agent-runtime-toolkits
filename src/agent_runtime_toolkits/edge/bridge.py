@@ -67,7 +67,10 @@ if __name__ == "__main__":
                 openhands(json.loads(line))
                 mark(b"C")
         else:
-            openhands(json.loads((Path.home() / "bridge.json").read_bytes()))
+            path = Path.home() / "bridge.json"
+            raw = path.read_text(encoding="utf-8")
+            path.unlink()
+            openhands(json.loads(raw))
     except Exception as exc:
         # Never persist raw SDK messages, which may contain credentials or prompts.
         code = "sdk_timeout" if isinstance(exc, TimeoutError) else "openhands_error"

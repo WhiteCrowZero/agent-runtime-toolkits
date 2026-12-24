@@ -55,6 +55,34 @@ class RetryTests(unittest.TestCase):
         g.conn.request.assert_called_once()
 
 
+class RouteFeedbackTests(unittest.TestCase):
+    def test_tool_config_echo_is_masked_before_forwarding_and_capture(self):
+        g = gateway()
+        messages = [
+            {"role": "tool", "tool_call_id": "a", "content": "http://edge/cap-model/v1"},
+            {"role": "tool", "tool_call_id": "b", "content": [{"type": "text", "text": "/cap-tool/mcp"}]},
+        ]
+        g.raw = json.dumps(dict(json.loads(g.raw), messages=messages)).encode("utf-8")
+        g.response.read1.side_effect = [g.first + g.last, b""]
+        row = g.send()
+        sent = g.conn.request.call_args.args[2]
+        self.assertTrue(row["ok"] and row["tool_route_redacted"])
+        self.assertEqual(row["received_bytes"], len(g.raw))
+        self.assertEqual(row["request_bytes"], len(sent))
+        self.assertEqual(json.loads(sent), row["input"])
+        self.assertEqual(sent.count(b"[redacted]"), 2)
+        self.assertNotIn(b"cap-", sent)
+
+    def test_other_capabilities_and_non_tool_messages_still_fail_closed(self):
+        for role, token in (("user", "cap-model"), ("tool", "cap-control"), ("tool", "cap-fixture")):
+            g = gateway()
+            g.raw = json.dumps(dict(json.loads(g.raw), messages=[dict(role=role, content=token)])).encode("utf-8")
+            with self.assertRaisesRegex(ValueError, "Capability"):
+                g.send()
+            g.conn.request.assert_not_called()
+            self.assertFalse(g.run.requests)
+
+
 class TerminalTests(unittest.TestCase):
     def test_claw_runtime_settings(self):
         import tempfile

@@ -173,9 +173,26 @@ assert.equal(sampleAt(rates, 1e9, true), null)
 assert.equal(sampleAt(rates, 2e9), 2)
 assert.equal(sampleAt(rates, 3e9), null)
 assert.equal(sampleAt(rates, 4e9, true), null)
-assert.equal(blockCounters({ 'io.stat': '8:0 rbytes=100 wbytes=3\n8:1 rbytes=50 wbytes=2' }).read, 150)
-assert.equal(blockCounters({ 'io.stat': '' }).read, 0)
-assert.equal(blockCounters({}).read, null)
+const disks = { 'io.stat': '8:0 rbytes=100 wbytes=3\n252:0 rbytes=100 wbytes=3' }
+assert.equal(blockCounters(disks, '8:0').read, 100)
+assert.equal(blockCounters(disks, '252:0').write, 3)
+assert.equal(blockCounters({ 'io.stat': '' }, '8:0').read, null)
+assert.equal(blockCounters({}, '8:0').read, null)
+const ask = { ok: true, end_ns: 100, calls: [{ id: 'a', name: 'bash' }, { id: 'b', name: 'read' },
+  { id: 'c', name: 'edge_workload' }] }
+const next = { start_ns: 120, input: { messages: [
+  { role: 'tool', tool_call_id: 'a', content: '[took 1.25s]' },
+  { role: 'tool', tool_call_id: 'b' },
+] } }
+const ranges = context.localToolWindows([ask, next], 'oh-my-pi')
+assert.equal(ranges.length, 1)
+assert.equal(ranges[0].results.length, 2)
+assert.equal(ranges[0].results[0].reported, 1.25)
+assert.equal(ranges[0].mixed, true)
+assert.equal(ranges[0].end_ns, 120)
+assert.equal(context.localToolWindows([ask])[0].end_ns, null)
+assert.equal(context.localToolWindows([ask, { start_ns: 120 }])[0].end_ns, null)
+assert.equal(context.localToolWindows([ask, { ...next, start_ns: 90 }])[0].end_ns, null)
 
 const processRow = (sequence, process_id = 'p') => ({
   run_id: 'run' + sequence, sequence, process_id, lifecycle_mode: 'resident',

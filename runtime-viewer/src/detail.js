@@ -355,6 +355,8 @@ function resource(r, d) {
   )
 }
 function io(raw) {
+  if (typeof raw === 'string' && !raw.trim()) return empty('io.stat 为空，未记录设备计数')
+
   const rows = String(raw || '')
     .trim()
     .split('\n')
@@ -657,6 +659,25 @@ function events(d, limit) {
     }),
   )
 }
+function localToolPanel(windows) {
+  if (!windows.length) return ''
+  return panel(
+    'Harness 工具 · 轮间区间',
+    hint('从模型响应结束到下一次模型请求开始，包含调度、通信及同轮其他操作。每轮只计一次。自报耗时取自工具返回文本，精度有限。') +
+      table(
+        ['模型请求', '工具', '同轮调用', '轮间耗时 ms', '自报耗时 s', '反馈关联'],
+        windows.map((w) => tr([
+          '#' + w.id + (w.next ? ' → #' + w.next : ''),
+          w.results.map((x) => esc(x.name)).join(' · '),
+          w.mixed ? '含 Workload' : w.results.length > 1 ? '多个自身工具' : '单个自身工具',
+          fmt(duration(w), 3),
+          w.results.map((x) => fmt(x.reported)).join(' · '),
+          w.reason || '已关联',
+        ])),
+      ),
+  )
+}
+
 function trajectory(r, d) {
   return (
     filmstrip() +
@@ -666,8 +687,9 @@ function trajectory(r, d) {
         events(d) +
         fold('工具调用、回执与反馈关联', d.links),
     ) +
+    localToolPanel(localToolWindows(d.q, r.harness)),
     panel(
-      '工具执行',
+      'Workload 工具执行',
       table(
         ['调用', '操作', '状态', 'B 端耗时 ms', '参数', '返回', '回执', '进入下一请求'],
         d.t.map((x, i) =>
@@ -1052,6 +1074,15 @@ function timeline(r, d) {
     ? { shift: 0, note: '事件与资源使用 B 端同一单调时钟。' }
     : timelineClock(d.env, d.m.control)
   const host = hostCounters(hostRows(server ? d.b : d.a))
+  const devices = server ? [] : uniq([
+    ...blockDevices(d.m.scope?.end?.['io.stat']),
+    ...d.slow.flatMap((x) => blockDevices(x['io.stat'])),
+  ])
+  const device = devices.includes(state.ioDevice) ? state.ioDevice : devices[0]
+  const chooseDevice = devices.length > 1
+    ? select('ioDevice', devices.map((k) => [k, '块设备 ' + k]), device, '选择块设备')
+    : ''
+  const windows = localToolWindows(d.q, r.harness)
   const tracks = [
     server
       ? ['整机 CPU · %', host.map((x, i) => [x.t_mono_ns, hostBusy(x, host[i - 1])]), ['CPU 忙碌']]
@@ -1061,8 +1092,8 @@ function timeline(r, d) {
       : ['内存 · MiB', d.fast.map((x) => [x.t_mono_ns, div(x.memory_bytes, MiB)]), ['内存']],
     ['整机网络 · KiB/s', intervalRates(host, ['rx', 'tx'], 1024), ['接收', '发送']],
     [
-      server ? '整机磁盘 · KiB/s' : '块 I/O · KiB/s',
-      intervalRates(server ? host : d.slow.map(blockCounters), ['read', 'write'], 1024),
+      server ? '整机磁盘 · KiB/s' : '块 I/O · ' + (device ? device + ' · ' : '') + 'KiB/s',
+      intervalRates(server ? host : d.slow.map((x) => blockCounters(x, device)), ['read', 'write'], 1024),
       ['读', '写'],
     ],
   ]
@@ -1101,7 +1132,7 @@ function timeline(r, d) {
     })
     if (!valid.some((p) => p.slice(1).some(num))) tracks[i][0] = title + ' · 暂无有效采样'
   }
-  const lanes = ['模型请求', '工具调用']
+  const lanes = ['模型请求', 'Workload 工具', '自身工具区间']
   const spans = []
   if (num(shift))
     [d.q, d.t].forEach((rows, lane) =>
@@ -1125,6 +1156,18 @@ function timeline(r, d) {
         })
       }),
     )
+  if (num(shift)) {
+    for (const w of windows) {
+      if (w.reason) continue
+      const label = w.results.map((x) => x.name).join(' + ')
+      spans.push({
+        name: '轮间 #' + w.id + ' → #' + w.next + ' · ' + label +
+          (w.mixed ? ' + Workload' : '') + ' · ' + fmt(duration(w), 3) + ' ms',
+        value: [sec(w.start_ns + shift), sec(w.end_ns + shift), 2],
+        itemStyle: { color: colors[3] },
+      })
+    }
+  }
   series.push({
     type: 'custom',
     xAxisIndex: 4,
@@ -1141,7 +1184,7 @@ function timeline(r, d) {
         style: { fill: api.visual('color') },
       }
     },
-    tooltip: { formatter: (p) => p.name + '  ' + fmt(p.value[0], 4) + ' – ' + fmt(p.value[1], 4) + ' s' },
+    tooltip: { formatter: (p) => esc(p.name) + '  ' + fmt(p.value[0], 4) + ' – ' + fmt(p.value[1], 4) + ' s' },
   })
   const ids = [0, 1, 2, 3, 4]
   const option = {
@@ -1186,11 +1229,12 @@ function timeline(r, d) {
       clockNote
   return panel(
     '运行联动时间线',
-    hint(note) +
+    hint(note + (device ? ' 块 I/O 仅显示所选设备，空计数留空。' : '')) +
+      (windows.length ? hint('橙色代表含 Harness 工具的轮间区间，含调度与通信。缺少反馈或时间边界的轮次不绘制，详见「工具与轨迹」。') : '') +
       '<div id="timeline-readout"></div><div class="timeline-wrap">' +
       chart(option, null, 790) +
       '<i hidden></i></div>',
-    '<small>移动查看 · 滚轮缩放 · 拖动平移 · 双击复位</small>' + sideButtons(),
+    '<small>移动查看 · 滚轮缩放 · 拖动平移 · 双击复位</small>' + chooseDevice + sideButtons(),
   )
 }
 

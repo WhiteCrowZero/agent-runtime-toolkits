@@ -1,5 +1,13 @@
 // Only the remote C meter supplies this pipe. Never send prompt or output content.
-import {writeSync} from "node:fs";
+import {readFileSync, unlinkSync, writeSync} from "node:fs";
+import {join} from "node:path";
+
+export function readLaunchConfig(home) {
+    const path = join(home, "bridge.json");
+    const raw = readFileSync(path, "utf8");
+    unlinkSync(path);
+    return JSON.parse(raw);
+}
 
 export function phaseMark(event) {
     if (process.env.ART_PHASE_FD) writeSync(Number(process.env.ART_PHASE_FD), event);

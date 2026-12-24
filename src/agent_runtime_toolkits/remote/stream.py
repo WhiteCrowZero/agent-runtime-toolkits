@@ -150,6 +150,25 @@ def restore_description(run, body):
     return False
 
 
+def redact_tool_routes(messages, tokens):
+    """Mask this lease's routes only in textual tool feedback, never in instructions or calls."""
+    def mask(text):
+        for token in tokens:
+            text = text.replace(token, "[redacted]")
+        return text
+
+    for message in messages:
+        if message.get("role") != "tool":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            message["content"] = mask(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                    part["text"] = mask(part["text"])
+
+
 def relay(handler, run, raw, body):
     if getattr(run, "termination_reason", None):
         return local_stop(handler, run, body)
@@ -179,7 +198,16 @@ def relay(handler, run, raw, body):
     elif not plain and getattr(run, "initial_image", None) and not run.requests:
         if not has_image(body["messages"]):
             raise ValueError("Initial visual observation was not transmitted")
-    if any(token.encode() in raw for token in (run.model, run.tool, run.fixture, run.host.key)):
+    # Native tools may read their own provider/MCP profiles. Only per-run routes
+    # in tool text are recoverable. Never forward a remaining capability.
+    if not changed and b"\\u" in raw:
+        raw = encode(body)
+    routes = (run.model, run.tool)
+    masked = any(token.encode() in raw for token in routes)
+    if masked:
+        redact_tool_routes(body["messages"], routes)
+        raw = encode(body)
+    if any(token.encode() in raw for token in (*routes, run.fixture, run.host.key)):
         raise ValueError("Capability leaked into model context")
     if run.host.paused or getattr(run, "retry_exhausted", False):
         return handler.reply({"error": "upstream paused or exhausted"}, 400)
@@ -198,13 +226,13 @@ def relay(handler, run, raw, body):
         if attempt > first:
             sleep(0.5 * 2 ** (attempt - 2))
         if not _attempt(handler, run, raw, body, plain, turn, attempt, bool(model) and attempt < limit,
-                        received_bytes if attempt == first else 0):
+                        received_bytes if attempt == first else 0, masked):
             return
         if getattr(run, "done", None) and run.done.is_set():
             return
 
 
-def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_bytes):
+def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_bytes, masked=False):
     """Retry only before committing a response to the downstream client."""
     model, secret = run.host.provider
     row = {
@@ -224,6 +252,8 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         "schema_bytes": len(encode(body.get("tools", []))),
         "messages": len(body["messages"]),
     }
+    if masked:
+        row["tool_route_redacted"] = True
     if "comparison" in run.plan and not plain:
         row["decision"] = run.decisions
     if getattr(run, "current_frame", None) and not plain:

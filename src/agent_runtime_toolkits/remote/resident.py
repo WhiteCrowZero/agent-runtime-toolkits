@@ -97,6 +97,7 @@ class Resident:
     def start(self, cfg):
         sdk = Path(self.state["root"]) / self.name
         env = environment(self.home)
+        env["ART_RESIDENT"] = "1"
         if self.state["node_bin"]:
             env["PATH"] = str(Path(self.state["node_bin"]).parent) + os.pathsep + env["PATH"]
         # No first-task prompt in the process-wide profile or driver state.
@@ -114,7 +115,7 @@ class Resident:
         )
         self.events, write_fd = os.pipe()
         try:
-            env.update(ART_PHASE_FD=str(write_fd), ART_RESIDENT="1", ART_REMOTE_IDLE="1")
+            env.update(ART_PHASE_FD=str(write_fd), ART_REMOTE_IDLE="1")
             io = dict(env=env, stdin=subprocess.PIPE, pass_fds=(write_fd,),
                       stderr=subprocess.DEVNULL, start_new_session=True)
             self.started = mark(snapshot(self.scope.folder))
