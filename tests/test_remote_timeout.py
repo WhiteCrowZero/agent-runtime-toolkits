@@ -40,6 +40,22 @@ class RemoteTimeoutTests(unittest.TestCase):
                 upload(state, {"run_id": "one"})
             self.assertEqual(conn.call_count, 4)
 
+    @patch("agent_runtime_toolkits.remote.client.MAX_BODY_BYTES", 200)
+    def test_large_upload_keeps_source_and_marks_incomplete(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from agent_runtime_toolkits.remote.client import upload
+
+        with tempfile.TemporaryDirectory() as folder, patch("agent_runtime_toolkits.remote.client.request") as send:
+            state = dict(id="one", folder=folder, url="http://local", key="key")
+            send.return_value = dict(run_id="one", case="001-pi-test-1", status="ok", task_id="test")
+            raw = {"run_id": "one", "detail.raw": "A" * 256, "fast.bin": "abc"}
+            upload(state, raw)
+            self.assertEqual(json.loads((Path(folder) / "pending.json").read_bytes()), raw)
+            self.assertEqual(json.loads(send.call_args.args[2]),
+                             {"run_id": "one", "decode_error": True, "fast.bin": "abc"})
+
     @patch("urllib.request.getproxies", return_value={"https": "http://localhost:8123"})
     def test_model_ignores_proxy_environment(self, proxies):
         model = SimpleNamespace(base_url="https://model.example/v1")

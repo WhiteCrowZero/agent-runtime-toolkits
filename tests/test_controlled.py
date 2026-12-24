@@ -20,10 +20,14 @@ class Controlled(unittest.TestCase):
         self.plan = dict(comparison=self.cfg, provider_protocol="deepseek")
 
     def test_manifests_share_one_policy(self):
-        for manifest in ("remote", "smoke", "smoke-real", "smoke-alfworld"):
-            config = tomllib.loads(Path(f"configs/{manifest}.toml").read_text())
+        for manifest in sorted(self.path.parent.glob("*.toml")):
+            if manifest == self.path:
+                continue
+            config = tomllib.loads(manifest.read_text(encoding="utf-8"))
             self.assertEqual(config["experiment"]["comparison_file"], str(self.path))
-            self.assertNotIn("zeroclaw_context_window", config["models"]["real"])
+            self.assertIn(config["experiment"]["model"], config["models"])
+            for profile in config["models"].values():
+                self.assertNotIn("zeroclaw_context_window", profile)
         self.assertEqual(self.cfg["context_window"], 131072)
         self.assertEqual(self.cfg["idle_timeout_s"], 600)
 

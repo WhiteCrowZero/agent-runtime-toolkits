@@ -120,7 +120,7 @@ class Gateway(ThreadingHTTPServer):
             raise ValueError("Unknown or already dispatched tool call")
         self.pending.remove(call_id)
         before, before_wait = self.capture.snapshot()
-        self.worker.stdin.write(encode(action) + b"\n")
+        self.worker.stdin.write(encode(dict(op="step", action=action)) + b"\n")
         self.worker.stdin.flush()
         result = json.loads(self.worker.stdout.readline())
         end = time.monotonic_ns()

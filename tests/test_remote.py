@@ -100,6 +100,14 @@ class RemotePlan(unittest.TestCase):
         self.assertTrue(next_item(host)["case"].startswith("000001"))
         finish(host)
         self.assertEqual(next_item(host)["pending"], 2)
+        # A damaged paid result must neither be replayed nor block the untouched cases.
+        manifest = host.path / host.history[0]["reference"] / "manifest.json"
+        original = manifest.read_bytes()
+        manifest.write_bytes(b"")
+        partial = restart()
+        self.assertEqual(partial.start(body, continuation=True)["failed"], 1)
+        self.assertTrue(next_item(partial)["case"].startswith("000002"))
+        manifest.write_bytes(original)
         # Simulate a crash between sealing the first archive and appending its index.
         (host.path / "batch.jsonl").write_bytes(b'{"case":')
         host = restart()
@@ -126,12 +134,33 @@ class RemotePlan(unittest.TestCase):
         self.assertTrue(next_item(host)["case"].startswith("000002"))
         finish(host)
         self.assertEqual(next_item(host)["completed"], 3)
+        from agent_runtime_toolkits.remote.evaluation import evaluate
+
+        args = SimpleNamespace(batch=host.path, scores_root=None, run_id=None, aggregate=False, plan_only=True)
+        with patch("agent_runtime_toolkits.remote.evaluation.evaluate_one", return_value=dict(status="pending")):
+            runs = evaluate(args)["runs"]
+            self.assertEqual({r["run_id"] for r in runs}, {r["run_id"] for r in host.rows.values()})
+            args.run_id = [host.history[1]["run_id"]]
+            self.assertEqual([r["run_id"] for r in evaluate(args)["runs"]], args.run_id)
+
+        # With a completely lost index, recover interrupted, failed and paid
+        # successful attempts in publication order, independent of UUID order.
+        (host.path / "batch.jsonl").write_bytes(b"")
         self.assertEqual(restart().start(body, continuation=True)["scheduled"], 0)
         # A zero-byte manifest must not trigger an implicit paid replay.
         row = host.history[-1]
         (host.path / row["reference"] / "manifest.json").write_bytes(b"")
-        with self.assertRaisesRegex(ConfigError, "missing/empty manifest.json"):
-            restart().start(body, continuation=True)
+        damaged = restart()
+        summary = damaged.start(body, continuation=True)
+        self.assertEqual(summary["invalid_archives"], [row["case"]])
+        self.assertEqual((summary["scheduled"], summary["failed"]), (0, 1))
+        self.assertFalse(next_item(damaged)["ok"])
+        self.assertEqual(damaged.rows[row["case"]]["failure_reason"], "missing/empty manifest.json")
+        self.assertEqual(restart().start(dict(body, retry_failed=True), continuation=True)["scheduled"], 1)
+        (host.path / "batch.jsonl").write_bytes(b"")
+        (host.path / row["reference"] / "result.json").write_bytes(b"")
+        blocked = restart().start(body, continuation=True)
+        self.assertEqual((blocked["scheduled"], blocked["invalid_archives"]), (0, [row["case"]]))
         self.assertEqual(restart().start(dict(body, retry_failed=True), continuation=True)["scheduled"], 1)
 
     def test_complete_unique_and_secret_free(self):
@@ -760,6 +789,7 @@ class RemoteIntegration(unittest.TestCase):
             self.addCleanup(listener.shutdown)
         self.host = host
         self.worker = worker
+        self.addCleanup(self.release_lease)
         self.control = lambda route, method="POST", body=None, headers=None: request(
             host.local("control") + route, method, body, self.key, headers
         )
@@ -771,6 +801,11 @@ class RemoteIntegration(unittest.TestCase):
             label="sample",
             preview=False,
         )
+
+    def release_lease(self):
+        if self.host.run and not self.host.run.done.is_set():
+            uid = self.host.run.id
+            self.control(f"/v1/runs/{uid}/evidence", "PUT", dict(run_id=uid, error="interrupted"))
 
     def test_interrupt_during_next_releases_task_for_resume(self):
         import signal
@@ -804,6 +839,65 @@ class RemoteIntegration(unittest.TestCase):
         self.assertNotEqual(item["run_id"], row["run_id"])
         self.control("/v1/runs/" + item["run_id"] + "/evidence", "PUT",
                      dict(run_id=item["run_id"], error="interrupted"))
+
+    def test_lost_next_reply_does_not_allocate_another_lease(self):
+        from agent_runtime_toolkits.remote import client
+        from agent_runtime_toolkits.remote.plan import request
+
+        batch = self.control("/v1/batches/continue", body=dict(self.body, task=["A/01", "A/02"]))
+        state = dict(batch=batch["session_id"], url=self.host.local("control"), key=self.key)
+        received = []
+
+        def drop_first(*args):
+            received.append(request(*args))
+            if len(received) == 1:
+                raise ConnectionResetError()
+            return received[-1]
+
+        with patch.object(client, "request", drop_first), patch.object(client.time, "sleep"):
+            item = next(client.leases(state, lambda: False))
+        self.assertEqual(received, [item, item])
+        uid = item["run_id"]
+        self.control(f"/v1/runs/{uid}/evidence", "PUT", dict(run_id=uid, error="test"))
+        self.assertEqual(len(self.host.history), 1)
+        self.assertEqual(self.control("/v1/batches/" + state["batch"] + "/next")["position"], 2)
+
+    def test_tool_timeout_worker_exit_and_cleanup_are_per_case(self):
+        from agent_runtime_toolkits.remote.evidence import check_run
+        from agent_runtime_toolkits.remote.plan import request
+
+        batch = self.control("/v1/batches/continue", body=dict(self.body, task=["A/01", "A/02", "A/03"]))
+        route = "/v1/batches/" + batch["session_id"] + "/next"
+        for error, expected in ((TimeoutError(), "timeout"), (BrokenPipeError(), "environment")):
+            lease = self.control(route)
+            uid = lease["run_id"]
+            self.worker.exchange.side_effect = error
+            self.worker.close.side_effect = OSError("injected cleanup error")
+            self.host.run.requests = [dict(request_id="r", session_id=uid, start_ns=1, end_ns=2, ok=True,
+                                           dropped_bytes=0, estimated_usd=0, request_bytes=1, response_bytes=1,
+                                           turn_id=1, calls=[], feedback=[])]
+            reply = request(lease["cfg"]["tool_url"] + "/v1/tools/call", "POST", dict(action="look"))
+            self.assertTrue(reply["done"])
+            self.assertLessEqual(reply["start_ns"], reply["end_ns"])
+            row = self.control(f"/v1/runs/{uid}/evidence", "PUT", dict(run_id=uid))
+            self.assertEqual(row["status"], expected)
+            self.assertTrue(check_run(self.host.path, self.host.plan, row)["archive_ok"])
+        self.worker.close.side_effect = self.worker.exchange.side_effect = None
+        self.assertIn("cfg", self.control(route))
+
+    def test_bad_meter_cannot_wedge_the_batch(self):
+        from agent_runtime_toolkits.remote.evidence import check_run
+
+        batch = self.control("/v1/batches/continue", body=dict(self.body, task=["A/01", "A/02"]))
+        route = "/v1/batches/" + batch["session_id"] + "/next"
+        uid = self.control(route)["run_id"]
+        meter = dict(phase_source="session", start_ns=10, end_ns=11, task_submit={"t_mono_ns": 5},
+                     harness_ready={"t_mono_ns": 12})
+        row = self.control(f"/v1/runs/{uid}/evidence", "PUT", dict(run_id=uid, meter=meter))
+        self.assertEqual(row["execution_status"], "failed")
+        self.assertIn("decode", row["collection_issues"])
+        self.assertTrue(check_run(self.host.path, self.host.plan, row)["archive_ok"])
+        self.assertIn("cfg", self.control(route))
 
     def test_timeout_preserves_lease_and_next_task(self):
         batch = self.control("/v1/batches/continue", body=dict(self.body, task=["A/01", "A/02"]))

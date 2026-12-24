@@ -35,7 +35,7 @@ class FaultyUpstream(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         final = len(self.server.bodies) > 3
-        for chunk in gateway.fixed(data, "get_rooms", final):
+        for chunk in gateway.fixed(data, '{"name":"get_rooms"}', final):
             self.wfile.write(b"data: " + gateway.encode(chunk) + b"\n\n")
             self.wfile.flush()
         self.wfile.write(b"data: [DONE]\n\n")

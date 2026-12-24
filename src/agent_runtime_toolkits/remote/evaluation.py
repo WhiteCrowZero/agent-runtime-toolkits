@@ -386,9 +386,11 @@ def evaluate(args):
     requested = set(args.run_id or [])
     if requested - {r["run_id"] for r in rows}:
         raise ConfigError("Unknown run ID")
-    for row in rows:
-        if requested and row["run_id"] not in requested:
-            continue
+    # Match edge-report and aggregation. Earlier attempts remain directly
+    # addressable, but a retry must not regrade a superseded paid run.
+    selected = ([r for r in rows if r["run_id"] in requested] if requested
+                else {r["case"]: r for r in rows}.values())
+    for row in selected:
         try:
             result = evaluate_one(args, plan, path, scores, row, cache)
         except (*INVALID, subprocess.SubprocessError, ConfigError) as exc:

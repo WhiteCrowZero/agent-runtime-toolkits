@@ -42,6 +42,17 @@ class RetryTests(unittest.TestCase):
         g.send()
         self.assertEqual(g.conn.request.call_count, 3)
 
+    def test_first_rejected_tool_turn_does_not_pause_other_cases(self, sleep):
+        for diagnostic, paused in ((b"missing tool_call_id", False), (b"context_length_exceeded", False),
+                                   (b"unknown model", True)):
+            with self.subTest(diagnostic=diagnostic):
+                g = gateway()
+                g.response.status = 400
+                g.response.read1.side_effect = [diagnostic, b""]
+                self.assertFalse(g.send()["ok"])
+                self.assertEqual(g.run.host.paused, paused)
+                g.conn.request.assert_called_once()
+
     def test_no_replay_of_partial_completion_or_auth_failure(self, sleep):
         g = gateway()
         g.response.read1.side_effect = [g.first, TimeoutError()]

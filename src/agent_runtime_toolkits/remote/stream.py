@@ -288,9 +288,7 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
             raise ConnectionAbortedError("Run closed")
         response = conn.getresponse()
         row.update(headers_ns=now(), status=response.status, content_type=response.headers.get_content_type())
-        if model and (
-            response.status in (401, 403, 404) or (response.status == 400 and not run.host.any_success)
-        ):
+        if model and response.status in (401, 403, 404):
             run.host.paused = True
         if model and (response.status in (408, 409, 425, 429) or 500 <= response.status < 600):
             if can_retry:
@@ -373,6 +371,15 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         )
         if not row["ok"]:
             run.failed_payload = raw
+        if model and row.get("status") == 400 and not run.host.any_success:
+            # Even the first episode can contain a bad tool turn or an oversized
+            # context. Keep the configuration guard for unexplained rejections.
+            diagnostic = row.get("diagnostic", "").lower()
+            if not any(reason in diagnostic for reason in (
+                "context_length_exceeded", "maximum context length", "context window exceeded",
+                "tool_call_id", "invalid tool call", "reasoning_content", "invalid image data",
+            )):
+                run.host.paused = True
         run.host.any_success |= row["ok"]
         usage = row.get("usage") or {}
         if "comparison" in run.plan and model and row["ok"]:

@@ -135,9 +135,12 @@ class Resident:
 
     def wait(self, event):
         # pidfds detect exits even if a native child inherited the phase pipe.
-        handles = [os.pidfd_open(p.pid) for p in (self.proc, self.driver) if p]
+        handles = []
         data = b""
         try:
+            for proc in (self.proc, self.driver, self.meter):
+                if proc:
+                    handles.append(os.pidfd_open(proc.pid))
             while True:
                 now = time.monotonic()
                 if now >= self.deadline:
@@ -215,27 +218,30 @@ class Resident:
             (self.scope.folder / "cgroup.kill").write_text("1", encoding="utf-8")
 
     def close(self):
-        try:
-            self.shutdown()
-        finally:
-            if self.events is not None:
-                os.close(self.events)
-            if self.relay:
-                self.relay.route = None
-                self.relay.shutdown()
-                self.relay.server_close()
-            stop(self.meter)
-            self.scope.close()
-            if self.scope.report.get("cleanup_errno"):
-                print("Harness cleanup failed:", self.scope.report["cleanup_errno"], flush=True)
-            if self.original:
-                (self.original / "cgroup.procs").write_text("0", encoding="utf-8")
-            if self.observer:
-                try:
-                    self.observer.rmdir()
-                except OSError as exc:
-                    print("Observer cleanup failed:", exc.errno, flush=True)
-            self.tmp.cleanup()
+        # Each cleanup is independent. A dead driver or a missing temporary
+        # file must not skip meter shutdown or leave the next lease unhandled.
+        def cleanup(action, *args, **kwargs):
+            try:
+                action(*args, **kwargs)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("Resident cleanup failed:", action.__name__, type(exc).__name__, flush=True)
+
+        cleanup(self.shutdown)
+        if self.events is not None:
+            cleanup(os.close, self.events)
+        if self.relay:
+            self.relay.route = None
+            cleanup(self.relay.shutdown)
+            cleanup(self.relay.server_close)
+        cleanup(stop, self.meter)
+        cleanup(self.scope.close)
+        if self.scope.report.get("cleanup_errno"):
+            print("Harness cleanup failed:", self.scope.report["cleanup_errno"], flush=True)
+        if self.original:
+            cleanup((self.original / "cgroup.procs").write_text, "0", encoding="utf-8")
+        if self.observer:
+            cleanup(self.observer.rmdir)
+        cleanup(self.tmp.cleanup)
 
     def execute(self, item):
         from .client import failure_code

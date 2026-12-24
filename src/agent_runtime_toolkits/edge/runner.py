@@ -60,7 +60,10 @@ def environment(home):
 
 def terminate(process):
     if process.stdin and not process.stdin.closed:
-        process.stdin.close()
+        try:
+            process.stdin.close()
+        except BrokenPipeError:
+            pass
     if process.poll() is None:
         try:
             process.wait(timeout=12 if process.stdout else 2)
@@ -151,15 +154,20 @@ def run(root, output, case, name, workload, index, args, model, key):
     gateway = None
     previous = signal.signal(signal.SIGALRM, timeout_handler)
     try:
-        timeout = args.timeout
-        result["timeout_source"] = "cli" if timeout else None
+        timeout = args.timeout or 900
+        result["timeout_source"] = "cli" if args.timeout else "default"
         deadline = time.monotonic() + timeout if timeout else None
         if timeout:
             signal.setitimer(signal.ITIMER_REAL, timeout)
         with tempfile.TemporaryDirectory() as tmp:
             worker_home = Path(tmp) / "worker"
             worker_home.mkdir()
-            cmd = [source / ".venv/bin/python", HERE / "worker.py", workload, str(index)]
+            # The historical integration runner shares the v7 worker pipe. Both
+            # ends used to wait for the other side to send the first message.
+            adapter = WORKLOADS[workload]
+            scenes = adapter.catalog(source, adapter.SETS[0], {})
+            scene = next(row for number, row in enumerate(scenes, 1) if number == int(index))
+            cmd = [source / ".venv/bin/python", HERE / "worker.py", workload]
             worker_env = environment(worker_home)
             if workload == "alfworld-visual":
                 worker_env.update(DISPLAY=os.getenv("DISPLAY", ""), LIBGL_ALWAYS_SOFTWARE="1")
@@ -168,11 +176,15 @@ def run(root, output, case, name, workload, index, args, model, key):
                 if (source.parent / "display").exists():
                     worker_env["LD_LIBRARY_PATH"] = str(source.parent / "display")
             with measured("workload", cmd, source, worker_env, capture, result) as worker:
+                context = dict(scene=scene, seed=42, trial=1, harness=name, model=result["model"],
+                               run_id=folder.name, model_mode=result["mode"])
+                worker.stdin.write(encode(dict(op="open", context=context)) + b"\n")
+                worker.stdin.flush()
                 line = worker.stdout.readline()
                 if not line:
                     raise RuntimeError("Workload failed during initialization, see workload.log")
                 spec = json.loads(line)
-                action, = spec["actions"]
+                action = spec["fixture"]
                 result["task"] = spec["task"]
                 gateway = Gateway(capture, worker, action, model, key, args.budget, deadline)
                 thread = threading.Thread(target=gateway.serve_forever, args=(.05,))

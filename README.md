@@ -28,4 +28,4 @@ Linux 边缘端 A 运行 Harness，服务端 B 运行 Workload、模型网关和
 
 在线原生结果在环境关闭前获取。离线评分、补评和汇总由 B 的 `art evaluate` 完成。报告按来源核对，区分执行、采集、归档、评分状态和性能测量资格。v5/v6 历史归档不再由当前命令读取。[独立 Runtime Viewer](runtime-viewer/README.md) 支持进程时间线、单题内存增量与 A/B 端联动时间线。
 
-[原生评分方案](docs/workload与评分重构方案.md) · [实现说明](docs/implementation-spec.md) · [数据契约](docs/data-contract.md) · [实验方法](docs/experiment-method.md) · [Harness 接入](docs/harness-integration.md) · [研究范围](docs/requirements.md) · [进度与历史记录](docs/progress.md)
+[实现说明](docs/implementation-spec.md) · [数据契约](docs/data-contract.md) · [实验方法](docs/experiment-method.md) · [Harness 接入](docs/harness-integration.md) · [研究范围](docs/requirements.md) · [进度与历史记录](docs/progress.md)

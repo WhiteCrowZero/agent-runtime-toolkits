@@ -1,6 +1,7 @@
 """Edge dispatch and spooling for per-case and resident native processes."""
 
 import base64
+import http.client
 import json
 import math
 import os
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from uuid import uuid4
 
 from ..collectors.scope import ResourceScope, counters
 from ..config import ConfigError
@@ -21,10 +23,11 @@ from ..edge.gateway import encode
 from ..edge import sandbox
 from ..edge.runner import HERE, environment, harness
 from .calibration import configure
+from .storage import replace_file
 from .display import progress_line
 from .comparison import check_installation
 from .plan import (
-    ControlBusy, IDLE_TIMEOUT_SECONDS, FINALIZE_SECONDS, STARTUP_SECONDS, CLEANUP_SECONDS,
+    ControlBusy, MAX_BODY_BYTES, IDLE_TIMEOUT_SECONDS, FINALIZE_SECONDS, STARTUP_SECONDS, CLEANUP_SECONDS,
     UPLOAD_GRACE_SECONDS, execution_seconds,
     node, request, selected, settings, validate_url,
 )
@@ -213,7 +216,16 @@ def collect(state):
 def upload(state, evidence):
     folder = Path(state["folder"])
     payload = encode(evidence)
-    (folder / "pending.json").write_bytes(payload)
+    replace_file(folder / "pending.json", payload)
+    oversized = len(payload) > MAX_BODY_BYTES
+    if oversized:
+        # Retain the original on A, publish only what fits and flag the loss on B.
+        reduced = dict(evidence, decode_error=True)
+        reduced.pop("detail.raw", None)
+        payload = encode(reduced)
+        if len(payload) > MAX_BODY_BYTES:
+            payload = encode(dict(run_id=state["id"], error=evidence.get("error") or "evidence_too_large",
+                                  decode_error=True))
     for attempt in range(3):
         try:
             result = request(
@@ -224,14 +236,24 @@ def upload(state, evidence):
                 timeout=state.get("upload_timeout_s") or FINALIZE_SECONDS + UPLOAD_GRACE_SECONDS,
             )
             break
-        except (OSError, ControlBusy) as exc:
+        except (OSError, http.client.HTTPException, json.JSONDecodeError, ControlBusy) as exc:
             if attempt == 2:
-                raise ConfigError(f"Upload unconfirmed: {exc}. Retry with --upload-only {folder}") from exc
+                raise ConfigError(
+                    f"Upload unconfirmed: {exc}. If the original server is still active, retry with "
+                    f"--upload-only {folder}. After a server restart, resume the same batch instead"
+                ) from exc
             time.sleep(1)
     if result["run_id"] != state["id"]:
         raise ConfigError("Invalid server acknowledgment")
     print(progress_line(result), flush=True)
-    shutil.rmtree(folder)
+    if oversized or result.get("status", "").startswith("archive_data:"):
+        print("Original evidence retained for inspection:", folder, flush=True)
+        return result
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        print("Acknowledged spool cleanup failed:", folder, type(exc).__name__, flush=True)
+    return result
 
 
 def advance(state):
@@ -280,17 +302,22 @@ def advance(state):
                     previous_group = group
                     active = Resident(state, item, restarts)
                 evidence = active.execute(item)
-            except KeyboardInterrupt:
-                evidence = {"run_id": state["id"], "error": "interrupted"}
-            except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
+            except (KeyboardInterrupt, OSError, ValueError, KeyError, TypeError, RuntimeError,
+                    IndexError, AttributeError, subprocess.SubprocessError) as exc:
                 stop_frames(state)
                 if state.get("observer"):
                     try:
                         Path(state["observer"]).rmdir()
                     except OSError:
                         pass
-                os.chdir(state["cwd"])
-                error = "launch:" + type(exc).__name__
+                if "cwd" in state:
+                    os.chdir(state["cwd"])
+                if state.get("scope", {}).get("path"):
+                    try:
+                        Path(state["scope"]["path"]).rmdir()
+                    except OSError:
+                        pass
+                error = "interrupted" if isinstance(exc, KeyboardInterrupt) else "launch:" + type(exc).__name__
                 if isinstance(exc, TimeoutError):
                     error = "idle_timeout" if str(exc) == "idle_timeout" else "timeout"
                 evidence = {"run_id": state["id"], "error": error}
@@ -302,7 +329,10 @@ def advance(state):
                 active.close()
                 active = None
             (folder / "state.json").write_bytes(encode({k: v for k, v in state.items() if k != "key"}))
-            upload(state, evidence)
+            result = upload(state, evidence)
+            if active and result["execution_status"] != "completed":
+                active.close()
+                active = None
             if evidence.get("error") == "interrupted":
                 return 130
         return 130 if stopping else state.pop("exit_status")
@@ -317,12 +347,21 @@ def advance(state):
 def leases(state, stopping):
     while not stopping():
         begin = time.monotonic_ns()
-        item = request(state["url"] + "/v1/batches/" + state["batch"] + "/next", "POST", {}, state["key"])
+        url = state["url"] + "/v1/batches/" + state["batch"] + "/next"
+        payload = encode({"dispatch_id": uuid4().hex})
+        for attempt in range(3):
+            try:
+                item = request(url, "POST", payload, state["key"])
+                break
+            except (OSError, http.client.HTTPException, json.JSONDecodeError, ControlBusy) as exc:
+                if attempt == 2:
+                    raise ConfigError("Dispatch unconfirmed. Resume the same batch after checking the lease") from exc
+                time.sleep(1)
         state["control"] = {
             "start_ns": begin,
             "end_ns": time.monotonic_ns(),
             "operation": "next",
-            "request_bytes": 2,
+            "request_bytes": len(payload),
             "response_bytes": len(encode(item)),
         }
         if item.get("complete"):
@@ -432,6 +471,8 @@ def run(args, argv):
             raise ConfigError("Remote capability mismatch")
     print("Output label:", body["label"], flush=True)
     start = request(url + "/v1/batches/continue", "POST", body, cfg["control_key"], timeout=1800)
+    if invalid := start.get("invalid_archives"):
+        print(f"Invalid archives skipped: {len(invalid)}. Inspect before --retry-failed:", *invalid[:10], flush=True)
     print(f"Total: {start['count']}  Completed: {start['completed']}  "
           f"Failed: {start['failed']}  Pending: {start['pending']}  This run: {start['scheduled']}", flush=True)
     return advance(
@@ -476,7 +517,8 @@ if __name__ == "__main__":
     stop_frames(state)
     try:
         evidence = collect(state)
-    except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, IndexError,
+            AttributeError, subprocess.SubprocessError) as exc:
         evidence = {"run_id": state["id"], "error": "collection:" + type(exc).__name__}
     try:
         interrupted = evidence.get("meter", {}).get("cancelled") in (2, 15)

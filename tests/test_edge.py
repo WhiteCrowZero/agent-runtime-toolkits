@@ -77,7 +77,7 @@ class StreamingBridge(unittest.TestCase):
         req = request()
         req["messages"].append(dict(role="tool", content=json.dumps(data)))
         list(self.g.stream(req))
-        self.assertEqual(self.g.worker.stdin.getvalue(), b'"get_rooms"\n')
+        self.assertEqual(json.loads(self.g.worker.stdin.getvalue()), dict(op="step", action="get_rooms"))
         self.assertEqual((self.g.calls, self.g.feedback), (1, 1))
         self.assertTrue(self.g.finished)
         rows = [json.loads(s) for s in (self.capture.path / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -127,7 +127,7 @@ class StreamingBridge(unittest.TestCase):
         self.g.tool(dict(action="get_rooms"))
         with self.assertRaisesRegex(ValueError, "already dispatched"):
             self.g.tool(dict(action="get_rooms"))
-        self.assertEqual(self.g.worker.stdin.getvalue(), b'"get_rooms"\n')
+        self.assertEqual(json.loads(self.g.worker.stdin.getvalue()), dict(op="step", action="get_rooms"))
 
     @patch.object(gateway, "upstream")
     def test_local_tool_needs_no_workload_dispatch(self, upstream):

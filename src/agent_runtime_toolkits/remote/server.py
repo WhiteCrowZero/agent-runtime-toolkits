@@ -23,13 +23,17 @@ from .calibration import configure
 from .comparison import COMPARISON_FAILURES, verify_frame
 from .display import progress_line
 from .evidence import seal
-from .resume import restore
+from .resume import RESUMABLE, restore
 from .evaluation import publish_online
 from .plan import (
-    CLEANUP_SECONDS, CONTROL_BUSY, IDLE_TIMEOUT_SECONDS, RESULT_GRACE_SECONDS, UPLOAD_GRACE_SECONDS,
+    CLEANUP_SECONDS, CONTROL_BUSY, MAX_BODY_BYTES, IDLE_TIMEOUT_SECONDS, RESULT_GRACE_SECONDS, UPLOAD_GRACE_SECONDS,
     FINALIZE_SECONDS, node, plan, preview_summary, provider, request, settings, selected,
 )
 from .scenes import Worker, freeze
+
+
+STOP_WORKER = RESUMABLE | {"timeout", "idle_timeout"}
+DATA_ERRORS = (KeyError, TypeError, ValueError, IndexError, AttributeError, ArithmeticError, RecursionError)
 
 
 class Run:
@@ -244,8 +248,10 @@ class Session:
             self.worker.spec = None
             self.host.simulator = self.worker, self.tmp
         else:
-            self.worker.close()
-            self.tmp.cleanup()
+            try:
+                self.worker.close()
+            finally:
+                self.tmp.cleanup()
 
     def call(self, body, stable_id):
         action = body["action"]
@@ -263,11 +269,20 @@ class Session:
             return dict(ok=False, done=True, error="Episode already ended",
                         termination_reason=self.run.termination_reason)
         self.run.last_progress = time.monotonic()
+        started = time.monotonic_ns()
         try:
             result = self.worker.exchange(op="step", action=action)
+            if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+                raise ValueError("Invalid worker response")
         except TimeoutError:
             self.run.failure, self.run.timeout_stage = "timeout", "tool"
             result = dict(ok=False, fatal="timeout", error="Tool timeout")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            self.run.failure = self.run.failure or "environment"
+            result = dict(ok=False, fatal=type(exc).__name__, error="Workload worker failed")
+        # A dead worker cannot stamp its reply. Use the host RPC window in that case.
+        if "start_ns" not in result or "end_ns" not in result:
+            result.update(start_ns=started, end_ns=time.monotonic_ns(), timing_source="host_rpc")
         self.run.last_progress = time.monotonic()
         if result.get("done") or result.get("fatal"):
             result["done"] = True
@@ -364,6 +379,7 @@ class Host:
         self.run = self.batch = None
         self.paused = self.any_success = False
         self.lock = threading.Lock()
+        self.last_dispatch = None
         self.uploads = {}
         self.simulator = None
 
@@ -371,8 +387,13 @@ class Host:
         if self.simulator:
             worker, tmp = self.simulator
             self.simulator = None
-            worker.close()
-            tmp.cleanup()
+            try:
+                try:
+                    worker.close()
+                finally:
+                    tmp.cleanup()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                print("Simulator cleanup failed", type(exc).__name__, flush=True)
 
     def local(self, role):
         bind = self.server["bind_address"]
@@ -415,6 +436,7 @@ class Host:
         retry = body.get("retry_failed", False) or frozen["mode"] == "fixed_sse"
         existing = body.get("resume", False) or body.get("retry_failed", False)
         history, rows = restore(path, frozen, existing, retry)
+        self.close_simulator()
         self.history = history
         self.path, self.plan, self.rows = path, frozen, rows
         # Never let an old edge process consume a new invocation's allowance.
@@ -422,8 +444,11 @@ class Host:
         queue = [case for case in frozen["cases"] if case not in rows][:limit]
         self.group_ends = {case for i, case in enumerate(queue)
                            if i + 1 == len(queue) or frozen["cases"][case][:2] != frozen["cases"][queue[i + 1]][:2]}
+        self.last_dispatch = None
         self.remaining = iter(queue)
+        invalid = [case for case, row in rows.items() if row["status"] == "invalid_archive"]
         return dict(batch_id=frozen["batch_id"], session_id=self.batch, scheduled=len(queue),
+                    invalid_archives=invalid,
                     count=frozen["count"], **self.progress())
 
     def progress(self):
@@ -439,7 +464,7 @@ class Host:
         if error in ("interrupted", "timeout", "idle_timeout"):
             run.failure = error
             run.timeout_stage = evidence.get("timeout_stage", "task")
-        if run.failure in ("timeout", "idle_timeout", "interrupted", "server_shutdown"):
+        if run.failure in STOP_WORKER:
             if run.worker:
                 run.worker.expire()
         for sock in (run.upstream, getattr(run.connection, "sock", None)):
@@ -449,12 +474,32 @@ class Host:
                 except OSError:
                     pass
         with run.mutex:
-            run.close()
-            result = seal(run, evidence)
+            try:
+                run.close()
+            except (*DATA_ERRORS, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                run.failure = run.failure or "session_cleanup:" + type(exc).__name__
+            try:
+                result = seal(run, evidence)
+            except DATA_ERRORS as exc:
+                # Never turn a disk or fsync failure into a successful acknowledgment.
+                # Only discard partial output from this new, still unsealed attempt.
+                if (run.folder / "manifest.json").exists():
+                    raise
+                with tempfile.TemporaryDirectory(dir=run.folder.parent) as scratch:
+                    run.folder.rename(Path(scratch) / "partial")
+                    run.folder.mkdir()
+                if run.failure not in RESUMABLE:
+                    run.failure = "archive_data:" + type(exc).__name__
+                run.requests, run.tools, run.network = [], [], []
+                run.initial_image, run.prompt = None, None
+                run.final = {"error": "Invalid run data"}
+                result = seal(run, {"run_id": run.id, "decode_error": True})
+            if result["execution_status"] != "completed":
+                self.close_simulator()
             if run.scene["online"]:
                 try:
                     publish_online(self.path, run.plan, result)
-                except (OSError, ValueError, TypeError, KeyError) as exc:
+                except (*DATA_ERRORS, OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     print("Online publication failed", run.id, type(exc).__name__, flush=True)
             self.rows[run.case] = result
             self.history.append(result)
@@ -464,6 +509,7 @@ class Host:
                 os.fsync(log.fileno())
             print(self.path.name, progress_line(result), flush=True)
             self.run = None
+            self.last_dispatch = None
             if result["status"] == "interrupted":
                 self.batch = None
             if evidence:
@@ -477,6 +523,9 @@ class Host:
         if handler.command == "POST" and path == "/v1/batches":
             return self.start(json.loads(raw))
         if handler.command == "POST" and self.batch and path == f"/v1/batches/{self.batch}/next":
+            token = (json.loads(raw or b"{}") or {}).get("dispatch_id")
+            if token and self.last_dispatch and self.last_dispatch[0] == token:
+                return self.last_dispatch[1]
             if self.run:
                 raise ConfigError("Already leased")
             for case in self.remaining:
@@ -486,11 +535,14 @@ class Host:
                                     workload=self.plan["cases"][case][1])
                     self.run = Run(self, case)
                     try:
-                        return dict(self.run.open(), upload_timeout_s=self.run.upload_timeout, **progress)
-                    except (OSError, ValueError, ConfigError, KeyError, TypeError, RuntimeError) as exc:
+                        result = dict(self.run.open(), upload_timeout_s=self.run.upload_timeout, **progress)
+                    except (*DATA_ERRORS, OSError, RuntimeError, subprocess.SubprocessError) as exc:
                         self.run.failure = "initialization:" + type(exc).__name__
-                        return {"failed": self.finish({}), **progress}
+                        result = {"failed": self.finish({}), **progress}
+                    self.last_dispatch = (token, result) if token else None
+                    return result
             self.batch = None
+            self.close_simulator()
             return {
                 "complete": True,
                 **self.progress(),
@@ -506,6 +558,8 @@ class Host:
             if uid in self.uploads:
                 return self.uploads[uid]
             if self.run and uid == self.run.id:
+                if self.run.done.is_set():
+                    raise ConfigError("Archive not acknowledged. Inspect storage and restart the server")
                 evidence = json.loads(raw)
                 if evidence["run_id"] != uid:
                     raise ValueError("Wrong run")
@@ -540,18 +594,31 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/sessions"):
             if not self.authorized(host.service_key):
                 return self.reply({}, 403)
-            if self.command == "POST" and self.path == "/v1/sessions" and not session:
-                session = server.session = Session(host, role, json.loads(raw))
+            if self.command == "POST" and self.path == "/v1/sessions":
+                body = json.loads(raw)
+                if not host.run or body["id"] != host.run.id or host.run.done.is_set():
+                    return self.reply({}, 410)
+                if session:
+                    if not session.run.done.is_set():
+                        return self.reply({}, 409)
+                    # A timed-out DELETE must not poison subsequent leases.
+                    server.session = None
+                    session.reusable = False
+                    try:
+                        session.close()
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                        print("Stale session cleanup failed", session.id, type(exc).__name__, flush=True)
+                session = server.session = Session(host, role, body)
                 return self.reply({"id": session.id, "spec": session.spec, **session.worker.spec})
             if self.command == "DELETE":
                 if session and self.path == "/v1/sessions/" + session.id:
-                    session.close()
                     server.session = None
+                    session.close()
                 return self.reply({})
             if session and self.command == "POST" and self.path == "/v1/sessions/" + session.id + "/result":
                 worker_failed = timed_out = False
                 try:
-                    if session.run.failure in ("timeout", "idle_timeout", "interrupted", "server_shutdown"):
+                    if session.run.failure in STOP_WORKER:
                         final = {"error": session.run.failure}
                     else:
                         final = session.worker.exchange(op="finalize", trace=json.loads(raw))
@@ -580,7 +647,12 @@ class Handler(BaseHTTPRequestHandler):
             value, status = session.mcp(body)
         else:
             value, status = session.call(body, body.get("id") or self.headers.get("Idempotency-Key")), 200
-        count = self.reply(value, status)
+        try:
+            count = self.reply(value, status)
+        except OSError:
+            session.network.append(dict(role="tool", status="disconnected", request_bytes=len(raw), response_bytes=0,
+                                        start_ns=self.started, end_ns=time.monotonic_ns()))
+            raise
         session.network.append(
             {
                 "role": "tool",
@@ -614,7 +686,7 @@ class Handler(BaseHTTPRequestHandler):
         host, role = self.server.host, self.server.role
         try:
             size = int(self.headers.get("Content-Length", "-1"))
-            if not 0 <= size <= 64 * 1024**2:
+            if not 0 <= size <= MAX_BODY_BYTES:
                 self.close_connection = True
                 return self.reply({}, 413)
             self.connection.settimeout(CLEANUP_SECONDS)
@@ -630,13 +702,19 @@ class Handler(BaseHTTPRequestHandler):
                 run = host.run
                 duplicate = (self.command == "PUT" and run and run.done.is_set()
                              and self.path == f"/v1/runs/{run.id}/evidence")
-                if not host.lock.acquire(timeout=run.upload_timeout - 5 if duplicate else 1):
+                wait = run.upload_timeout - 5 if duplicate else 1
+                if host.batch and self.path == f"/v1/batches/{host.batch}/next" and b'"dispatch_id"' in raw:
+                    wait = 170  # A retry may arrive while its original /next is opening a worker.
+                if not host.lock.acquire(timeout=wait):
                     return self.reply(CONTROL_BUSY, 409)
                 try:
                     result = host.control(self, raw)
                     try:
                         return self.reply(result)
-                    except (BrokenPipeError, ConnectionResetError):
+                    except OSError:
+                        if host.last_dispatch and host.last_dispatch[1] is result:
+                            self.close_connection = True
+                            return  # The client can reclaim this exact response by dispatch_id.
                         # A lost dispatch has no client to return its lease.
                         if "failed" in result or "batch_id" in result or "cfg" in result:
                             if host.run:
@@ -705,14 +783,15 @@ def serve(args):
                 time.sleep(2)
                 with host.lock:
                     # Leave a grace period for the edge to upload its timeout evidence.
-                    if host.run and time.monotonic() - host.run.last_progress > IDLE_TIMEOUT_SECONDS + 60:
-                        host.run.failure = "idle_timeout"
+                    if (host.run and not host.run.done.is_set()
+                            and time.monotonic() - host.run.last_progress > IDLE_TIMEOUT_SECONDS + 60):
+                        host.run.failure = "lease_expired"
                         host.finish({})
                         host.batch = None
         except KeyboardInterrupt:
             with host.lock:
                 host.batch = None
-                if host.run:
+                if host.run and not host.run.done.is_set():
                     host.run.failure = "server_shutdown"
                     host.finish({})
     return 0
