@@ -701,7 +701,9 @@ def report(path, args):
         and count == plan["count"] == passed == len(items)
         and (not args.require_grid or full_grid)
         and (not args.require_all or all_tasks)
-        and (not args.require_cgroup or all(c.get("verified") for c in cases))
+        and (not args.require_cgroup or (
+            complete == count and all(c.get("verified") and c.get("archive_ok") for c in cases)
+        ))
     )
     return {
         "ok": ok,

@@ -32,6 +32,13 @@ class ReportDisplayTest(unittest.TestCase):
         self.assertIn("--page 2", lines[-1])
         self.assertEqual(len(self.render("--page", "3").splitlines()), 6)
 
+    def test_phase_summary(self):
+        from agent_runtime_toolkits.remote.display import phase_line
+        phase = dict(wall_ns=1_250_000_000, cpu_us=250_000, sampled_peak_bytes=2**20)
+        line = phase_line({"lifecycle": {"phases": {"startup": phase}}})
+        self.assertIn("启动 1.25s / 0.25s / 1.00MiB", line)
+        self.assertIn("执行 -s / -s / -MiB", line)
+
     def test_native_scores(self):
         for workload, metrics, score in [
             ("simuhome", {"score": 0}, 0),

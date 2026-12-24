@@ -4,6 +4,7 @@ import base64
 import json
 import math
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -48,7 +49,6 @@ def start_frames(state, cfg):
         proc.stdin.write(encode(dict(url=cfg["url"], tool_url=cfg["tool_url"], image=cfg.pop("image"),
                                      timeout=IDLE_TIMEOUT_SECONDS, observer=state.get("observer"))))
         proc.stdin.close()
-        import select
         if not select.select([proc.stdout], [], [], CLEANUP_SECONDS)[0]:
             raise TimeoutError("Frame bridge startup")
         url = proc.stdout.readline().decode().strip()

@@ -47,6 +47,23 @@ def _score(row):
     return "-" if value is None else value
 
 
+def phase_line(row):
+    phases = (row.get("lifecycle") or {}).get("phases", {})
+    if not phases:
+        return None
+
+    def value(data, key, scale):
+        v = data.get(key)
+        return "-" if v is None else f"{v / scale:.2f}"
+
+    def summary(key, title):
+        data = phases.get(key, {})
+        return (f"{title} {value(data, 'wall_ns', 1e9)}s / "
+                f"{value(data, 'cpu_us', 1e6)}s / {value(data, 'sampled_peak_bytes', 2**20)}MiB")
+
+    return "  " + summary("startup", "启动") + "   " + summary("task", "执行")
+
+
 def print_report(report, details, page):
     width = min(120, get_terminal_size().columns)
     judge = "returned" in report
@@ -74,13 +91,18 @@ def print_report(report, details, page):
                     (10, 15, max(8, width - 68), 10, 11, 17))
         print(" ".join(_cell(value, size) for value, size in cells).rstrip())
 
+    current = rows[(page - 1) * 10:page * 10]
+    if not judge and any(phase_line(row) for row in current):
+        print("阶段指标依次为耗时 / CPU 时间 / 内存采样峰值，缺测用 - 表示")
     line("Harness", "Workload", "Trial / task", "Run", "Score", "Termination")
-    for row in rows[(page - 1) * 10:page * 10]:
+    for row in current:
         run = row.get("status") or row.get("execution_status") or "-"
         if run == "ok" and not row.get("collection_complete"):
             run = "incomplete"
         line(row["harness"], row["workload"], f"{row['trial']} / {row['task_id']}", run,
              _score(row), row.get("termination_reason") or "-")
+        if not judge and (phase := phase_line(row)):
+            print(phase)
     if pages > 1:
         hint = f"  下一页 --page {page + 1}" if page < pages else ""
         print(f"第 {page}/{pages} 页，共 {len(rows)} 项{hint}")

@@ -49,6 +49,15 @@ python.exe scripts/vm_host_relay.py configs/remote.toml --bind 192.168.136.1 --p
 
 ### VM 用户委派缺少 io 时
 
+在 VM 仓库根目录以普通用户执行下列命令。入口优先使用已获 AppArmor 授权的专用 bubblewrap（可用 ART_BWRAP_DIR 指定目录）。实际执行用 sudo 创建临时系统服务，服务内仍以调用者身份运行，必须成功委派 io。无需修改全局用户命名空间开关。预览不创建服务。
+
+~~~bash
+sh scripts/vm_edge.sh --config configs/smoke.toml --plan-only
+sh scripts/vm_edge.sh --config configs/smoke.toml --output isolated-smoke
+~~~
+
+也可以手动执行下面的步骤。
+
 在 VM 的工具集目录启动临时服务。命令以当前用户身份运行。以下 shell 在服务退出时一并回收。进入后设好 Node 24 的 PATH，再运行 A 的命令。
 
 ```bash
@@ -168,6 +177,8 @@ B 端可在评分前后查看清单。下例从一个已有批次中抽查 10 �
 - 不重新评分，不修改归档，不调用模型。τ² Telecom Solo 不计入 Judge 清单。
 
 ## 评分和复核
+
+使用 --details 可查看每题启动与执行耗时、CPU 时间和采样内存峰值。--require-cgroup 要求归档可复核、资源组已验证且采集完整。
 
 默认评分目录为批次目录的同级 `scores/<batch_id>/`。若移到其他位置，给 `evaluate` 和 `edge-report` 同时传 `--scores-root DIR`。离线评分只在可信的上游目录运行，默认 `--workload-root ../workloads`。运行和评分原件含受限任务信息，不应直接公开。
 
