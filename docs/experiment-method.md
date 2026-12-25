@@ -2,7 +2,7 @@
 
 ## 性能实验固定题单
 
-两端先使用 [batch-preselect.toml](../configs/batch-preselect.toml) 运行 488 题（2,928 项），其中 SimuHome 为 QT2 和 QT3 各 50 题。其余 150 道 SimuHome QT4 题另用 [batch-preselect-qt4.toml](../configs/batch-preselect-qt4.toml) 运行（900 项）。下表是两批合计。研究对象是相同模型配置下六个 Harness 执行交互任务时的运行开销。正式采集前，按公开的任务类别、评分方式与数据划分固定原生 ID。各 Harness 使用相同的题目、题序与 seed 42，每题 1 次，重试另计。工具、采集与原生评分设置沿用 [remote.toml](../configs/remote.toml)。
+两端先使用 [batch-preselect.toml](../configs/batch-simuhome-qt2qt3.toml) 运行 488 题（2,928 项），其中 SimuHome 为 QT2 和 QT3 各 50 题。其余 150 道 SimuHome QT4 题另用 [batch-preselect-qt4.toml](../configs/batch-simuhome-qt4.toml) 运行（900 项）。下表是两批合计。研究对象是相同模型配置下六个 Harness 执行交互任务时的运行开销。正式采集前，按公开的任务类别、评分方式与数据划分固定原生 ID。各 Harness 使用相同的题目、题序与 seed 42，每题 1 次，重试另计。工具、采集与原生评分设置沿用 [remote.toml](../configs/remote.toml)。
 
 | Workload | 纳入规则 | 题数 | 六个 Harness 单轮计划项 |
 |---|---|---:|---:|

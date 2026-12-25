@@ -1,0 +1,167 @@
+# SimuHome QT2 and QT3 only. 100 feasible tasks. QT4 uses batch-simuhome-qt4.toml.
+# Live benchmark. Six harnesses, one trial. See docs/experiment-method.md.
+[experiment]
+comparison_file = "configs/controlled.toml"
+mode = "benchmark"
+trials = 1
+seed = 42
+deployment = "vm_host"
+control_url = "http://192.168.136.1:18400"
+allow_http = true
+control_key_file = ".runtime/remote-v6.key"
+harnesses = ["zeroclaw", "picoclaw", "pi", "openhands", "dsh", "oh-my-pi"]
+workloads = ["simuhome"]
+model = "real"
+order = "serial"
+
+[models.fixture]
+mode = "fixed_sse"
+vision = true
+gateway_url = "http://192.168.136.1:18500/v1"
+fixture_url = "http://192.168.136.1:18501/v1"
+
+[models.real]
+mode = "live"
+vision = true
+gateway_url = "http://192.168.136.1:18500/v1"
+protocol_env = "MODEL_PROTOCOL"
+name_env = "MODEL_NAME"
+base_url_env = "MODEL_BASE_URL"
+key_selector_env = "MODEL_API_KEY_ENV"
+
+[workloads.simuhome]
+task_set = "snapshot"
+evaluation = "native"
+base_url = "http://192.168.136.1:18101"
+tasks = [
+    "qt2_feasible_seed_1",
+    "qt2_feasible_seed_12",
+    "qt2_feasible_seed_13",
+    "qt2_feasible_seed_16",
+    "qt2_feasible_seed_18",
+    "qt2_feasible_seed_19",
+    "qt2_feasible_seed_2",
+    "qt2_feasible_seed_21",
+    "qt2_feasible_seed_23",
+    "qt2_feasible_seed_25",
+    "qt2_feasible_seed_28",
+    "qt2_feasible_seed_3",
+    "qt2_feasible_seed_32",
+    "qt2_feasible_seed_33",
+    "qt2_feasible_seed_36",
+    "qt2_feasible_seed_38",
+    "qt2_feasible_seed_40",
+    "qt2_feasible_seed_45",
+    "qt2_feasible_seed_46",
+    "qt2_feasible_seed_47",
+    "qt2_feasible_seed_48",
+    "qt2_feasible_seed_5",
+    "qt2_feasible_seed_52",
+    "qt2_feasible_seed_53",
+    "qt2_feasible_seed_54",
+    "qt2_feasible_seed_58",
+    "qt2_feasible_seed_60",
+    "qt2_feasible_seed_61",
+    "qt2_feasible_seed_63",
+    "qt2_feasible_seed_65",
+    "qt2_feasible_seed_67",
+    "qt2_feasible_seed_69",
+    "qt2_feasible_seed_7",
+    "qt2_feasible_seed_70",
+    "qt2_feasible_seed_73",
+    "qt2_feasible_seed_74",
+    "qt2_feasible_seed_76",
+    "qt2_feasible_seed_77",
+    "qt2_feasible_seed_78",
+    "qt2_feasible_seed_79",
+    "qt2_feasible_seed_8",
+    "qt2_feasible_seed_82",
+    "qt2_feasible_seed_83",
+    "qt2_feasible_seed_85",
+    "qt2_feasible_seed_87",
+    "qt2_feasible_seed_88",
+    "qt2_feasible_seed_91",
+    "qt2_feasible_seed_93",
+    "qt2_feasible_seed_94",
+    "qt2_feasible_seed_95",
+    "qt3_feasible_seed_1",
+    "qt3_feasible_seed_10",
+    "qt3_feasible_seed_11",
+    "qt3_feasible_seed_12",
+    "qt3_feasible_seed_13",
+    "qt3_feasible_seed_14",
+    "qt3_feasible_seed_15",
+    "qt3_feasible_seed_16",
+    "qt3_feasible_seed_17",
+    "qt3_feasible_seed_18",
+    "qt3_feasible_seed_19",
+    "qt3_feasible_seed_2",
+    "qt3_feasible_seed_20",
+    "qt3_feasible_seed_21",
+    "qt3_feasible_seed_22",
+    "qt3_feasible_seed_23",
+    "qt3_feasible_seed_24",
+    "qt3_feasible_seed_25",
+    "qt3_feasible_seed_26",
+    "qt3_feasible_seed_27",
+    "qt3_feasible_seed_28",
+    "qt3_feasible_seed_29",
+    "qt3_feasible_seed_3",
+    "qt3_feasible_seed_30",
+    "qt3_feasible_seed_31",
+    "qt3_feasible_seed_32",
+    "qt3_feasible_seed_33",
+    "qt3_feasible_seed_34",
+    "qt3_feasible_seed_35",
+    "qt3_feasible_seed_36",
+    "qt3_feasible_seed_37",
+    "qt3_feasible_seed_38",
+    "qt3_feasible_seed_39",
+    "qt3_feasible_seed_4",
+    "qt3_feasible_seed_40",
+    "qt3_feasible_seed_41",
+    "qt3_feasible_seed_42",
+    "qt3_feasible_seed_43",
+    "qt3_feasible_seed_44",
+    "qt3_feasible_seed_45",
+    "qt3_feasible_seed_46",
+    "qt3_feasible_seed_47",
+    "qt3_feasible_seed_48",
+    "qt3_feasible_seed_49",
+    "qt3_feasible_seed_5",
+    "qt3_feasible_seed_50",
+    "qt3_feasible_seed_6",
+    "qt3_feasible_seed_7",
+    "qt3_feasible_seed_8",
+    "qt3_feasible_seed_9",
+]
+
+[collection]
+harness_interval_ms = 200
+detail_interval_ms = 2000
+server_metrics = true
+server_interval_ms = 2000
+edge_profile = "full"
+overhead_limit_pct = 5
+
+[model_trace]
+route = "gateway"
+gateway_capture = true
+retry_owner = "gateway"
+max_extra_attempts = 2
+
+[deployment.edge]
+harness_root = "../harnesses"
+spool = "runs/spool"
+
+[deployment.server]
+workload_root = "../workloads"
+shader_cache = ".runtime/mesa"
+output_root = "runs/run-all-batch"
+bind_address = "127.0.0.1"
+control_port = 17400
+model_port = 17500
+fixture_port = 17501
+
+[deployment.server.ports]
+simuhome = 17101

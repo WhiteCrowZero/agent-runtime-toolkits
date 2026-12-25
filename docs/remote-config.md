@@ -4,6 +4,40 @@
 
 默认每题独立启动，显式 `--lifecycle resident` 才复用进程。执行上限 `--timeout` 取 (0, 900] 秒，默认 900，仅从提交算到执行结束。启动、退出、在线结算分别限 180、30、600 秒。新版使用新输出名，旧归档可复核。
 
+### τ² Telecom Solo 正式批次
+
+[batch-tau2-real.toml](../configs/batch-tau2-real.toml) 只启用 `tau2-bench`，采用 [固定题单](../configs/batch-simuhome-qt2qt3.toml) 中的 114 道英文 Base 工单。六个 Harness 各跑一轮，共 684 项。沿用 `controlled.toml`、seed 42 和完整采集。Agent 使用 B 端 `.env` 中的真实模型，离线规则评分无需用户模拟器或模型裁判。
+
+两端同步清单和代码后，各自在仓库根目录执行。B 端在 WSL 启动，断点续跑时如服务已关闭，仍用同一条命令启动。
+
+```bash
+.venv/bin/art serve --config configs/batch-tau2-real.toml --model real --live
+```
+
+Windows PowerShell 负责转发，已有对应转发时可复用。
+
+```powershell
+python.exe -X utf8 scripts/vm_host_relay.py configs/batch-tau2-real.toml --bind 192.168.136.1 --peer 192.168.136.141
+```
+
+A 端在 VM 预检，应看到 684 项可执行、0 项阻塞。
+
+```bash
+sh scripts/vm_edge.sh --config configs/batch-tau2-real.toml --model real --live --plan-only
+```
+
+首次正式启动，会发生模型费用。
+
+```bash
+sh scripts/vm_edge.sh --config configs/batch-tau2-real.toml --model real --live --lifecycle isolated --timeout 900 --output batch-tau2-real
+```
+
+中断后在 A 端续跑，保持 B 端原批次目录 `runs/run-all/batch-tau2-real`。普通失败默认保留，中断或租约过期的题可能从头执行并再次计费。详见[断点续跑](edge-matrix.md#分批采集与断点续跑)。
+
+```bash
+sh scripts/vm_edge.sh --config configs/batch-tau2-real.toml --model real --live --lifecycle isolated --timeout 900 --output batch-tau2-real --resume
+```
+
 ### 真实模型 Smoke（54 项）
 
 [smoke-live-54.toml](../configs/smoke-live-54.toml) 默认选用 real，沿用 controlled.toml、seed 42、每题一次、独立启动和完整采集。六个 Harness 各跑九题，包含 SimuHome QT2、QT3、QT4-1，τ² 移动数据、彩信、服务故障，以及 ALFWorld 看物体、放置、加热。QT4 在这里显式选入，用于验证执行超时保护。该批次单独归档，不计入正式实验。
@@ -40,8 +74,8 @@ B 端检查执行和采集结果。按需执行 evaluate，模型判分可能计
 
 | 批次 | 配置 | 题数 | 六个 Harness 单轮 | 建议输出名 |
 |---|---|---:|---:|---|
-| 正式题单主批次，含另两个 Workload | [batch-preselect.toml](../configs/batch-preselect.toml) | 488 | 2,928 | `batch-preselect-main` |
-| 正式题单 QT4 | [batch-preselect-qt4.toml](../configs/batch-preselect-qt4.toml) | 150 | 900 | `batch-preselect-qt4` |
+| 正式题单主批次，含另两个 Workload | [batch-preselect.toml](../configs/batch-simuhome-qt2qt3.toml) | 488 | 2,928 | `batch-preselect-main` |
+| 正式题单 QT4 | [batch-preselect-qt4.toml](../configs/batch-simuhome-qt4.toml) | 150 | 900 | `batch-preselect-qt4` |
 
 早期的 phase1 清单已移除。续跑历史批次要恢复原清单和原输出名。新批次不会自动跳过其他批次已完成的题，合并时注意去重。
 

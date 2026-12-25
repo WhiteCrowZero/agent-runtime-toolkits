@@ -1,28 +1,25 @@
-# 性能实验固定题单，选题依据见 docs/experiment-method.md。两端使用同一份清单。
+# SimuHome QT4 only. 50 feasible tasks per subtype, 150 in total.
+# Live benchmark. Six harnesses, one trial. See docs/experiment-method.md.
 [experiment]
 comparison_file = "configs/controlled.toml"
 mode = "benchmark"
 trials = 1
 seed = 42
-# 总共vm_host（虚拟机与wsl）、local_http（本机同一环境）、physical_remote（独立物理机环境）三种模式
 deployment = "vm_host"
 control_url = "http://192.168.136.1:18400"
 allow_http = true
-# 实验控制服务的认证密钥文件（和模型key不同）
 control_key_file = ".runtime/remote-v6.key"
 harnesses = ["zeroclaw", "picoclaw", "pi", "openhands", "dsh", "oh-my-pi"]
 workloads = ["simuhome"]
-model = "fixture"
+model = "real"
 order = "serial"
 
-# 模拟模型配置
 [models.fixture]
 mode = "fixed_sse"
 vision = true
 gateway_url = "http://192.168.136.1:18500/v1"
 fixture_url = "http://192.168.136.1:18501/v1"
 
-# 真实模型配置
 [models.real]
 mode = "live"
 vision = true
@@ -32,7 +29,6 @@ name_env = "MODEL_NAME"
 base_url_env = "MODEL_BASE_URL"
 key_selector_env = "MODEL_API_KEY_ENV"
 
-# QT4 only. Use a separate output label from batch-preselect.
 [workloads.simuhome]
 task_set = "snapshot"
 evaluation = "native"
@@ -211,7 +207,7 @@ spool = "runs/spool"
 [deployment.server]
 workload_root = "../workloads"
 shader_cache = ".runtime/mesa"
-output_root = "runs/run-all"
+output_root = "runs/run-all-batch"
 bind_address = "127.0.0.1"
 control_port = 17400
 model_port = 17500
