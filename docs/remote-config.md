@@ -178,7 +178,7 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 | 小节 | 字段 | 当前值 | 如何配置 |
 |---|---|---|---|
 | `[deployment.edge]` | `harness_root` | `"../harnesses"` | 虚拟机各 Harness 的共同根目录，指向项目上一级的 harnesses。 |
-| `[deployment.edge]` | `spool` | `"runs/spool"` | 虚拟机上传暂存目录。上传失败时保留对应批次以便补传。 |
+| `[deployment.edge]` | `spool` | `"runs/spool"` | 虚拟机上传暂存目录。连续通信失败后按原 ID 确认并保留降级上传的原始数据，见[断线处理](edge-matrix.md#分批采集与断点续跑)。 |
 | `[deployment.server]` | `workload_root` | `"../workloads"` | 宿主机 Workload 源码及任务环境根目录。 |
 | `[deployment.server]` | `shader_cache` | `".runtime/mesa"` | Mesa 图形着色器缓存路径。省略此键则不指定该缓存目录。 |
 | `[deployment.server]` | `output_root` | `"runs/run-all"` | 宿主机归档根目录。smoke 使用 `runs/server-smoke`。批次名默认为配置文件名去掉扩展名。搭配 `--output pi-01` 得到 `runs/run-all/pi-01`。 |

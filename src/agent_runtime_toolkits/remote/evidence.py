@@ -182,6 +182,8 @@ def assess(plan, edge, requests, tools, fast, details):
     scope, meter = edge.get("scope", {}), edge.get("meter", {})
     end = scope.get("end", {})
     checks = ["decode"] if edge.get("decode_error") else []
+    if edge.get("server_sampling_error"):
+        checks.append("server_sampling")
     if (
         not scope.get("verified")
         or scope.get("cleanup_errno")
@@ -206,7 +208,10 @@ def assess(plan, edge, requests, tools, fast, details):
         checks.append("observer")
     # Only explicit pre-prompt failures prove that no model trace was expected.
     pre_model = before_prompt(edge, requests, tools)
-    if not pre_model and (not requests or not all(r.get("input") and not r["dropped_bytes"] for r in requests)):
+    if not pre_model and (not requests or any(
+        not r.get("input") or r["dropped_bytes"] or r.get("error") == "observer_failed"
+        for r in requests
+    )):
         checks.append("trace")
     # Legacy v7 batches recorded the old, stricter rule. Preserve their original review.
     allow_tail = plan.get("terminal_feedback", True)
@@ -548,7 +553,8 @@ def check_run(path, plan, item):
         if plan.get("protocol_version"):
             if cfg["deployment"] != plan["deployment"] or cfg["mode"] != plan["mode"]:
                 return result
-            if plan["collection"]["server_metrics"] and req and len(background) < 2:
+            if (plan["collection"]["server_metrics"] and req and len(background) < 2
+                    and not edge.get("server_sampling_error")):
                 return result
             if tools and not any(n["role"] == "tool" for n in network):
                 return result

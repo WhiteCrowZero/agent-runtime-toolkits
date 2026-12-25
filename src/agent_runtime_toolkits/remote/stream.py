@@ -14,6 +14,8 @@ from ..edge.gateway import encode, fixed
 from ..edge.model import MAX_RETRIES
 from .comparison import check_decision, normalize, verify_frame
 
+OBSERVER_GRACE = 2
+
 
 class Events:
     def __init__(self, row):
@@ -52,6 +54,8 @@ class Events:
             if delta.get("reasoning_content"):
                 row.setdefault("first_reasoning_ns", received)
             if delta.get("content"):
+                if not isinstance(delta["content"], str):
+                    raise ValueError("Unexpected stream content")
                 self.text.append(delta["content"])
                 self.mark("text", received, written)
             for item in delta.get("tool_calls", []):
@@ -75,7 +79,7 @@ class Events:
         while (entry := blocks.get()) is not None:
             try:
                 self.feed(*entry)
-            except (ValueError, KeyError, AttributeError, TypeError):
+            except (ValueError, KeyError, AttributeError, TypeError, RecursionError, OverflowError):
                 self.row["error"] = "sse_parse"
         self.row.update(text="".join(self.text), calls=list(self.calls.values()))
 
@@ -271,7 +275,9 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         headers["Authorization"] = "Bearer " + secret
     blocks = queue.Queue(128)
     payload = bytearray()
-    observer = (threading.Thread(target=Events(row).consume, args=(blocks,))
+    # A late decoder must never mutate a request after it has been archived.
+    decoded = {"events": 0}
+    observer = (threading.Thread(target=Events(decoded).consume, args=(blocks,), daemon=True)
                 if capture and not plain else None)
     if observer:
         observer.start()
@@ -348,8 +354,23 @@ def _attempt(handler, run, raw, body, plain, turn, attempt, can_retry, received_
         run.upstream = None
         row["end_ns"] = now()
         if observer:
-            blocks.put(None)
-            observer.join()
+            try:
+                blocks.put(None, timeout=OBSERVER_GRACE)
+            except queue.Full:
+                # The producer is finished. Reserve one slot so even a late
+                # consumer will exit instead of waiting for another block.
+                try:
+                    blocks.get_nowait()
+                except queue.Empty:
+                    pass
+                blocks.put_nowait(None)
+                row["error"] = "observer_failed"
+            else:
+                observer.join(timeout=OBSERVER_GRACE)
+            if observer.is_alive() or "calls" not in decoded:
+                row["error"] = "observer_failed"
+            elif row.get("error") != "observer_failed":
+                row.update(decoded)
         if plain and capture and row.get("status") == 200:
             try:
                 data = json.loads(payload)

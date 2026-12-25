@@ -54,7 +54,7 @@ def stop(proc, grace=3):
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    proc.wait()
+    proc.wait(timeout=3)
 
 
 class Resident:

@@ -516,6 +516,16 @@ class Proxy(unittest.TestCase):
         self.assertEqual(row["response_bytes"], 0)
         self.assertFalse(row["ok"])
 
+    def test_dead_decoder_with_full_queue_releases_gateway(self):
+        from agent_runtime_toolkits.remote import stream
+
+        self.response.read1.side_effect = [self.first] * 140 + [self.last, b""]
+        with patch.object(stream, "OBSERVER_GRACE", 0.02), patch.object(Events, "consume", return_value=None):
+            row = self.send()
+        self.assertEqual(row["error"], "observer_failed")
+        self.assertIn(self.last, self.handler.wfile.getvalue())
+        self.assertFalse(row["ok"])
+
     def test_telemetry_saturation_does_not_block_stream(self):
         import queue
 
@@ -861,6 +871,43 @@ class RemoteIntegration(unittest.TestCase):
         self.control(f"/v1/runs/{uid}/evidence", "PUT", dict(run_id=uid, error="test"))
         self.assertEqual(len(self.host.history), 1)
         self.assertEqual(self.control("/v1/batches/" + state["batch"] + "/next")["position"], 2)
+
+    def test_repeated_dispatch_and_upload_loss_continue_same_queue(self):
+        from agent_runtime_toolkits.remote import client
+        from agent_runtime_toolkits.remote.plan import request
+
+        batch = self.control("/v1/batches/continue", body=dict(self.body, task=["A/01", "A/02", "A/03"]))
+        state = dict(batch=batch["session_id"], url=self.host.local("control"), key=self.key)
+        lost = 0
+
+        def flaky(url, *args, **kwargs):
+            nonlocal lost
+            if url.endswith("/evidence"):
+                raise ConnectionResetError()
+            reply = request(url, *args, **kwargs)
+            if url.endswith("/next") and lost < 3:
+                lost += 1
+                raise TimeoutError()
+            return reply
+
+        with patch.object(client, "request", flaky), patch.object(client.time, "sleep"):
+            leases = client.leases(state, lambda: False)
+            item = next(leases)
+            self.assertEqual(item["position"], 2)
+            folder = Path(tempfile.mkdtemp(dir=self.root))
+            state.update(id=item["run_id"], folder=str(folder))
+            client.upload(state, dict(run_id=state["id"], meter={"exit_code": 1}), batch=True)
+            self.assertIn("meter", json.loads((folder / "pending.json").read_bytes()))
+            last = next(leases)
+            self.assertEqual(last["position"], 3)
+            with self.host.lock:
+                self.host.fail_lease("lease_expired")
+            state.update(id=last["run_id"], folder=str(folder))
+            self.assertEqual(client.upload(state, dict(run_id=state["id"]), batch=True)["status"], "lease_expired")
+            self.assertEqual(list(leases), [])
+        self.assertEqual([r["status"] for r in self.host.history],
+                         ["dispatch_failed", "upload_failed", "lease_expired"])
+        self.assertEqual(state["exit_status"], 1)
 
     def test_tool_timeout_worker_exit_and_cleanup_are_per_case(self):
         from agent_runtime_toolkits.remote.evidence import check_run

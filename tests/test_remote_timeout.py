@@ -128,6 +128,25 @@ class RemoteTimeoutTests(unittest.TestCase):
                 self.assertEqual(meter["cancelled"], 14 if timeout else 0)
                 self.assertEqual(meter.get("timeout_stage"), "task" if timeout else None)
 
+    def test_meter_failure_returns_to_controller(self):
+        from pathlib import Path
+        import tempfile
+        from agent_runtime_toolkits.remote import client
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(["cc", "-pthread", Path(client.__file__).with_name("meter.c"),
+                            "-o", root / "meter"], check=True)
+            (root / "agent.sh").write_text("exit 0", encoding="utf-8")
+            for original, failure in (("missing", "restore_cgroup"), ("-", "meter_open")):
+                if original == "-":
+                    (root / "meter.json").unlink()
+                    (root / "meter.json").mkdir()
+                proc = subprocess.run([root / "meter", "-", "0", "0", "0", "1", "-", original,
+                                       "/bin/sh", "-c", 'echo "$ART_METER_FAILURE"'],
+                                      cwd=root, timeout=4, check=True, capture_output=True, encoding="utf-8")
+                self.assertEqual(proc.stdout.strip(), failure)
+
     def test_meter_idle_probe(self):
         import os
         from pathlib import Path

@@ -136,6 +136,13 @@ static void *details(void *arg) {
     return (failed || fclose(f)) ? (void *)1 : NULL;
 }
 
+static int finish_details(pthread_t thread, void **ret) {
+    struct timespec limit;
+    if (clock_gettime(CLOCK_MONOTONIC, &limit)) return -1;
+    limit.tv_sec += 3;
+    return pthread_clockjoin_np(thread, ret, CLOCK_MONOTONIC, &limit);
+}
+
 static pid_t launch(const char *script, int measured) {
     pid_t pid = fork();
     if (pid != 0) return pid;
@@ -251,7 +258,7 @@ static int resident(char **argv) {
             uint64_t stop = 1;
             while (write(stop_fd,&stop,sizeof stop)<0 && errno==EINTR) {}
             void *ret;
-            pthread_join(thread,&ret);
+            if (finish_details(thread, &ret)) _exit(125);  // resident controller owns the queue
             if (ret || rename("detail.raw","segment.raw")) ++errors;
         }
         if (stop_fd >= 0) close(stop_fd);
@@ -263,16 +270,28 @@ static int resident(char **argv) {
     }
 }
 
+// In isolated mode this process also owns the serial queue. Even a failed
+// measurement must return to the edge client with the original run ID.
+static int resume_client(char **argv, int original, const char *failure) {
+    if (strcmp(argv[7], "-") && (original < 0 || join(original))) failure = "restore_cgroup";
+    if (failure) setenv("ART_METER_FAILURE", failure, 1);
+    execv(argv[8], argv+8);
+    return 126;
+}
+
 int main(int argc, char **argv) {
     if (argc == 7 && !strcmp(argv[4],"resident")) return resident(argv);
     ns initial_cpu = process_cpu();
     int repl = getenv("ART_REPL") && atoi(getenv("ART_REPL"));
-    if (pipe2(events, O_CLOEXEC) || fcntl(events[0], F_SETFL, O_NONBLOCK)) return 125;
     if (argc < 10) return 125;
-    observer = open(argv[6],O_DIRECTORY|O_RDONLY|O_CLOEXEC);
+    unsetenv("ART_METER_FAILURE");
     int original = open(argv[7],O_DIRECTORY|O_RDONLY|O_CLOEXEC);
+    if (pipe2(events, O_CLOEXEC) || fcntl(events[0], F_SETFL, O_NONBLOCK))
+        return resume_client(argv, original, "events");
+    observer = open(argv[6],O_DIRECTORY|O_RDONLY|O_CLOEXEC);
     if (strcmp(argv[6],"-") && join(observer)) ++errors;
     cg = open(argv[1],O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if (cg < 0 && strcmp(argv[1], "-")) return resume_client(argv, original, "open_cgroup");
     interval = atoll(argv[2])*1000000;
     slow = atoll(argv[3])*1000000;
     int pico = atoi(argv[4]);
@@ -384,7 +403,7 @@ int main(int argc, char **argv) {
 
         if (extra) {
             void *ret;
-            pthread_join(thread,&ret);
+            if (finish_details(thread, &ret)) return resume_client(argv, original, "detail_timeout");
             if (ret) ++errors;
         }
     } else ++errors;
@@ -393,7 +412,7 @@ int main(int argc, char **argv) {
     FILE *out = fopen("fast.bin","wb");
     if (!out || fwrite(points,sizeof *points,count,out)!=(size_t)count || fclose(out)) ++errors;
     FILE *report = fopen("meter.json","w");
-    if (!report) return 125;
+    if (!report) return resume_client(argv, original, "meter_open");
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128+WTERMSIG(status);
     fprintf(report,"{\"format\":1,\"pid\":%d,\"verified\":%d,\"exit_code\":%d,\"driver_status\":%d,"
             "\"start_ns\":%lld,\"end_ns\":%lld,\"errors\":%d,\"samples\":%d,\"missed\":%d,"
@@ -403,8 +422,7 @@ int main(int argc, char **argv) {
     emit_phase(report,"task_submit",submitted);
     emit_phase(report,"task_done",done);
     fprintf(report,",\"meter_cpu_ns\":%lld}\n", process_cpu()-initial_cpu);
-    if (fclose(report)) return 125;
-    if (original >= 0 && join(original)) return 125;
-    execv(argv[8],argv+8);
-    return 126;
+    int failed = ferror(report);
+    if (fclose(report) || failed) return resume_client(argv, original, "meter_write");
+    return resume_client(argv, original, NULL);
 }

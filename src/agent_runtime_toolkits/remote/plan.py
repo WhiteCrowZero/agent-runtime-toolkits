@@ -402,7 +402,8 @@ def request(url, method="GET", payload=None, key=None, headers=None, timeout=180
         response = conn.getresponse()
         data = response.read()
         if response.status != 200:
-            error = ControlBusy if response.status == 409 and data == encode(CONTROL_BUSY) else ConfigError
+            busy = response.status == 409 and data == encode(CONTROL_BUSY)
+            error = ControlBusy if busy or response.status in (408, 429, 500, 502, 503, 504) else ConfigError
             raise error(f"Remote {method} HTTP {response.status}: {data[:128]!r}")
         return json.loads(data)
     finally:

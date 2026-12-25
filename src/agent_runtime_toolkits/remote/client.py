@@ -213,10 +213,42 @@ def collect(state):
     return evidence
 
 
-def upload(state, evidence):
-    folder = Path(state["folder"])
+def control_exchange(state, route, method, payload, fallback, stopping, **kwargs):
+    """Retry only idempotent operations, never the model invocation."""
+    failures = 0
+    while True:
+        try:
+            response = request(state["url"] + route, method, payload, state["key"], **kwargs)
+            return response, failures >= 3
+        except (OSError, http.client.HTTPException, json.JSONDecodeError, ControlBusy) as exc:
+            failures += 1
+            if stopping() or (fallback is None and failures >= 3):
+                raise ConfigError(f"Control request unconfirmed: {exc}. "
+                                  f"Check --upload-only {state.get('folder', '')} or resume the batch") from exc
+            if failures >= 3:
+                # Lost acknowledgments are safe: B checks the same ID first.
+                # When B is offline, keep reconnecting with visible backoff.
+                route = f"/v1/batches/{state['batch']}/recover"
+                method, payload = "POST", fallback
+                kwargs["timeout"] = 30
+                delay = min(30, 2 ** min(failures - 3, 5))
+                print(f"Control {method} {route}: {type(exc).__name__}, "
+                      f"reconnecting in {delay}s (failure {failures})", flush=True)
+            else:
+                delay = 1
+            time.sleep(delay)
+            if stopping():
+                raise ConfigError("Stopped while reconnecting. Check the original batch before resuming") from exc
+
+
+def upload(state, evidence, *, batch=False, stopping=lambda: False):
+    folder = Path(state["folder"]) if state.get("folder") else None
     payload = encode(evidence)
-    replace_file(folder / "pending.json", payload)
+    if folder:
+        try:
+            replace_file(folder / "pending.json", payload)
+        except OSError as exc:
+            print("Local evidence write failed, sending from memory:", type(exc).__name__, flush=True)
     oversized = len(payload) > MAX_BODY_BYTES
     if oversized:
         # Retain the original on A, publish only what fits and flag the loss on B.
@@ -226,27 +258,21 @@ def upload(state, evidence):
         if len(payload) > MAX_BODY_BYTES:
             payload = encode(dict(run_id=state["id"], error=evidence.get("error") or "evidence_too_large",
                                   decode_error=True))
-    for attempt in range(3):
-        try:
-            result = request(
-                state["url"] + "/v1/runs/" + state["id"] + "/evidence",
-                "PUT",
-                payload,
-                state["key"],
-                timeout=state.get("upload_timeout_s") or FINALIZE_SECONDS + UPLOAD_GRACE_SECONDS,
-            )
-            break
-        except (OSError, http.client.HTTPException, json.JSONDecodeError, ControlBusy) as exc:
-            if attempt == 2:
-                raise ConfigError(
-                    f"Upload unconfirmed: {exc}. If the original server is still active, retry with "
-                    f"--upload-only {folder}. After a server restart, resume the same batch instead"
-                ) from exc
-            time.sleep(1)
+    fallback = None
+    if batch:
+        fallback = encode(dict(run_id=state["id"], error=evidence.get("error") or "upload_failed",
+                               decode_error=True))
+    result, compact = control_exchange(
+        state, "/v1/runs/" + state["id"] + "/evidence", "PUT", payload, fallback, stopping,
+        timeout=state.get("upload_timeout_s") or FINALIZE_SECONDS + UPLOAD_GRACE_SECONDS,
+    )
     if result["run_id"] != state["id"]:
         raise ConfigError("Invalid server acknowledgment")
     print(progress_line(result), flush=True)
-    if oversized or result.get("status", "").startswith("archive_data:"):
+    if not folder:
+        return result
+    if (oversized or result.get("status", "").startswith("archive_data:")
+            or result.get("status") in ("upload_failed", "lease_expired") or compact):
         print("Original evidence retained for inspection:", folder, flush=True)
         return result
     try:
@@ -284,7 +310,16 @@ def advance(state):
                            or active.meter.poll() is not None):
                 active.close()
                 active = None
-            folder = Path(tempfile.mkdtemp(dir=state["spool"]))
+            try:
+                folder = Path(tempfile.mkdtemp(dir=state["spool"]))
+            except OSError as exc:
+                if active:
+                    active.close()
+                    active = None
+                state.update(id=item["run_id"], folder=None, upload_timeout_s=item.get("upload_timeout_s"))
+                upload(state, dict(run_id=state["id"], error="spool:" + type(exc).__name__),
+                       batch=True, stopping=lambda: stopping)
+                continue
             # execv resumes the client with the previous isolated lease's state.
             for key in ("observer", "observer_start", "original", "scope", "runtime", "frame_pid"):
                 state.pop(key, None)
@@ -328,8 +363,11 @@ def advance(state):
             if active and (active.stopped or evidence.get("error")):
                 active.close()
                 active = None
-            (folder / "state.json").write_bytes(encode({k: v for k, v in state.items() if k != "key"}))
-            result = upload(state, evidence)
+            try:
+                (folder / "state.json").write_bytes(encode({k: v for k, v in state.items() if k != "key"}))
+            except OSError as exc:
+                print("Spool state unavailable:", type(exc).__name__, flush=True)
+            result = upload(state, evidence, batch=True, stopping=lambda: stopping)
             if active and result["execution_status"] != "completed":
                 active.close()
                 active = None
@@ -347,16 +385,12 @@ def advance(state):
 def leases(state, stopping):
     while not stopping():
         begin = time.monotonic_ns()
-        url = state["url"] + "/v1/batches/" + state["batch"] + "/next"
-        payload = encode({"dispatch_id": uuid4().hex})
-        for attempt in range(3):
-            try:
-                item = request(url, "POST", payload, state["key"])
-                break
-            except (OSError, http.client.HTTPException, json.JSONDecodeError, ControlBusy) as exc:
-                if attempt == 2:
-                    raise ConfigError("Dispatch unconfirmed. Resume the same batch after checking the lease") from exc
-                time.sleep(1)
+        token = uuid4().hex
+        payload = encode({"dispatch_id": token})
+        item, _ = control_exchange(
+            state, "/v1/batches/" + state["batch"] + "/next", "POST", payload,
+            payload, stopping,
+        )
         state["control"] = {
             "start_ns": begin,
             "end_ns": time.monotonic_ns(),
@@ -515,16 +549,30 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--check-idle"]:
         sys.exit(check_idle(state))
     stop_frames(state)
+    failure = os.environ.pop("ART_METER_FAILURE", None)
+    if failure == "restore_cgroup" and state.get("original"):
+        try:
+            (Path(state["original"]) / "cgroup.procs").write_text("0", encoding="utf-8")
+        except OSError as exc:
+            print("Observer cgroup restore failed:", type(exc).__name__, flush=True)
     try:
         evidence = collect(state)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, IndexError,
             AttributeError, subprocess.SubprocessError) as exc:
         evidence = {"run_id": state["id"], "error": "collection:" + type(exc).__name__}
+        for path in (state.get("observer"), state.get("scope", {}).get("path")):
+            if path:
+                try:
+                    Path(path).rmdir()
+                except OSError:
+                    pass
+    if failure:
+        evidence.update(error="collection:" + failure, decode_error=True)
     try:
         interrupted = evidence.get("meter", {}).get("cancelled") in (2, 15)
         if interrupted:
             evidence["error"] = "interrupted"
-        upload(state, evidence)
+        upload(state, evidence, batch=True)
         if interrupted:
             sys.exit(130)
         sys.exit(advance(state))

@@ -32,7 +32,7 @@ from .plan import (
 from .scenes import Worker, freeze
 
 
-STOP_WORKER = RESUMABLE | {"timeout", "idle_timeout"}
+STOP_WORKER = RESUMABLE | {"timeout", "idle_timeout", "dispatch_failed", "upload_failed"}
 DATA_ERRORS = (KeyError, TypeError, ValueError, IndexError, AttributeError, ArithmeticError, RecursionError)
 
 
@@ -52,6 +52,7 @@ class Run:
         self.server_node = node()
         self.done = threading.Event()
         self.connection = self.monitor = self.failure = None
+        self.sampling_error = False
         self.worker = self.upstream = self.timeout_stage = None
         self.requests, self.tools, self.system, self.network = [], [], [], []
         self.final = {"error": "session result unavailable"}
@@ -64,12 +65,19 @@ class Run:
 
     def sample(self):
         period = self.plan["collection"]["server_interval_ms"] / 1000
-        while not self.done.wait(period):
-            self.system.append(system_sample())
+        rows = self.system
+        final = False
+        while True:
+            try:
+                rows.append(system_sample())
+            except Exception:
+                self.sampling_error = True
+            if final:
+                return
+            final = self.done.wait(period)
 
     def open(self):
         if self.plan["collection"]["server_metrics"]:
-            self.system.append(system_sample())
             self.monitor = threading.Thread(target=self.sample, daemon=True)
             self.monitor.start()
         lease = request(
@@ -115,8 +123,10 @@ class Run:
     def close(self):
         self.done.set()
         if self.monitor:
-            self.monitor.join()
-            self.system.append(system_sample())
+            self.monitor.join(timeout=2)
+            if self.monitor.is_alive():
+                self.sampling_error = True
+                self.system = self.system.copy()
         if self.connection:
             self.connection.close()
         url = self.session_url + "/" + self.id
@@ -381,6 +391,7 @@ class Host:
         self.lock = threading.Lock()
         self.last_dispatch = None
         self.uploads = {}
+        self.completed_dispatch = None
         self.simulator = None
 
     def close_simulator(self):
@@ -461,12 +472,14 @@ class Host:
         # Stop outstanding streams before waiting for the model lock.
         run.done.set()
         error = evidence.get("error") or evidence.get("native_failure")
-        if error in ("interrupted", "timeout", "idle_timeout"):
+        if error in ("interrupted", "timeout", "idle_timeout", "upload_failed"):
             run.failure = error
             run.timeout_stage = evidence.get("timeout_stage", "task")
-        if run.failure in STOP_WORKER:
-            if run.worker:
+        if run.failure in STOP_WORKER and run.worker:
+            try:
                 run.worker.expire()
+            except OSError as exc:
+                print("Worker termination failed", run.id, type(exc).__name__, flush=True)
         for sock in (run.upstream, getattr(run.connection, "sock", None)):
             if sock is not None:
                 try:
@@ -478,6 +491,8 @@ class Host:
                 run.close()
             except (*DATA_ERRORS, OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 run.failure = run.failure or "session_cleanup:" + type(exc).__name__
+            if run.sampling_error:
+                evidence["server_sampling_error"] = True
             try:
                 result = seal(run, evidence)
             except DATA_ERRORS as exc:
@@ -516,15 +531,44 @@ class Host:
                 self.uploads[run.id] = result
             return result
 
+    def fail_lease(self, reason):
+        # A disconnected client may return either with the original /next
+        # token or with evidence. Both must see the same sealed failure.
+        dispatch = self.last_dispatch
+        self.run.failure = reason
+        result = self.finish({"run_id": self.run.id, "error": reason})
+        if dispatch:
+            token, item = dispatch
+            self.last_dispatch = (token, dict(position=item["position"], total=item["total"], failed=result))
+
     def control(self, handler, raw):
         path = handler.path
         if handler.command == "POST" and path == "/v1/batches/continue":
             return self.start(json.loads(raw), continuation=True)
         if handler.command == "POST" and path == "/v1/batches":
             return self.start(json.loads(raw))
-        if handler.command == "POST" and self.batch and path == f"/v1/batches/{self.batch}/next":
-            token = (json.loads(raw or b"{}") or {}).get("dispatch_id")
+        if handler.command == "POST" and path.endswith(("/next", "/recover")):
+            body = json.loads(raw or b"{}") or {}
+            recover = path.endswith("/recover")
+            if recover:
+                path = path.removesuffix("/recover") + "/next"
+                if uid := body.get("run_id"):
+                    if uid in self.uploads:
+                        return self.uploads[uid]
+                    if (not self.batch or path != f"/v1/batches/{self.batch}/next"
+                            or not self.run or uid != self.run.id or self.run.done.is_set()):
+                        raise ConfigError("Cannot recover an unconfirmed upload for this session")
+                    return self.finish(dict(run_id=uid, error=body["error"], decode_error=True))
+                if not body.get("dispatch_id"):
+                    raise ConfigError("Missing dispatch identity")
+            token = body.get("dispatch_id")
+            if token and self.completed_dispatch and self.completed_dispatch[:2] == (path, token):
+                return self.completed_dispatch[2]
+            if not self.batch or path != f"/v1/batches/{self.batch}/next":
+                raise ConfigError("Inactive batch session")
             if token and self.last_dispatch and self.last_dispatch[0] == token:
+                if recover and self.run:
+                    self.fail_lease("dispatch_failed")
                 return self.last_dispatch[1]
             if self.run:
                 raise ConfigError("Already leased")
@@ -543,13 +587,15 @@ class Host:
                     return result
             self.batch = None
             self.close_simulator()
-            return {
+            result = {
                 "complete": True,
                 **self.progress(),
                 "paused": self.paused,
                 "ok": not self.paused
                 and all(r["execution_status"] == "completed" for r in self.rows.values()),
             }
+            self.completed_dispatch = (path, token, result)
+            return result
         if handler.command == "POST" and self.run and path == f"/v1/runs/{self.run.id}/idle":
             return {"remaining": self.run.idle_remaining()}
         match = re.fullmatch(r"/v1/runs/([a-f0-9]{32})/evidence", path)
@@ -712,7 +758,8 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         return self.reply(result)
                     except OSError:
-                        if host.last_dispatch and host.last_dispatch[1] is result:
+                        if ((host.last_dispatch and host.last_dispatch[1] is result)
+                                or (host.completed_dispatch and host.completed_dispatch[2] is result)):
                             self.close_connection = True
                             return  # The client can reclaim this exact response by dispatch_id.
                         # A lost dispatch has no client to return its lease.
@@ -785,9 +832,7 @@ def serve(args):
                     # Leave a grace period for the edge to upload its timeout evidence.
                     if (host.run and not host.run.done.is_set()
                             and time.monotonic() - host.run.last_progress > IDLE_TIMEOUT_SECONDS + 60):
-                        host.run.failure = "lease_expired"
-                        host.finish({})
-                        host.batch = None
+                        host.fail_lease("lease_expired")
         except KeyboardInterrupt:
             with host.lock:
                 host.batch = None
