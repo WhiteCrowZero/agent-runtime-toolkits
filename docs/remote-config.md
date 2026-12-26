@@ -1,12 +1,28 @@
-# Edge v7 · remote.toml 与 smoke.toml 配置手册
+# Edge v7 配置手册
 
-[全量配置](../configs/remote.toml) · [Smoke 配置](../configs/smoke.toml) · [两端启动指南](edge-matrix.md) · [采集数据字段](data-contract.md)
+[两端部署](edge-matrix.md) · [双机真实采集启动](双机真实采集启动.md) · [数据契约](data-contract.md)
 
-默认每题独立启动，显式 `--lifecycle resident` 才复用进程。执行上限 `--timeout` 取 (0, 900] 秒，默认 900，仅从提交算到执行结束。启动、退出、在线结算分别限 180、30、600 秒。新版使用新输出名，旧归档可复核。
+默认每题独立启动，`--lifecycle resident` 才复用进程。执行阶段默认且最多 900 秒，仅从提交算到执行结束。启动、退出、在线结算分别限 180、30、600 秒。
+
+## 选择清单
+
+| 用途 | 配置 | 原生题数 | 六个 Harness 单轮 |
+|---|---|---:|---:|
+| 单机固定响应，每类一道 | [smoke.toml](../configs/smoke.toml) | 3 | 18 |
+| 双机混合冒烟，默认真实模型 | [A1](../configs/smoke-vm1-10.toml)、[A2](../configs/smoke-vm2-10.toml) | 各 10 | 各 60 |
+| SimuHome QT2 + QT3 | [batch-simuhome-qt2qt3.toml](../configs/batch-simuhome-qt2qt3.toml) | 100 | 600 |
+| SimuHome QT4 | [batch-simuhome-qt4.toml](../configs/batch-simuhome-qt4.toml) | 150 | 900 |
+| τ² Telecom Solo | [batch-tau2-real.toml](../configs/batch-tau2-real.toml) | 114 | 684 |
+| ALFWorld Visual | [batch-alfworld-real.toml](../configs/batch-alfworld-real.toml) | 274 | 1,644 |
+| 按当前题库展开或按 ID 筛选 | [remote.toml](../configs/remote.toml) | 随题库变化 | 以预检为准 |
+
+双机冒烟每台用 `--harness pi` 跑 10 项。抽题使用 Python 3.12 的同一个 `random.Random(42)`，按上表正式题单的原顺序组成各题库，SimuHome 先拼接 QT2 + QT3 和 QT4。依次对 SimuHome、τ²、ALFWorld 用 `sample` 无放回抽 8、6、6 题，每组前一半给 A1，后一半给 A2。两套 TOML 保存抽出的原生 ID。启动时按配置的 seed 打乱执行顺序，不重新抽题。
+
+正式四份清单合计 638 题、3,828 项。SimuHome 的 `tasks = "all"` 跳过 QT4，正式 QT4 使用显式 ID。更换清单后重启对应 B 和转发。续跑保持原配置和原输出名。
 
 ### τ² Telecom Solo 正式批次
 
-[batch-tau2-real.toml](../configs/batch-tau2-real.toml) 只启用 `tau2-bench`，采用 [固定题单](../configs/batch-simuhome-qt2qt3.toml) 中的 114 道英文 Base 工单。六个 Harness 各跑一轮，共 684 项。沿用 `controlled.toml`、seed 42 和完整采集。Agent 使用 B 端 `.env` 中的真实模型，离线规则评分无需用户模拟器或模型裁判。
+[batch-tau2-real.toml](../configs/batch-tau2-real.toml) 只启用 `tau2-bench`，采用 114 道英文 Base 工单。六个 Harness 各跑一轮，共 684 项。沿用 `controlled.toml`、seed 42 和完整采集。Agent 使用 B 端 `.env` 中的真实模型，离线规则评分无需用户模拟器或模型裁判。
 
 两端同步清单和代码后，各自在仓库根目录执行。B 端在 WSL 启动，断点续跑时如服务已关闭，仍用同一条命令启动。
 
@@ -32,52 +48,13 @@ sh scripts/vm_edge.sh --config configs/batch-tau2-real.toml --model real --live 
 sh scripts/vm_edge.sh --config configs/batch-tau2-real.toml --model real --live --lifecycle isolated --timeout 900 --output batch-tau2-real
 ```
 
-中断后在 A 端续跑，保持 B 端原批次目录 `runs/run-all/batch-tau2-real`。普通失败默认保留，中断或租约过期的题可能从头执行并再次计费。详见[断点续跑](edge-matrix.md#分批采集与断点续跑)。
+中断后在 A 端续跑，保持 B 端原批次目录 `runs/run-all-batch/batch-tau2-real`。普通失败默认保留，中断或租约过期的题可能从头执行并再次计费。详见[断点续跑](edge-matrix.md#分批采集与断点续跑)。
 
 ```bash
 sh scripts/vm_edge.sh --config configs/batch-tau2-real.toml --model real --live --lifecycle isolated --timeout 900 --output batch-tau2-real --resume
 ```
 
-### 真实模型 Smoke（54 项）
-
-[smoke-live-54.toml](../configs/smoke-live-54.toml) 默认选用 real，沿用 controlled.toml、seed 42、每题一次、独立启动和完整采集。六个 Harness 各跑九题，包含 SimuHome QT2、QT3、QT4-1，τ² 移动数据、彩信、服务故障，以及 ALFWorld 看物体、放置、加热。QT4 在这里显式选入，用于验证执行超时保护。该批次单独归档，不计入正式实验。
-
-从对应的仓库根目录分别启动。B 端按 .env 配置，先启动服务并保持运行。
-
-```bash
-xvfb-run -a .venv/bin/art serve --config configs/smoke-live-54.toml --model real --live
-```
-
-Windows PowerShell 启动转发，已有相同转发时复用。
-
-```powershell
-python.exe scripts/vm_host_relay.py configs/smoke-live-54.toml --bind 192.168.136.1 --peer 192.168.136.141
-```
-
-VM 上预检只读计划。第二条命令才派发付费任务，同名续跑保持原参数。
-
-```bash
-sh scripts/vm_edge.sh --config configs/smoke-live-54.toml --model real --live --plan-only
-sh scripts/vm_edge.sh --config configs/smoke-live-54.toml --model real --live --lifecycle isolated --timeout 900
-```
-
-B 端检查执行和采集结果。按需执行 evaluate，模型判分可能计费。
-
-```bash
-.venv/bin/art edge-report runs/server-smoke-live/smoke-live-54 --require-grid --require-cgroup --details
-.venv/bin/art evaluate runs/server-smoke-live/smoke-live-54 --missing-only --aggregate
-```
-
-### SimuHome 分批运行
-
-默认 `tasks = "all"` 跳过 SimuHome 的 QT4。QT4 使用独立清单显式列出任务 ID。两端切换清单后重启 B 端服务，每份清单使用独立输出名。真实模式两端都加 `--model real --live`。
-
-| 批次 | 配置 | 题数 | 六个 Harness 单轮 | 建议输出名 |
-|---|---|---:|---:|---|
-| 正式题单主批次，含另两个 Workload | [batch-preselect.toml](../configs/batch-simuhome-qt2qt3.toml) | 488 | 2,928 | `batch-preselect-main` |
-| 正式题单 QT4 | [batch-preselect-qt4.toml](../configs/batch-simuhome-qt4.toml) | 150 | 900 | `batch-preselect-qt4` |
-
-早期的 phase1 清单已移除。续跑历史批次要恢复原清单和原输出名。新批次不会自动跳过其他批次已完成的题，合并时注意去重。
+## 配置字段
 
 两端使用同一份实验配置。下表以 `remote.toml` 为主。当前 `smoke.toml` 选择六个 Harness，分别跑一道 SimuHome、τ² Telecom Solo 和 ALFWorld Visual 题，默认共 18 项。直接运行见第 6 节。
 
@@ -109,7 +86,7 @@ B 端检查执行和采集结果。按需执行 evaluate，模型判分可能计
 | `harnesses` | 下列六项 | `"all"` 或非空、不重复的名称数组。可选 `zeroclaw`、`picoclaw`、`pi`、`openhands`、`dsh`、`oh-my-pi`。 |
 | `workloads` | 全部三项 | `"all"` 或非空、不重复的名称数组。可选 `simuhome`、`tau2-bench`、`alfworld-visual`。 |
 | `model` | `"fixture"` | 引用已定义的模型配置名。当前可选 `"fixture"`、`"real"`，可被 `--model` 覆盖。建议默认模拟。 |
-| `order` | `"serial"` | 仅支持串行。依次遍历 Harness → Workload → 题号，按选定列表的顺序执行。 |
+| `order` | `"serial"` | 每个服务串行派发。独立模式按 seed 打乱全部组合，常驻模式按 Workload、Harness 分组，同一 Workload 的题序一致。 |
 
 例如 `trials = 3`、`seed = 42` 时，三轮计划中的种子分别为 `42、42、42`。同一题在不同 Harness 上也使用相同的计划种子。ALFWorld 使用它初始化 Python 和 NumPy 的随机数生成器，τ² 将它传给原生模拟配置。SimuHome 初态沿用题目自带的种子。固定种子不会锁定真实模型的回复。
 
@@ -127,15 +104,7 @@ B 端检查执行和采集结果。按需执行 evaluate，模型判分可能计
 
 若要使用 SimuHome 论文中的 Matter 文档检索，两端在 `[workloads.simuhome]` 下设 `cluster_doc = true`，在 B 启动服务前将 `SIMUHOME_EMBEDDINGS_API_KEY` 注入服务进程环境。B 端还需上游 `data/vector_db/matter_index/` 下的 `index.faiss` 和 `index.pkl`。真实模式预检缺少任一项都会阻止派发，预检不发起远程查询。调用该工具会向上游 Embeddings 服务发送查询并可能额外计费，费用不在 Agent 网关统计内。默认清单和固定回复模式均不开启。切换工具集后请用新批次名。
 
-```toml
-# 在 smoke.toml 的 [experiment] 中修改以下字段
-harnesses = "all"
-workloads = ["simuhome", "alfworld-visual"]
-trials = 1
-seed = 42
-```
-
-在该配置中将 `workloads` 改为 `"all"` 可选中三个环境，单轮共 18 项。两端同步后重启服务。命令行只能缩小配置范围。`--task` 会同时应用到所选环境，按 ID 选单题时请一并指定 `--workload`。
+命令行只能缩小配置范围。`--task` 同时应用到所选环境，按 ID 选单题时请一并指定 `--workload`。
 
 ## 3. 模型 [models.fixture] 与 [models.real]
 
@@ -246,11 +215,17 @@ MODEL_API_KEY_ENV=DEEPSEEK_API_KEY
 xvfb-run -a .venv/bin/art serve --config configs/smoke.toml
 ```
 
+Windows PowerShell 启动对应转发。
+
+```powershell
+python.exe -X utf8 scripts/vm_host_relay.py configs/smoke.toml --bind 192.168.136.1 --peer 192.168.136.141
+```
+
 虚拟机先预览计划。默认应看到 `Total: 18`，确认 `Blocked: 0` 再执行。每次使用新的输出名。
 
 ```bash
-.venv/bin/art edge --config configs/smoke.toml --plan-only
-.venv/bin/art edge --config configs/smoke.toml --output smoke-01
+sh scripts/vm_edge.sh --config configs/smoke.toml --plan-only
+sh scripts/vm_edge.sh --config configs/smoke.toml --output smoke-01
 ```
 
 宿主机查看归档。

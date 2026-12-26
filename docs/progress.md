@@ -1,5 +1,11 @@
 # 实施进度和验证记录
 
+## 2026-12-26 · 双机混合冒烟
+
+[启动指南](双机真实采集启动.md)使用两份独立的 10 题清单。WSL 中通过 `scripts/vm_pair.py` 核对路由、密钥与目录，并用原生 `Host.start` 的预览分支 预览真实和固定响应计划。每台 Pi 10 项、全六个 Harness 60 项，阻塞 0 项，跨清单共 20 个不同的任务。未在 VM 上启动新版批次，未请求真实模型。
+
+另用 WSL 的两个原生 ALFWorld Worker 检查隔离。各完成 10 次移动和取图，关闭一路后另一路继续完成 10 次移动。仅验证 B 端实例隔离，未测 A 端性能干扰。此前正式批次的归档和续跑情况见[12 月 26 日复核](experiment_reports/真实批量采集复核-1226.md)。
+
 ## 2026-12-24 · 默认独立启动与执行计时
 
 Windows SSH 连接 VM。B 端以 xvfb-run -a .venv/bin/art serve --config configs/smoke.toml 启动，使用 Windows 转发和固定 SSE。初次用户委派缺 io.stat，中断该诊断批次。临时系统服务委派 CPU、内存、pids 和 io 后，isolated-full-1224 的六个 Harness × 三个 Workload 共 18 项均完成，独立 PID 和 cgroup 各 18 个。evaluate --missing-only 复用 6 项、补评 12 项，edge-report --require-grid --require-cgroup 复核执行、归档、采集及评分各 18 项。
@@ -31,7 +37,7 @@ VM 入口 sh scripts/vm_edge.sh --config configs/smoke.toml --workload simuhome 
 
 ## 2026-12-22 · 受控对比组，待运行验证
 
-四份清单共用 [controlled.toml](../configs/controlled.toml)，统一六个 Harness 的上下文、决策预算和模型生成参数。ALFWorld 固定为当前单帧和原生文本历史，保存原始观测，环境限 50 步。加入依赖预检、边缘端单帧转发、网关检查和归档复核。未运行回归测试或模型实验，尚未确认端点参数兼容性、六个 Harness 的实际表现及新增观察开销。
+当时的四份清单共用 [controlled.toml](../configs/controlled.toml)，统一六个 Harness 的上下文、决策预算和模型生成参数。ALFWorld 固定为当前单帧和原生文本历史，保存原始观测，环境限 50 步。加入依赖预检、边缘端单帧转发、网关检查和归档复核。未运行回归测试或模型实验，尚未确认端点参数兼容性、六个 Harness 的实际表现及新增观察开销。
 
 ## 2026-12-21 · Edge v7 原生评分接入，待验收
 

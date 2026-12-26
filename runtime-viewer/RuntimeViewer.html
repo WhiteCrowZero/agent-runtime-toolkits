@@ -804,7 +804,7 @@ var Fr={},Gr={};var Wr,Hr=function(){function t(t,e,n){var i=this;this._sleepAft
 </script>
 <script>
 'use strict';
-// Directory paths are keys in the user's selection. Never fetch a path from a record.
+// Resolve only individual names below the directory selected by the user.
 const num = Number.isFinite,
   uniq = (a) => [...new Set(a)],
   sum = (a) => a.reduce((x, y) => x + y, 0)
@@ -829,8 +829,47 @@ function peakMetric(rows) {
 }
 function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, tools, net, light = []) {
   const end = scope.end || {},
-    cpu = end['cpu.stat'] || {},
-    covered = sum(seconds.map((x) => x.covered_ns))
+    cpu = end['cpu.stat'] || {}
+  const wall = div(duration(meter), 1000),
+    cpuTime = div(cpu.usage_usec, 1e6)
+  Object.assign(r, {
+    wall,
+    cpu: cpuTime,
+    cores: div(cpuTime, wall),
+    peak: r.lifecycle_mode === 'resident' ? null : div(end['memory.peak'], MiB),
+    observer: div(observer.end?.['cpu.stat']?.usage_usec, 1000),
+    samples: meter.samples,
+    missed: meter.missed,
+    dropped: meter.dropped,
+    verified: scope.verified,
+    exit: meter.exit_code,
+  })
+  summarizeSamples(r, seconds, tools, light)
+  if (req || net) summarizeCalls(r, req, net)
+}
+function summarizeSamples(r, seconds, tools, light) {
+  const covered = sum(seconds.map((x) => x.covered_ns))
+  Object.assign(r, {
+    ...memoryWindow(light),
+    mem: div(sum(seconds.map((x) => x.memory_byte_ns)), covered * MiB),
+    covered: seconds.length ? covered / 1e9 : null,
+    sampled: div(
+      // The last boundary sample has no following interval in seconds.jsonl.
+      stats(
+        light.map((x) => x.memory_bytes),
+        'max',
+      ) ??
+        stats(
+          seconds.map((x) => x.sampled_peak_bytes),
+          'max',
+        ),
+      MiB,
+    ),
+    tools: tools?.length,
+    feedback: tools?.filter((x) => x.feedback_request).length,
+  })
+}
+function summarizeCalls(r, req, net) {
   const rx = net?.filter((x) => x.role === 'tool')
   const total = (rows, key) =>
     rows?.length === 0
@@ -847,36 +886,13 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
         )
       : null
   const first = (req || []).map((x) => ms(x.first_content_ns, x.start_ns))
-  const wall = div(duration(meter), 1000),
-    cpuTime = div(cpu.usage_usec, 1e6)
   const usage = (req || []).map((x) => x.usage || {})
   Object.assign(r, {
-    wall,
-    ...memoryWindow(light),
     localCalls: req
       ? sum(req.map((x) => localCalls(x).length))
       : null,
-    cpu: cpuTime,
-    cores: div(cpuTime, wall),
-    peak: r.lifecycle_mode === 'resident' ? null : div(end['memory.peak'], MiB),
-    mem: div(sum(seconds.map((x) => x.memory_byte_ns)), covered * MiB),
-    covered: seconds.length ? covered / 1e9 : null,
-    sampled: div(
-      // The last boundary sample has no following interval in seconds.jsonl.
-      stats(
-        light.map((x) => x.memory_bytes),
-        'max',
-      ) ??
-        stats(
-          seconds.map((x) => x.sampled_peak_bytes),
-          'max',
-        ),
-      MiB,
-    ),
     requests: req?.length,
     rounds: req ? uniq(req.map((x) => x.turn_id).filter((v) => v != null)).length : null,
-    tools: tools?.length,
-    feedback: tools?.filter((x) => x.feedback_request).length,
     tokens: req ? total(usage, 'total_tokens') : null,
     missing: req?.filter((x) => !num(x.usage?.total_tokens)).length,
     known: total(req, 'estimated_usd'),
@@ -885,12 +901,6 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
     p95: stats(first, 'p95'),
     modelBytes: bytes(req),
     toolBytes: bytes(rx),
-    observer: div(observer.end?.['cpu.stat']?.usage_usec, 1000),
-    samples: meter.samples,
-    missed: meter.missed,
-    dropped: meter.dropped,
-    verified: scope.verified,
-    exit: meter.exit_code,
   })
 }
 function score(r, group) {
@@ -932,10 +942,10 @@ function sameSource(r, s) {
   ].every((k) => s[k] === r[k])
 }
 const base = (p) => p.slice(0, p.lastIndexOf('/') + 1)
-async function pool(items, fn) {
+async function pool(items, fn, limit = 6) {
   let i = 0
   await Promise.all(
-    Array.from({ length: 6 }, async () => {
+    Array.from({ length: limit }, async () => {
       while (i < items.length) await fn(items[i++])
     }),
   )
@@ -961,9 +971,119 @@ async function read(file, issues = [], name = '') {
     issues.push(name + ' 读取失败')
   }
 }
-const from = (r, name) => read(r.files.get(name), r.issues, name)
+const safeName = (s) => typeof s === 'string' && !!s && !s.startsWith('.') && !/[\\/:\0]/.test(s)
+async function child(dir, name, folder = false) {
+  if (!dir || !safeName(name)) return
+  try {
+    return folder ? await dir.getDirectoryHandle(name) : await (await dir.getFileHandle(name)).getFile()
+  } catch (e) {
+    if (e.name !== 'NotFoundError') throw e
+  }
+}
+async function runFile(r, name) {
+  if (!r.directory) return r.files.get(name)
+  const parts = name.split('/')
+  const leaf = parts.pop()
+  let dir = r.directory
+  let key = ''
+  for (const part of parts) {
+    key += '/' + part
+    if (!r.dirs.has(key)) r.dirs.set(key, Promise.resolve(dir).then((d) => child(d, part, true)))
+    dir = r.dirs.get(key)
+  }
+  return child(await dir, leaf)
+}
+async function from(r, name) {
+  try {
+    return await read(await runFile(r, name), r.issues, name)
+  } catch {
+    r.issues.push(name + ' 无法访问')
+  }
+}
 const resources = (r, name) => from(r, 'instances/' + r.harness + '/resources/' + name + '.jsonl')
-async function indexFiles(files, progress) {
+
+// A plan and active index are enough to browse. Verify the run before reading
+// any samples. Share this check between background work and a first click.
+function verifyRun(r) {
+  if (!r.root) return Promise.resolve(!!r.run_id)
+  return r.checked ??= (async () => {
+    try {
+      const folder = await child(r.root, r.case_id, true)
+      r.directory = await child(folder, r.run_id, true)
+      r.dirs = new Map()
+      const result = r.directory && await from(r, 'result.json')
+      if (result?.layout_version === 7 && sameSource(r, result)) return true
+    } catch {
+      r.issues.push('运行目录无法访问')
+    }
+    r.issues.push('活动索引对应的运行缺失或身份不符')
+    r.run_id = null
+    r.execution_status = 'unavailable'
+    r.collection_status = null
+    r.collection_complete = r.measurement_eligible = r.overhead_verified = false
+    r.reports = []
+    score(r)
+    return false
+  })()
+}
+
+async function coreMetrics(r) {
+  const meter = await from(r, 'observer/meter.json')
+  const values = { lifecycle_mode: r.lifecycle_mode }
+  if (meter?.run_id && meter.run_id !== r.run_id) {
+    r.issues.push('计量记录与运行身份不符')
+    return
+  }
+  const light = r.lifecycle_mode === 'resident' ? await resources(r, 'light') : []
+  summarize(values, meter || {}, [], undefined, undefined, undefined, light || [])
+  return values
+}
+
+async function sampleMetrics(r) {
+  const [seconds, light, life, tools, evaluation] = await Promise.all([
+    resources(r, 'seconds'), resources(r, 'light'), from(r, 'observer/lifecycle.json'),
+    from(r, 'tools.jsonl'), from(r, 'workload/evaluation-input.json'),
+  ])
+  const values = { run_id: r.run_id, process_id: r.process_id, sequence: r.sequence, issues: r.issues }
+  attachLifecycle(values, life)
+  summarizeSamples(values, seconds || [], tools, light || [])
+  values.requires_llm_judge = r.requires_llm_judge ?? evaluation?.judge
+  values.blocked = evaluation?.error
+  return values
+}
+
+async function extraMetrics(r) {
+  const values = {}
+  const [requests, net, system] = await Promise.all([
+    from(r, 'requests.jsonl'), from(r, 'remote/network.jsonl'), from(r, 'remote/system.jsonl'),
+  ])
+  summarizeCalls(values, requests, net)
+  summarizeServer(values, system || [])
+  return values
+}
+
+async function loadMetrics(b, group, progress, current) {
+  const collect = { core: coreMetrics, sample: sampleMetrics, extra: extraMetrics }[group]
+  const rows = b.rows.filter((r) => r.run_id)
+  const pending = new Map()
+  let done = 0
+  await pool(rows, async (r) => {
+    if (!current()) return
+    try {
+      if (await verifyRun(r)) pending.set(r, await collect(r))
+    } catch {
+      r.issues.push('指标格式异常')
+    }
+    progress(++done, rows.length)
+  }, group === 'extra' ? 2 : 6)
+  // Publish together so a sort or filter never displays partial averages.
+  if (!current()) return
+  for (const [r, values] of pending) {
+    Object.assign(r, values)
+    if (!r.selected) score(r)
+  }
+}
+async function indexFiles(files, progress, previous = []) {
   const batches = new Map(),
     issues = [],
     folders = new Map(),
@@ -990,11 +1110,24 @@ async function indexFiles(files, progress) {
     async (p) => {
       const plan = await read(files.get(p), issues, p)
       if (plan?.layout_version !== 7 || !plan.batch_id) return
-      Object.assign(batch(plan.batch_id), {
+      const b = batch(plan.batch_id)
+      Object.assign(b, {
         plan,
         name: base(p).split('/').at(-2),
         index: (await read(files.get(base(p) + 'batch.jsonl'), issues, 'batch.jsonl')) || [],
       })
+      const root = files.get(p).root
+      if (!root) return
+      b.indexOnly = true
+      for (const rec of new Map(b.index.map((x) => [x.case_id, x])).values()) {
+        if (rec.batch_id !== b.id || rec.layout_version !== 7 || !safeName(rec.case_id) ||
+            !safeName(rec.run_id) || !safeName(rec.harness) ||
+            rec.reference !== rec.case_id + '/' + rec.run_id) continue
+        runs.set(b.id + '/' + rec.run_id, {
+          ...rec, root, path: base(p) + rec.reference, files: new Map(),
+          issues: [], reports: [], invalid: 0, checked: null, directory: null,
+        })
+      }
     },
   )
   let n = 0
@@ -1005,38 +1138,17 @@ async function indexFiles(files, progress) {
     if (name === 'report.json') {
       if (raw.schema_version !== 1 || raw.evaluation_id !== path.split('/').at(-2)) return
       const source = await read(map.get('source.json'), issues, path + 'source.json')
-      scores.push({ raw, source, map })
+      scores.push({ raw, source, path })
       return
     }
     if (raw.layout_version !== 7 || !raw.run_id) return
-    const r = { ...raw, files: map, issues: [], reports: [], invalid: 0 }
-    const evaluation = await from(r, 'workload/evaluation-input.json')
-    r.requires_llm_judge ??= evaluation?.judge
-    r.blocked = evaluation?.error
-    const manifest = await from(r, 'manifest.json')
-    if (!manifest || manifest.run_id !== r.run_id || manifest.batch_id !== r.batch_id)
-      r.issues.push('清单缺失或身份不符')
-    for (const f of manifest?.files || []) if (!map.has(f)) r.issues.push('缺少 ' + f)
-    try {
-      attachLifecycle(r, await from(r, 'observer/lifecycle.json'))
-      summarizeServer(r, (await from(r, 'remote/system.jsonl')) || [])
-      summarize(
-        r,
-        (await from(r, 'observer/meter.json')) || {},
-        (await resources(r, 'seconds')) || [],
-        await from(r, 'requests.jsonl'),
-        await from(r, 'tools.jsonl'),
-        await from(r, 'remote/network.jsonl'),
-        (await resources(r, 'light')) || [],
-      )
-    } catch {
-      r.issues.push('指标格式异常')
-    }
+    const r = { ...raw, path: path.slice(0, -1), files: map, issues: [], reports: [], invalid: 0,
+      root: null, directory: map.get(name).directory, dirs: new Map() }
     runs.set(r.batch_id + '/' + r.run_id, r)
     if (++n % 10 === 0) progress('已读取 ' + n + ' 条运行…')
   })
   for (const r of runs.values()) batch(r.batch_id).rows.push(r)
-  for (const { raw, source, map } of scores) {
+  for (const { raw, source, path } of scores) {
     const b = batches.get(raw.batch_id)
     if (!b) continue
     if (raw.scope === 'batch') {
@@ -1065,7 +1177,8 @@ async function indexFiles(files, progress) {
       continue
     }
     r.reports.push(raw)
-    for (const [k, v] of map) r.files.set('scores/' + raw.evaluation_id + '/' + k, v)
+    r.scorePaths ??= []
+    r.scorePaths.push(path)
   }
   for (const b of batches.values()) {
     const rows = b.rows,
@@ -1096,8 +1209,20 @@ async function indexFiles(files, progress) {
           files: new Map(),
         }
       })
-      b.unused = rows.length - b.rows.filter((r) => r.run_id).length
+      b.unused = b.indexOnly ? null : rows.length - b.rows.filter((r) => r.run_id).length
     } else rows.sort((a, b) => a.case_id.localeCompare(b.case_id))
+    // Appending scores keeps the original selection. Reuse only completed
+    // summaries for the same ordered active runs, never old score decisions.
+    const old = previous.find((item) => item.id === b.id && item.coreReady)
+    if (old && old.rows.length === b.rows.length &&
+        b.rows.every((r, i) => sameSource(r, old.rows[i]))) {
+      b.coreReady = true
+      b.sampleReady = old.sampleReady
+      b.extraReady = old.extraReady
+      b.rows = b.rows.map((r, i) => ({
+        ...old.rows[i], reports: r.reports, scorePaths: r.scorePaths, invalid: r.invalid,
+      }))
+    }
     b.rows.forEach((r, i) => {
       r.id = i
       r.reports.sort(
@@ -1546,7 +1671,6 @@ let batches = [],
   serial = 0,
   detailData,
   expanded = [],
-  rawFiles = [],
   compareData = new Map(),
   backY = 0
 const initial = () => ({
@@ -1569,7 +1693,7 @@ const initial = () => ({
   lifeView: 'process',
   side: 'edge',
 })
-const hs = () => uniq(batch.rows.map((r) => r.harness)),
+const hs = () => batch.harnesses ??= uniq(batch.rows.map((r) => r.harness)),
   color = (h) => colors[hs().indexOf(h) % colors.length]
 const dot = (h) => '<span class="dot" style="background:' + color(h) + '"></span>' + esc(h)
 const good = (r) => r.execution_status === 'completed',
@@ -1686,6 +1810,46 @@ function scoreFilters(scoreScope) {
     '</span></div>'
   )
 }
+function metricStatus() {
+  if (batch.demo || (batch.extraReady && batch.sampleReady)) return ''
+  const actions = batch.coreReady && !batch.loading
+    ? (batch.sampleReady ? '' : btn('加载采样、生命周期与工具', 'metrics', 'sample')) +
+      (batch.extraReady ? '' : btn('加载全批模型与 B 端统计', 'metrics', 'extra'))
+    : ''
+  return '<div class="row hint"><span id="metricStatus" role="status">' +
+    (batch.loading || (actions ? '基础指标已就绪。其余统计按需读取。' :
+      '正在核对活动运行并读取基础指标…')) + '</span>' + actions + '</div>'
+}
+async function refreshMetrics(b, group = 'core') {
+  if (b.demo || b.loading || b[group + 'Ready']) return
+  const current = () => batches.includes(b)
+  const label = {
+    core: '正在核对运行并读取耗时、CPU 与峰值内存',
+    sample: '正在读取资源采样、生命周期与工具',
+    extra: '正在读取模型请求与 B 端统计',
+  }[group]
+  b.loading = label + '…'
+  if (group !== 'core') render()
+  try {
+    await loadMetrics(b, group, (done, total) => {
+      if (done % 10 && done !== total) return
+      b.loading = label + '　' + done + ' / ' + total
+      if (batch === b && $('#metricStatus')) $('#metricStatus').textContent = b.loading
+    }, current)
+    b[group + 'Ready'] = true
+  } finally {
+    b.loading = ''
+    if (batch === b && state.run == null && $('#loading').hidden) {
+      const input = document.activeElement
+      const pos = input?.id === 'query' ? input.selectionStart : null
+      render()
+      if (pos != null && $('#query')) {
+        $('#query').focus({ preventScroll: true })
+        $('#query').setSelectionRange(pos, pos)
+      }
+    }
+  }
+}
 function pageHeader(scoreScope) {
   const s = state,
     p = batch.plan,
@@ -1707,7 +1871,7 @@ function pageHeader(scoreScope) {
       batches.map((b, i) => [i, b.name]),
       batches.indexOf(batch),
     ) +
-    '</div></div>'
+    '</div></div>' + metricStatus()
   if ([2, 4].includes(s.page)) return title
   return (
     title +
@@ -1786,10 +1950,12 @@ function overview() {
       '内存' + peakLabel,
       fmt(stats(values(peakKey), 'max')),
       'MiB',
-      '平均内存　' + mean('mem') + ' MiB',
+      batch.demo || batch.sampleReady ? '平均内存　' + mean('mem') + ' MiB' : '平均内存需加载采样',
       'mem',
     ],
-    [
+    !batch.demo && !batch.extraReady
+      ? ['采样点', total('samples'), '个', '漏采 ' + total('missed') + '　丢弃 ' + total('dropped'), 'box']
+      : [
       '模型请求',
       total('requests'),
       '次',
@@ -1930,7 +2096,7 @@ function overview() {
   )
   const groups = Object.groupBy(rows, (r) => r.harness)
   const names = Object.keys(groups)
-  const interactions = panel(
+  const interactions = !batch.demo && !batch.sampleReady && !batch.extraReady ? '' : panel(
     '每次运行的平均交互次数',
     chart(
       {
@@ -1957,7 +2123,7 @@ function overview() {
   return (
     cards +
     pair(bar, distribution) +
-    pair(interactions, scores) +
+    (interactions ? pair(interactions, scores) : scores) +
     hint(
       '统计包含筛选范围内有记录的失败项，缺失值不参与计算。点击条形可筛选分组。' +
         (peakKey === 'sampled' ? ' 内存卡片和散点图使用单题采样峰值，可能漏掉采样间隔内的尖峰。' : '') +
@@ -2135,7 +2301,7 @@ function info() {
     ) +
     panel(
       '读取诊断',
-      hint('这里显示文件读取、清单和来源检查结果。正式归档复核与测量资格请以 edge-report 为准。') +
+      hint('这里只显示已读取的文件和来源检查结果。未逐项检查原始文件和历史尝试，正式归档复核与测量资格请以 edge-report 为准。') +
         pre(
           [
             ...warnings,
@@ -2198,7 +2364,7 @@ function render() {
     return
   }
   const content = [
-    () => overview() + list() + matrix(),
+    () => batch.demo || batch.coreReady ? overview() + list() + matrix() : list(),
     () => list(),
     comparison,
     scoring,
@@ -2210,6 +2376,7 @@ function render() {
 function change(key, v) {
   if (key === 'batch') {
     batch = batches[+v]
+    refreshMetrics(batch)
     state = initial()
     activeProcess = null
     compareData.clear()
@@ -2234,7 +2401,9 @@ async function loadArchive(entries, append) {
     for (const [path, f] of entries)
       if ((/\.jsonl?$/.test(path) || framePath.test(path)) && !path.split('/').some((s) => s.startsWith('.')))
         next.set(path, f)
-    const result = await indexFiles(next, busy)
+    const scoresOnly = append && !entries.some(([path]) =>
+      /\/(plan|result)\.json$/.test(path) && !path.endsWith('/native/result.json'))
+    const result = await indexFiles(next, busy, scoresOnly ? batches : [])
     if (!result.batches.length)
       throw Error('没有找到 v7 计划或运行。请选择包含 plan.json 的批次，或运行和 scores 的共同父目录。')
     const id = append ? batch?.id : null
@@ -2248,14 +2417,60 @@ async function loadArchive(entries, append) {
     detailData = null
     render()
     scrollTo(0, 0)
+    refreshMetrics(batch)
   } catch (e) {
     modal('无法打开目录', pre(e.message))
   } finally {
     busy('')
   }
 }
+// Stop at batch roots. Nested case folders and their files are never enumerated.
+async function collectDirectories(roots, items) {
+  let queue = roots.map((dir) => [dir, dir.name + '/'])
+  while (queue.length) {
+    const next = []
+    await pool(queue, async ([dir, path]) => {
+      const plan = await child(dir, 'plan.json')
+      if (plan) {
+        items.push([path + 'plan.json', { root: dir, text: () => plan.text() }])
+        const index = await child(dir, 'batch.jsonl')
+        if (index) items.push([path + 'batch.jsonl', index])
+        return
+      }
+      const children = []
+      for await (const entry of dir.values()) {
+        if (safeName(entry.name)) children.push(entry)
+      }
+      const names = new Set(children.map((entry) => entry.name))
+      if (names.has('report.json') || (names.has('result.json') && dir.name !== 'native')) {
+        const keys = names.has('report.json') ? ['report.json', 'source.json'] : ['result.json']
+        for (const name of keys) {
+          const file = await child(dir, name)
+          if (file) items.push([path + name, { directory: dir, text: () => file.text() }])
+        }
+        return
+      }
+      for (const entry of children)
+        if (entry.kind === 'directory') next.push([entry, path + entry.name + '/'])
+    })
+    queue = next
+  }
+}
+async function openDirectories(roots, append) {
+  busy('正在定位批次与评分…')
+  try {
+    const items = []
+    await collectDirectories(roots, items)
+    await loadArchive(items, append)
+  } catch (e) {
+    modal('目录读取失败', pre(e.message))
+  } finally {
+    busy('')
+  }
+}
 async function walk(entry, items) {
   if (entry.isFile) {
+    if (!/\.jsonl?$/.test(entry.name) && !framePath.test(entry.fullPath)) return
     const file = await new Promise((y, n) => entry.file(y, n))
     items.push([entry.fullPath.slice(1), file])
     return
@@ -2264,7 +2479,7 @@ async function walk(entry, items) {
   for (;;) {
     const list = await new Promise((y, n) => reader.readEntries(y, n))
     if (!list.length) return
-    for (const e of list) await walk(e, items)
+    for (const e of list) if (!e.name.startsWith('.')) await walk(e, items)
   }
 }
 function start() {
@@ -2272,7 +2487,7 @@ function start() {
   $('#help').onclick = () =>
     modal(
       '使用指南',
-      `<h3>01　打开本地数据</h3><p>选择批次与 scores 的共同父目录，或先打开批次，再追加评分目录。支持直接拖入多个目录。打开目录会替换当前工作区。所有数据只在本页读取。</p>
+      `<h3>01　打开本地数据</h3><p>大批次建议直接选择含 plan.json 的批次，按需追加 scores。耗时、CPU 与峰值内存在后台读取，采样、工具、模型与 B 端统计可手动加载。支持直接拖入多个目录。打开目录会替换当前工作区。所有数据只在本页读取。</p>
  <h3>02　从总体到单题</h3><p>按 / 搜索，点击对比条形筛选，点击散点或表格行打开运行。勾选多条运行后进入对比。详情中可用 ← → 切换，Esc 返回。拖动图表底部滑块缩放，双击重置。</p>
  <h3>03　查看得分</h3><p>绿色为 1 分，红色为 0 分，橙色为其他分数，灰色表示无数值得分。点击顶部分数筛选，再次点击取消。矩阵单条显示得分，多条显示各颜色的记录数。点击得分查看评分依据，点击记录数打开对应列表。各任务计分规则可能不同。</p>
  <h3>04　理解数据</h3><p>每次只汇总一个批次。缺失显示 —，有效零值保留。平均内存按有效覆盖时长加权，CPU 核数由 CPU 时间除以运行耗时得到。时间曲线以各端本地时钟为准。模型首内容包含正文或工具增量。固定 SSE 只用于链路验证。</p>` +
@@ -2281,9 +2496,15 @@ function start() {
   $('#close').onclick = () => dialog.close()
   let append = false
   for (const id of ['open', 'add'])
-    $('#' + id).onclick = () => {
+    $('#' + id).onclick = async () => {
       append = id === 'add'
-      $('#picker').click()
+      if (!window.showDirectoryPicker) return $('#picker').click()
+      try {
+        const dir = await window.showDirectoryPicker({ mode: 'read' })
+        await openDirectories([dir], append)
+      } catch (e) {
+        if (e.name !== 'AbortError') $('#picker').click()
+      }
     }
   $('#picker').onchange = (e) => {
     loadArchive(
@@ -2299,7 +2520,13 @@ function start() {
     busy('正在扫描目录…')
     const items = []
     try {
-      for (const entry of [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean))
+      const dropped = [...e.dataTransfer.items].filter((i) => i.kind === 'file')
+      const handles = dropped.map((i) => i.getAsFileSystemHandle?.())
+      const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean)
+      const roots = await Promise.all(handles).catch(() => [])
+      if (roots.length && roots.every((root) => root?.kind === 'directory'))
+        return await openDirectories(roots, false)
+      for (const entry of entries)
         await walk(entry, items)
       await loadArchive(items, false)
     } catch (e) {
@@ -2347,6 +2574,9 @@ function start() {
         dialog.close()
         demo()
         break
+      case 'metrics':
+        refreshMetrics(batch, v)
+        break
       case 'run':
         run(+v)
         break
@@ -2358,10 +2588,8 @@ function start() {
         change('lifeView', v)
         break
       case 'serverTimeline':
-        state.tab = 9
         state.side = 'server'
-        render()
-        scrollTo(0, 0)
+        run(state.run, 9)
         break
       case 'side':
         change('side', v)
@@ -2404,9 +2632,7 @@ function start() {
         back()
         break
       case 'tab':
-        state.tab = +v
-        render()
-        scrollTo(0, 0)
+        run(state.run, +v)
         break
       case 'remove':
         state.chosen.delete(+v)
@@ -2427,9 +2653,6 @@ function start() {
         break
       case 'dismiss':
         preview.close()
-        break
-      case 'file':
-        showFile(+v)
         break
       case 'event':
         modal(...expanded[+v])
@@ -2544,9 +2767,17 @@ function filmstrip() {
     '<div class="frames">' + observations.map(thumbnail).join('') + '</div>')
 }
 
-function previewFile(name) {
-  gallery = rawFiles.filter(([path]) => framePath.test(path)).map(([source]) => ({ source, title: source }))
-  previewFrame(gallery.findIndex((f) => f.source === name))
+async function loadFrames(r) {
+  const sources = uniq([...observations, ...requestFrames].map((x) => x.source))
+    .filter((s) => /^media\/frame_[0-9]{6}\.png$/.test(s) && !r.files.has(s))
+  await pool(sources, async (source) => {
+    try {
+      const file = await runFile(r, source)
+      if (file) r.files.set(source, file)
+    } catch {
+      r.issues.push(source + ' 无法访问')
+    }
+  })
 }
 
 function previewFrame(index) {
@@ -2570,7 +2801,7 @@ const detailTabs = [
   'A/B 整机',
   '采集质量',
   '任务与评分',
-  '原始文件',
+  '归档路径',
   '联动时间线',
   '进程时间线',
 ]
@@ -2578,19 +2809,46 @@ const fold = (t, x) => '<details><summary>' + esc(t) + '</summary>' + pre(x) + '
 function eventLink(t, body, label = '详情') {
   return btn(esc(label), 'event', expanded.push([t, body]) - 1, 'link')
 }
-const fileNames = [
-  'observer/meter.json',
-  'requests.jsonl',
-  'tools.jsonl',
-  'remote/network.jsonl',
-  'system.jsonl',
-  'remote/system.jsonl',
-  'workload/task.json',
-  'workload/episode.json',
-  'environment.json',
-  'workload/requests.jsonl',
-  'workload/evaluation-input.json',
+const detailFiles = {
+  m: 'observer/meter.json', q: 'requests.jsonl', t: 'tools.jsonl', n: 'remote/network.jsonl',
+  a: 'system.jsonl', b: 'remote/system.jsonl', task: 'workload/task.json', ep: 'workload/episode.json',
+  env: 'environment.json', user: 'workload/requests.jsonl', evaluation: 'workload/evaluation-input.json',
+  life: 'observer/lifecycle.json',
+}
+// Keep only the active run's parsed data. Reuse shared inputs when switching tabs.
+const tabInputs = [
+  'm q t n b task ep env fast sec life', 'm fast slow sec q', 'm slow',
+  'q user', 'q t n links ep task', 'a b env q t', 'm fast slow',
+  'task ep evaluation', '', 'm q t a b env fast slow', 'life fast slow q',
 ]
+async function loadDetail(r, tab, cache) {
+  const inputs = tabInputs[tab].split(' ').filter(Boolean)
+  await Promise.all(inputs.map(async (key) => {
+    if (Object.hasOwn(cache, key)) return
+    const name = detailFiles[key] || 'instances/' + r.harness + '/' + ({
+      links: 'trace/links.jsonl', fast: 'resources/light.jsonl',
+      slow: 'resources/processes.jsonl', sec: 'resources/seconds.jsonl',
+    })[key]
+    cache[key] = await from(r, name)
+  }))
+  const d = { cache }
+  for (const key of ['m', 'task', 'ep', 'env']) d[key] = cache[key] || {}
+  for (const key of ['q', 't', 'n', 'a', 'b', 'user', 'fast', 'slow', 'sec', 'links']) d[key] = cache[key] || []
+  d.evaluation = cache.evaluation
+  const values = { lifecycle_mode: r.lifecycle_mode, run_id: r.run_id,
+    process_id: r.process_id, sequence: r.sequence, issues: r.issues }
+  if (cache.m) summarize(values, d.m, d.sec, cache.q, cache.t, cache.n, d.fast)
+  else if (cache.q || cache.n) summarizeCalls(values, cache.q, cache.n)
+  if (cache.t) {
+    values.tools = d.t.length
+    values.feedback = d.t.filter((x) => x.feedback_request).length
+  }
+  if (cache.b) summarizeServer(values, d.b)
+  if (cache.life && !r.life) attachLifecycle(values, cache.life)
+  if (tab === 10) Object.assign(values, memoryWindow(d.fast))
+  d.metrics = values
+  return d
+}
 let returnScroll = []
 async function run(id, tab) {
   if (state.run == null) {
@@ -2604,34 +2862,20 @@ async function run(id, tab) {
   const tick = ++serial
   busy('正在读取运行明细…')
   try {
-    const [m, q, t, n, a, b, task, ep, env, user, evaluation, fast, slow, sec, links] = await Promise.all([
-      ...fileNames.map((k) => from(r, k)),
-      ...['light', 'processes', 'seconds'].map((k) => resources(r, k)),
-      from(r, 'instances/' + r.harness + '/trace/links.jsonl'),
-    ])
+    const cache = state.run === id ? detailData.cache : {}
+    const valid = await verifyRun(r)
+    const d = await loadDetail(r, valid ? state.tab : 8, cache)
     if (tick !== serial) return
-    r.issues = uniq(r.issues)
-    detailData = {
-      m: m || {},
-      q: q || [],
-      t: t || [],
-      n: n || [],
-      a: a || [],
-      b: b || [],
-      task: task || {},
-      ep: ep || {},
-      env: env || {},
-      user: user || [],
-      evaluation,
-      fast: fast || [],
-      slow: slow || [],
-      sec: sec || [],
-      links: links || [],
-    }
-    indexFrames(detailData)
+    r.issues = d.metrics.issues = uniq(r.issues)
+    detailData = d
+    indexFrames(d)
+    if (r.directory) await loadFrames(r)
+    if (tick !== serial) return
     state.run = id
     render()
     scrollTo(0, 0)
+  } catch (e) {
+    modal('运行明细读取失败', pre(e.message))
   } finally {
     busy('')
   }
@@ -2709,10 +2953,10 @@ function drawDetail() {
   let body = ''
   try {
     body = r.run_id
-      ? pages[state.tab](r, d)
+      ? pages[state.tab]({ ...r, ...d.metrics }, d)
       : empty(r.issues.length ? esc(r.issues.join(' · ')) : '该计划项没有活动运行')
   } catch (e) {
-    body = panel('部分字段无法解析', pre(e.message) + btn('检查原始文件', 'tab', 8))
+    body = panel('部分字段无法解析', pre(e.message) + btn('查看归档路径', 'tab', 8))
   }
   mount(head + (r.issues.length ? hint('⚠ ' + esc(r.issues.slice(0, 3).join(' · '))) : '') + body)
   if ($('#timeline-readout')) bindTimeline(charts[0])
@@ -3519,50 +3763,10 @@ function taskScore(r, d) {
   )
 }
 function raw(r) {
-  rawFiles = [...r.files].sort(([a], [b]) => a.localeCompare(b))
-  return panel(
-    '运行与评分文件',
-    table(
-      ['名称', '大小', '格式'],
-      rawFiles.map(([k, f], i) =>
-        tr([btn(esc(k), 'file', i, 'link'), bytes(f.size), esc(k.split('.').at(-1))]),
-      ),
-    ),
-  )
-}
-async function showFile(i) {
-  const [name, file] = rawFiles[i]
-  if (framePath.test(name)) return previewFile(name)
-  try {
-    modal(name, '<div id="rawNav" class="row"></div><div id="rawText">正在读取…</div>')
-    const target = $('#rawText')
-    const text = await file.text(),
-      lines = text.trimEnd().split('\n')
-    if (!dialog.open || target !== $('#rawText')) return
-    if (!name.endsWith('.jsonl')) {
-      $('#rawText').innerHTML = pre(text)
-      return
-    }
-    let current = 0
-    const view = (pos) => {
-      current = Math.min(lines.length - 1, Math.max(0, pos || 0))
-      $('#rawNav').innerHTML =
-        '<button>上一行</button><input aria-label="行号" type="number" min="1" max="' +
-        lines.length +
-        '" value="' +
-        (current + 1) +
-        '"> / ' +
-        lines.length +
-        '<button>下一行</button>'
-      $('#rawText').innerHTML = pre(lines[current])
-      $('#rawNav button').onclick = () => view(current - 1)
-      $('#rawNav button:last-child').onclick = () => view(current + 1)
-      $('#rawNav input').onchange = (e) => view(+e.target.value - 1)
-    }
-    view(0)
-  } catch (e) {
-    modal('文件无法读取', pre(e.message))
-  }
+  return panel('归档路径',
+    hint('路径相对于所选目录的上一级。可复制到文件管理器中定位，查看器不展开原始文件。') +
+    kv({ 运行目录: r.path || r.reference || '演示数据' }) +
+    (r.scorePaths?.length ? '<h3>评分目录</h3>' + pre(r.scorePaths.join('\n')) : ''))
 }
 function comparison() {
   const rows = [...state.chosen].map((id) => batch.rows[id])
@@ -3576,7 +3780,7 @@ function comparison() {
     const tick = serial,
       cache = compareData
     pool(pending, async (r) => {
-      const a = (await resources(r, 'light')) || []
+      const a = (await verifyRun(r) && await resources(r, 'light')) || []
       if (tick === serial) cache.set(r.id, a)
     }).then(() => {
       if (tick === serial) render()
@@ -4026,15 +4230,22 @@ function compactSeries(light, slow) {
     ]),
   }
 }
-async function loadProcess(cache, rows) {
+async function loadProcess(cache, rows, selected, detailData) {
   try {
     await pool(rows, async (r) => {
-      if (cache !== activeProcess) return
-      const [fast, slow, between, detail] = await Promise.all(
-        ['light', 'processes', 'between-sessions', 'between-sessions-detail'].map((k) => resources(r, k)),
-      )
+      if (cache !== activeProcess || !await verifyRun(r)) return
+      const [fast, slow, between, detail, life] = await Promise.all([
+        r === selected ? detailData.fast : resources(r, 'light'),
+        r === selected ? detailData.slow : resources(r, 'processes'),
+        resources(r, 'between-sessions'), resources(r, 'between-sessions-detail'),
+        r.life || from(r, 'observer/lifecycle.json'),
+      ])
+      const metrics = { run_id: r.run_id, sequence: r.sequence, process_id: r.process_id,
+        issues: r.issues, ...memoryWindow(fast || []) }
+      attachLifecycle(metrics, life)
+      cache.metrics.set(r.id, metrics)
       cache.data.set(
-        r,
+        r.id,
         compactSeries([...(between || []), ...(fast || [])], [...(detail || []), ...(slow || [])]),
       )
     })
@@ -4046,20 +4257,22 @@ async function loadProcess(cache, rows) {
     activeProcess === cache &&
     $('#loading').hidden &&
     state.tab === 10 &&
-    rows.includes(batch.rows[state.run])
+    rows.some((r) => r.id === state.run)
   )
     render()
 }
 function processDetail(r, d) {
-  const all = processGroups(batch.rows),
-    rows = all.find((g) => g.includes(r))
+  const all = processGroups(batch.rows.map((row) => row.id === r.id ? r : row)),
+    group = all.find((g) => g.includes(r))
   const full = state.lifeView === 'process',
     relative = state.lifeView === 'delta'
-  if (full && activeProcess?.first !== rows[0]) {
-    activeProcess = { first: rows[0], data: new Map() }
-    loadProcess(activeProcess, rows)
+  if (full && activeProcess?.first !== group[0].id) {
+    activeProcess = { first: group[0].id, data: new Map(), metrics: new Map() }
+    loadProcess(activeProcess, group, r, d)
   }
-  const cache = full ? activeProcess : { ready: true, data: new Map([[r, compactSeries(d.fast, d.slow)]]) }
+  const cache = full ? activeProcess : { ready: true, data: new Map([[r.id, compactSeries(d.fast, d.slow)]]) }
+  const rows = full && cache.ready
+    ? group.map((row) => row === r ? r : { ...row, ...cache.metrics.get(row.id) }) : group
   const segments = processParts(rows)
   const resident = r.lifecycle_mode === 'resident'
   const selected = full ? rows : [r]
@@ -4214,7 +4427,8 @@ function lifeChart(segments, data, focus, full, relative) {
     const fast = [],
       detail = []
     for (const r of group) {
-      const samples = data.get(r)
+      const samples = data.get(r.id)
+      if (!samples) continue
       for (const p of samples.fast) fast.push(p)
       for (const p of samples.detail) detail.push(p)
       for (const p of phaseRows(r)) {

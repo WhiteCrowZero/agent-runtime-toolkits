@@ -1,0 +1,14 @@
+[Unit]
+Description=Notify the Windows VMnet8 host once after the clone gets its static address
+ConditionHost=agent-runtime-2
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=user
+ExecStart=-/usr/bin/ping -I 192.168.136.121 -c 2 -W 2 192.168.136.1
+TimeoutStartSec=8
+
+[Install]
+WantedBy=multi-user.target

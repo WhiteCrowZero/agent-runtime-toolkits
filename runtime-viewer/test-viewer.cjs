@@ -57,6 +57,12 @@ async function test() {
   const [row, missing] = batches[0].rows
   assert.equal(batches[0].unused, 1)
   assert.equal(missing.execution_status, 'missing')
+  assert.equal(row.wall, undefined)
+  const load = (group) => context.loadMetrics(batches[0], group, () => {}, () => true)
+  await load('core')
+  await load('sample')
+  assert.equal(row.requests, undefined)
+  await load('extra')
   assert.equal(row.cores, 0.25)
   assert.equal(row.mem, 1)
   assert.equal(row.peak, null)
@@ -83,6 +89,50 @@ async function test() {
   assert.equal(row.selected.evaluation_id, 'two')
   assert.equal(row.value, 0)
   assert.equal(stats([0, null, 2]), 1)
+
+  // The fast path must stop at the batch root, even for a directory with
+  // previous attempts, and must not read request bodies for the overview.
+  const opened = []
+  const dir = (path) => ({
+    name: path.split('/').at(-2),
+    async getDirectoryHandle(name) { return dir(path + name + '/') },
+    async getFileHandle(name) {
+      const file = files.get(path + name)
+      if (!file) throw Object.assign(Error(), { name: 'NotFoundError' })
+      return { getFile: async () => {
+        opened.push(path + name)
+        return file
+      } }
+    },
+    values() { throw Error('unexpected directory scan') },
+  })
+  const items = []
+  await ui.collectDirectories([dir('batch/')], items)
+  const fast = new Map(items)
+  const indexed = await indexFiles(fast)
+  const b = indexed.batches[0]
+  assert.deepEqual(opened, ['batch/plan.json', 'batch/batch.jsonl'])
+  assert.equal(b.rows[0].run_id, 'a')
+  await context.loadMetrics(b, 'core', () => {}, () => true)
+  assert.equal(b.rows[0].cores, 0.25)
+  assert.deepEqual(opened.slice(2), ['batch/case/a/result.json', 'batch/case/a/observer/meter.json'])
+  b.coreReady = true
+  for (const [path, file] of files) if (path.startsWith('scores/')) fast.set(path, file)
+  const appended = (await indexFiles(fast, () => {}, [b])).batches[0]
+  assert.equal(appended.coreReady, true)
+  assert.equal(appended.rows[0].cores, 0.25)
+  assert.equal(appended.rows[0].reports.length, 3)
+  const cache = {}
+  await ui.loadDetail(b.rows[0], 8, cache)
+  assert.equal(opened.length, 4)
+  await ui.loadDetail(b.rows[0], 3, cache)
+  await ui.loadDetail(b.rows[0], 3, cache)
+  assert.deepEqual(opened.slice(4), ['batch/case/a/requests.jsonl'])
+  write('batch/case/a/result.json', { ...r, seed: 99 })
+  const stale = (await indexFiles(fast)).batches[0].rows[0]
+  assert.equal(await context.verifyRun(stale), false)
+  assert.equal(stale.execution_status, 'unavailable')
+  assert.equal(stale.reports.length, 0)
   console.log('v7 data checks passed')
 }
 test()

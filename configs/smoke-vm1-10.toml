@@ -1,49 +1,58 @@
+# A1 · 4 SimuHome + 3 τ² Telecom Solo + 3 ALFWorld Visual. Pi: 10 cases. All harnesses: 60.
 [experiment]
 comparison_file = "configs/controlled.toml"
 mode = "benchmark"
 trials = 1
 seed = 42
-# 总共vm_host（虚拟机与wsl）、local_http（本机同一环境）、physical_remote（独立物理机环境）三种模式
 deployment = "vm_host"
 control_url = "http://192.168.136.1:18400"
 allow_http = true
-# 实验控制服务的认证密钥文件（和模型key不同）
 control_key_file = ".runtime/remote-v6.key"
-harnesses = "all"
+harnesses = ["zeroclaw", "picoclaw", "pi", "openhands", "dsh", "oh-my-pi"]
 workloads = ["simuhome", "tau2-bench", "alfworld-visual"]
-model = "fixture"
+model = "real"
 order = "serial"
 
-# 模拟模型配置
 [models.fixture]
 mode = "fixed_sse"
 vision = true
 gateway_url = "http://192.168.136.1:18500/v1"
 fixture_url = "http://192.168.136.1:18501/v1"
 
+[models.real]
+mode = "live"
+vision = true
+gateway_url = "http://192.168.136.1:18500/v1"
+protocol_env = "MODEL_PROTOCOL"
+name_env = "MODEL_NAME"
+base_url_env = "MODEL_BASE_URL"
+key_selector_env = "MODEL_API_KEY_ENV"
+
 [workloads.simuhome]
 task_set = "snapshot"
 evaluation = "native"
 base_url = "http://192.168.136.1:18101"
 tasks = [
-    "qt3_feasible_seed_1",
-    "qt2_feasible_seed_1",
+    "qt4-2_feasible_seed_22",
+    "qt2_feasible_seed_2",
 ]
+
 [workloads.tau2-bench]
 task_set = "telecom_solo_base"
 evaluation = "native"
 base_url = "http://192.168.136.1:18102"
 tasks = [
-    "telecom/[mobile_data_issue]airplane_mode_on|user_abroad_roaming_enabled_off[PERSONA:None]",
-    "telecom/[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_both_permissions|data_mode_off|data_usage_exceeded|unseat_sim_card|user_abroad_roaming_disabled_off[PERSONA:Hard]",
+    "telecom/[mms_issue]airplane_mode_on|bad_network_preference|break_apn_mms_setting|data_usage_exceeded[PERSONA:Hard]",
+    "telecom/[mms_issue]bad_network_preference|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:None]",
 ]
+
 [workloads.alfworld-visual]
 task_set = "visual_eval"
 evaluation = "native"
 base_url = "http://192.168.136.1:18103"
 tasks = [
-    "valid_seen/look_at_obj_in_light-AlarmClock-None-DeskLamp-323/trial_T20190909_044715_250790",
-    "valid_unseen/pick_and_place_simple-BaseballBat-None-Bed-308/trial_T20190906_185459_653538",
+    "valid_unseen/pick_cool_then_place_in_recep-Lettuce-None-CounterTop-10/trial_T20190909_123133_763972",
+    "valid_seen/pick_and_place_simple-Bowl-None-CoffeeTable-201/trial_T20190907_171639_045329",
 ]
 
 [collection]
@@ -67,7 +76,7 @@ spool = "runs/spool"
 [deployment.server]
 workload_root = "../workloads"
 shader_cache = ".runtime/mesa"
-output_root = "runs/server-smoke-batch"
+output_root = "runs/smoke-vm1"
 bind_address = "127.0.0.1"
 control_port = 17400
 model_port = 17500

@@ -7,7 +7,7 @@ const detailTabs = [
   'A/B 整机',
   '采集质量',
   '任务与评分',
-  '原始文件',
+  '归档路径',
   '联动时间线',
   '进程时间线',
 ]
@@ -15,19 +15,46 @@ const fold = (t, x) => '<details><summary>' + esc(t) + '</summary>' + pre(x) + '
 function eventLink(t, body, label = '详情') {
   return btn(esc(label), 'event', expanded.push([t, body]) - 1, 'link')
 }
-const fileNames = [
-  'observer/meter.json',
-  'requests.jsonl',
-  'tools.jsonl',
-  'remote/network.jsonl',
-  'system.jsonl',
-  'remote/system.jsonl',
-  'workload/task.json',
-  'workload/episode.json',
-  'environment.json',
-  'workload/requests.jsonl',
-  'workload/evaluation-input.json',
+const detailFiles = {
+  m: 'observer/meter.json', q: 'requests.jsonl', t: 'tools.jsonl', n: 'remote/network.jsonl',
+  a: 'system.jsonl', b: 'remote/system.jsonl', task: 'workload/task.json', ep: 'workload/episode.json',
+  env: 'environment.json', user: 'workload/requests.jsonl', evaluation: 'workload/evaluation-input.json',
+  life: 'observer/lifecycle.json',
+}
+// Keep only the active run's parsed data. Reuse shared inputs when switching tabs.
+const tabInputs = [
+  'm q t n b task ep env fast sec life', 'm fast slow sec q', 'm slow',
+  'q user', 'q t n links ep task', 'a b env q t', 'm fast slow',
+  'task ep evaluation', '', 'm q t a b env fast slow', 'life fast slow q',
 ]
+async function loadDetail(r, tab, cache) {
+  const inputs = tabInputs[tab].split(' ').filter(Boolean)
+  await Promise.all(inputs.map(async (key) => {
+    if (Object.hasOwn(cache, key)) return
+    const name = detailFiles[key] || 'instances/' + r.harness + '/' + ({
+      links: 'trace/links.jsonl', fast: 'resources/light.jsonl',
+      slow: 'resources/processes.jsonl', sec: 'resources/seconds.jsonl',
+    })[key]
+    cache[key] = await from(r, name)
+  }))
+  const d = { cache }
+  for (const key of ['m', 'task', 'ep', 'env']) d[key] = cache[key] || {}
+  for (const key of ['q', 't', 'n', 'a', 'b', 'user', 'fast', 'slow', 'sec', 'links']) d[key] = cache[key] || []
+  d.evaluation = cache.evaluation
+  const values = { lifecycle_mode: r.lifecycle_mode, run_id: r.run_id,
+    process_id: r.process_id, sequence: r.sequence, issues: r.issues }
+  if (cache.m) summarize(values, d.m, d.sec, cache.q, cache.t, cache.n, d.fast)
+  else if (cache.q || cache.n) summarizeCalls(values, cache.q, cache.n)
+  if (cache.t) {
+    values.tools = d.t.length
+    values.feedback = d.t.filter((x) => x.feedback_request).length
+  }
+  if (cache.b) summarizeServer(values, d.b)
+  if (cache.life && !r.life) attachLifecycle(values, cache.life)
+  if (tab === 10) Object.assign(values, memoryWindow(d.fast))
+  d.metrics = values
+  return d
+}
 let returnScroll = []
 async function run(id, tab) {
   if (state.run == null) {
@@ -41,34 +68,20 @@ async function run(id, tab) {
   const tick = ++serial
   busy('正在读取运行明细…')
   try {
-    const [m, q, t, n, a, b, task, ep, env, user, evaluation, fast, slow, sec, links] = await Promise.all([
-      ...fileNames.map((k) => from(r, k)),
-      ...['light', 'processes', 'seconds'].map((k) => resources(r, k)),
-      from(r, 'instances/' + r.harness + '/trace/links.jsonl'),
-    ])
+    const cache = state.run === id ? detailData.cache : {}
+    const valid = await verifyRun(r)
+    const d = await loadDetail(r, valid ? state.tab : 8, cache)
     if (tick !== serial) return
-    r.issues = uniq(r.issues)
-    detailData = {
-      m: m || {},
-      q: q || [],
-      t: t || [],
-      n: n || [],
-      a: a || [],
-      b: b || [],
-      task: task || {},
-      ep: ep || {},
-      env: env || {},
-      user: user || [],
-      evaluation,
-      fast: fast || [],
-      slow: slow || [],
-      sec: sec || [],
-      links: links || [],
-    }
-    indexFrames(detailData)
+    r.issues = d.metrics.issues = uniq(r.issues)
+    detailData = d
+    indexFrames(d)
+    if (r.directory) await loadFrames(r)
+    if (tick !== serial) return
     state.run = id
     render()
     scrollTo(0, 0)
+  } catch (e) {
+    modal('运行明细读取失败', pre(e.message))
   } finally {
     busy('')
   }
@@ -146,10 +159,10 @@ function drawDetail() {
   let body = ''
   try {
     body = r.run_id
-      ? pages[state.tab](r, d)
+      ? pages[state.tab]({ ...r, ...d.metrics }, d)
       : empty(r.issues.length ? esc(r.issues.join(' · ')) : '该计划项没有活动运行')
   } catch (e) {
-    body = panel('部分字段无法解析', pre(e.message) + btn('检查原始文件', 'tab', 8))
+    body = panel('部分字段无法解析', pre(e.message) + btn('查看归档路径', 'tab', 8))
   }
   mount(head + (r.issues.length ? hint('⚠ ' + esc(r.issues.slice(0, 3).join(' · '))) : '') + body)
   if ($('#timeline-readout')) bindTimeline(charts[0])
@@ -956,50 +969,10 @@ function taskScore(r, d) {
   )
 }
 function raw(r) {
-  rawFiles = [...r.files].sort(([a], [b]) => a.localeCompare(b))
-  return panel(
-    '运行与评分文件',
-    table(
-      ['名称', '大小', '格式'],
-      rawFiles.map(([k, f], i) =>
-        tr([btn(esc(k), 'file', i, 'link'), bytes(f.size), esc(k.split('.').at(-1))]),
-      ),
-    ),
-  )
-}
-async function showFile(i) {
-  const [name, file] = rawFiles[i]
-  if (framePath.test(name)) return previewFile(name)
-  try {
-    modal(name, '<div id="rawNav" class="row"></div><div id="rawText">正在读取…</div>')
-    const target = $('#rawText')
-    const text = await file.text(),
-      lines = text.trimEnd().split('\n')
-    if (!dialog.open || target !== $('#rawText')) return
-    if (!name.endsWith('.jsonl')) {
-      $('#rawText').innerHTML = pre(text)
-      return
-    }
-    let current = 0
-    const view = (pos) => {
-      current = Math.min(lines.length - 1, Math.max(0, pos || 0))
-      $('#rawNav').innerHTML =
-        '<button>上一行</button><input aria-label="行号" type="number" min="1" max="' +
-        lines.length +
-        '" value="' +
-        (current + 1) +
-        '"> / ' +
-        lines.length +
-        '<button>下一行</button>'
-      $('#rawText').innerHTML = pre(lines[current])
-      $('#rawNav button').onclick = () => view(current - 1)
-      $('#rawNav button:last-child').onclick = () => view(current + 1)
-      $('#rawNav input').onchange = (e) => view(+e.target.value - 1)
-    }
-    view(0)
-  } catch (e) {
-    modal('文件无法读取', pre(e.message))
-  }
+  return panel('归档路径',
+    hint('路径相对于所选目录的上一级。可复制到文件管理器中定位，查看器不展开原始文件。') +
+    kv({ 运行目录: r.path || r.reference || '演示数据' }) +
+    (r.scorePaths?.length ? '<h3>评分目录</h3>' + pre(r.scorePaths.join('\n')) : ''))
 }
 function comparison() {
   const rows = [...state.chosen].map((id) => batch.rows[id])
@@ -1013,7 +986,7 @@ function comparison() {
     const tick = serial,
       cache = compareData
     pool(pending, async (r) => {
-      const a = (await resources(r, 'light')) || []
+      const a = (await verifyRun(r) && await resources(r, 'light')) || []
       if (tick === serial) cache.set(r.id, a)
     }).then(() => {
       if (tick === serial) render()

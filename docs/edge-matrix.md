@@ -2,7 +2,7 @@
 
 ## 选择运行模式
 
-B 端仍按原命令启动。以下命令在 Linux 或 WSL 的 A 端运行，共用同一份固定 SSE 配置。示例只派发一个 Harness 的两道视觉题。
+B 端仍按原命令启动。以下命令在 Linux 或 WSL 的 A 端运行，共用同一份固定 SSE 配置。示例中每个命令只派发一个 Harness 的两道视觉题。
 
 ```bash
 .venv/bin/art edge --config configs/remote.toml --workload alfworld-visual --harness pi --limit 2 --lifecycle resident --output visual-resident
@@ -33,13 +33,13 @@ mkdir -p .runtime
 
 - A 的 `deployment.edge.harness_root` 下准备六个外部项目。检查 `node -v`，本次使用 Node 24。另需 C 编译器、Linux procfs、cgroup v2。具体入口见[接入指南](harness-integration.md)。
 - B 的 `deployment.server.workload_root` 下准备所选的外部项目及各自的 .venv。选择 ALFWorld 时需要已有 Unity 文件、数据和 X11。使用 `xvfb-run -a` 可提供虚拟显示。仅常驻模式下，B 端首次领取视觉任务时启动 Worker 和 Unity，之后保留进程与渲染缓存。每题重新构建 Thor 包装层、专家、控制器及评分状态，按原生轨迹重置场景。初始化或工具发生致命异常、未完成结算时丢弃 Worker。归档的 simulator 记录复用状态、Worker PID 和准备时间。
-- 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["qt3_feasible_seed_1"]`。命令行只能进一步缩小范围。SimuHome 的 `all` 排除 QT4，另用[独立清单](remote-config.md#simuhome-分批运行)显式选择。A 不读取题库。B 按请求枚举所选 Workload。
+- 每个环境显式声明 `task_set`、`evaluation = "native"` 和 `tasks`。任务选择使用 `"all"` 或原生字符串列表，如 `["qt3_feasible_seed_1"]`。命令行只能进一步缩小范围。SimuHome 的 `all` 排除 QT4，另用[独立清单](remote-config.md#选择清单)显式选择。A 不读取题库。B 按请求枚举所选 Workload。
 - `vm_host` 表示 VM 与宿主机。A 拒绝本机、回环和通配地址。`local_http` 供同机独立端口调试。仅受控网络显式开启 `allow_http`。HTTPS 需在 B 前配置 TLS 终止和客户端信任，禁用流缓冲及路径日志。授权路由仅在对应任务有效。
 - 默认 A 请求 systemd 用户委派。也可指定 `ART_CGROUP_PARENT` 为可写的现有委派父组，预先开启 cpu、memory、pids，完整 I/O 需要 io。缺 io 时记录降级。若用户树没有 io，可在管理员授权下使用下文的临时系统服务。WSL 无委派时仅允许 `local_http` 固定模式显式传 `--diagnostic-root-pid` 做功能诊断，v7 此时没有组采样，复核不能通过 `--require-cgroup`。
 
 ### Windows + WSL
 
-同一台电脑同时运行两份独立配置时，见[双 VM 与两个独立 B 的部署和干扰检查](vm-pair.md)。
+[双机混合冒烟与正式启动命令](双机真实采集启动.md)。同一台电脑同时运行两份独立配置时，见[双 VM 与两个独立 B 的部署和干扰检查](vm-pair.md)。
 
 示例在 WSL 监听 127.0.0.1 的 17400、17500、17501、17101～17103，Windows 在 VMnet8 接口以端口加 1000 的方式转发，仅接受指定的 VM。将两端清单里的地址换成实际值。在 Windows 使用 Python 3.11 以上运行以下命令，完成后 Ctrl+C 停止转发。无需更改系统防火墙或 SSH 配置。
 
@@ -49,7 +49,7 @@ python.exe scripts/vm_host_relay.py configs/remote.toml --bind 192.168.136.1 --p
 
 转发脚本持续持有活动连接任务。正常半关闭仍转发反向响应，连接重置会取消另一方向的转发，Ctrl+C 停止监听并清理活动连接。更新脚本后需重启转发进程，建议在批次间进行。
 
-独立 Linux 服务器直接绑定实验网络接口，将清单中的外部地址和监听端口配成一致即可。使用代理时保持原路径和 SSE 字节流。B 请求外部 HTTPS 模型时支持无认证 HTTP CONNECT 代理，遵守 HTTPS_PROXY 和 NO_PROXY。
+独立 Linux 服务器直接绑定实验网络接口，将清单中的外部地址和监听端口配成一致即可。使用代理时保持原路径和 SSE 字节流。模型网关直接连接上游，详见[服务端派发超时](#服务端派发超时)。
 
 ### VM 用户委派缺少 io 时
 
@@ -74,7 +74,7 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 
 ## 受控对比组
 
-仓库内四份实验清单通过 `experiment.comparison_file` 共同读取 [controlled.toml](../configs/controlled.toml)。两端从项目根目录启动，保持清单与公共文件一致。修改后重启 B 的 serve 并使用新 `--output`。旧计划和新计划不能混跑。
+仓库内的实验清单通过 `experiment.comparison_file` 共同读取 [controlled.toml](../configs/controlled.toml)。两端从项目根目录启动，保持清单与公共文件一致。修改后重启 B 的 serve 并使用新 `--output`。旧计划和新计划不能混跑。
 
 - 统一窗口 131072 token，其中预留输出 16384。温度 0、top_p 1、推理强度 high。Gateway 统一 Agent 请求参数。各 Harness 的原生系统提示、推理历史和文本压缩策略保留。
 - 每题最多 999 轮 Agent 决策，ALFWorld 另设 64 轮兜底，原生环境仍在成功或 50 个动作后结束。一次决策可有多个工具调用。重试和 OpenHands 摘要不占决策轮次。
@@ -93,8 +93,8 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 | ALFWorld Visual | `visual_eval` | valid_seen、valid_unseen 视觉筛选。六个 Harness 均已接入视觉输入，需要支持图片的模型、X11 及本地 Unity。当前清单声明 `models.real.vision = true`，换模型时需核对实际能力 |
 
 ```bash
-# B，使用视觉任务时加 xvfb-run -a
-.venv/bin/art serve --config configs/remote.toml
+# B，清单含视觉任务
+xvfb-run -a .venv/bin/art serve --config configs/remote.toml
 # A，完整计划预览会列出缺失和不支持项
 .venv/bin/art edge --config configs/remote.toml --plan-only
 .venv/bin/art edge --config configs/remote.toml --harness pi --workload simuhome --task qt3_feasible_seed_1 --output one
@@ -108,7 +108,7 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 
 ### 单独运行 τ² Telecom Solo
 
-`tau2-bench` 只接受 `telecom_solo_base`。同一清单在两端更新，重启 B 端服务，并使用新批次名。旧对话批次保留原归档，不与 Solo 混跑或用 Solo 重评。以下命令默认走固定 SSE，单题限时 30 分钟。首次试跑一项后可续跑剩余项。
+`tau2-bench` 只接受 `telecom_solo_base`。同一清单在两端更新，重启 B 端服务，并使用新批次名。旧对话批次保留原归档，不与 Solo 混跑或用 Solo 重评。以下命令默认走固定 SSE，单题执行阶段默认限时 900 秒。首次试跑一项后可续跑剩余项。
 
 ```bash
 # B
@@ -128,7 +128,7 @@ echo "+memory +cpu +pids +io" > "$ART_CGROUP_PARENT/cgroup.subtree_control"
 
 B 端在任务测量结束后同步归档文件和目录，再原子发布 `manifest.json`，最后同步批次索引。真实模式续跑时跳过单项损坏的归档并报告失败，避免自动重复调用付费模型。
 
-A、B 两端更新到同一版本。真实和固定模式都默认续跑，未指定 `--output` 时使用配置文件名去掉最后一个扩展名作为批次名。例如 `configs/smoke-real.toml` 对应 `smoke-real`。旧版的时间戳目录和自定义目录需显式指定原名。首次运行自动创建批次。加 `--resume` 会要求原批次存在，可防止输错名字时新建实验。独立重复实验请使用新名字。
+A、B 两端更新到同一版本。真实和固定模式都默认续跑，未指定 `--output` 时使用配置文件名去掉最后一个扩展名作为批次名。例如 `configs/smoke-vm1-10.toml` 对应 `smoke-vm1-10`。旧版的时间戳目录和自定义目录需显式指定原名。首次运行自动创建批次。加 `--resume` 会要求原批次存在，可防止输错名字时新建实验。独立重复实验请使用新名字。
 
 ```bash
 # A 端，B 端按原配置启动 serve。第一次最多派发 100 项

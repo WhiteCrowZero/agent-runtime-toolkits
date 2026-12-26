@@ -202,7 +202,6 @@ let batches = [],
   serial = 0,
   detailData,
   expanded = [],
-  rawFiles = [],
   compareData = new Map(),
   backY = 0
 const initial = () => ({
@@ -225,7 +224,7 @@ const initial = () => ({
   lifeView: 'process',
   side: 'edge',
 })
-const hs = () => uniq(batch.rows.map((r) => r.harness)),
+const hs = () => batch.harnesses ??= uniq(batch.rows.map((r) => r.harness)),
   color = (h) => colors[hs().indexOf(h) % colors.length]
 const dot = (h) => '<span class="dot" style="background:' + color(h) + '"></span>' + esc(h)
 const good = (r) => r.execution_status === 'completed',
@@ -342,6 +341,46 @@ function scoreFilters(scoreScope) {
     '</span></div>'
   )
 }
+function metricStatus() {
+  if (batch.demo || (batch.extraReady && batch.sampleReady)) return ''
+  const actions = batch.coreReady && !batch.loading
+    ? (batch.sampleReady ? '' : btn('加载采样、生命周期与工具', 'metrics', 'sample')) +
+      (batch.extraReady ? '' : btn('加载全批模型与 B 端统计', 'metrics', 'extra'))
+    : ''
+  return '<div class="row hint"><span id="metricStatus" role="status">' +
+    (batch.loading || (actions ? '基础指标已就绪。其余统计按需读取。' :
+      '正在核对活动运行并读取基础指标…')) + '</span>' + actions + '</div>'
+}
+async function refreshMetrics(b, group = 'core') {
+  if (b.demo || b.loading || b[group + 'Ready']) return
+  const current = () => batches.includes(b)
+  const label = {
+    core: '正在核对运行并读取耗时、CPU 与峰值内存',
+    sample: '正在读取资源采样、生命周期与工具',
+    extra: '正在读取模型请求与 B 端统计',
+  }[group]
+  b.loading = label + '…'
+  if (group !== 'core') render()
+  try {
+    await loadMetrics(b, group, (done, total) => {
+      if (done % 10 && done !== total) return
+      b.loading = label + '　' + done + ' / ' + total
+      if (batch === b && $('#metricStatus')) $('#metricStatus').textContent = b.loading
+    }, current)
+    b[group + 'Ready'] = true
+  } finally {
+    b.loading = ''
+    if (batch === b && state.run == null && $('#loading').hidden) {
+      const input = document.activeElement
+      const pos = input?.id === 'query' ? input.selectionStart : null
+      render()
+      if (pos != null && $('#query')) {
+        $('#query').focus({ preventScroll: true })
+        $('#query').setSelectionRange(pos, pos)
+      }
+    }
+  }
+}
 function pageHeader(scoreScope) {
   const s = state,
     p = batch.plan,
@@ -363,7 +402,7 @@ function pageHeader(scoreScope) {
       batches.map((b, i) => [i, b.name]),
       batches.indexOf(batch),
     ) +
-    '</div></div>'
+    '</div></div>' + metricStatus()
   if ([2, 4].includes(s.page)) return title
   return (
     title +
@@ -442,10 +481,12 @@ function overview() {
       '内存' + peakLabel,
       fmt(stats(values(peakKey), 'max')),
       'MiB',
-      '平均内存　' + mean('mem') + ' MiB',
+      batch.demo || batch.sampleReady ? '平均内存　' + mean('mem') + ' MiB' : '平均内存需加载采样',
       'mem',
     ],
-    [
+    !batch.demo && !batch.extraReady
+      ? ['采样点', total('samples'), '个', '漏采 ' + total('missed') + '　丢弃 ' + total('dropped'), 'box']
+      : [
       '模型请求',
       total('requests'),
       '次',
@@ -586,7 +627,7 @@ function overview() {
   )
   const groups = Object.groupBy(rows, (r) => r.harness)
   const names = Object.keys(groups)
-  const interactions = panel(
+  const interactions = !batch.demo && !batch.sampleReady && !batch.extraReady ? '' : panel(
     '每次运行的平均交互次数',
     chart(
       {
@@ -613,7 +654,7 @@ function overview() {
   return (
     cards +
     pair(bar, distribution) +
-    pair(interactions, scores) +
+    (interactions ? pair(interactions, scores) : scores) +
     hint(
       '统计包含筛选范围内有记录的失败项，缺失值不参与计算。点击条形可筛选分组。' +
         (peakKey === 'sampled' ? ' 内存卡片和散点图使用单题采样峰值，可能漏掉采样间隔内的尖峰。' : '') +
@@ -791,7 +832,7 @@ function info() {
     ) +
     panel(
       '读取诊断',
-      hint('这里显示文件读取、清单和来源检查结果。正式归档复核与测量资格请以 edge-report 为准。') +
+      hint('这里只显示已读取的文件和来源检查结果。未逐项检查原始文件和历史尝试，正式归档复核与测量资格请以 edge-report 为准。') +
         pre(
           [
             ...warnings,
@@ -854,7 +895,7 @@ function render() {
     return
   }
   const content = [
-    () => overview() + list() + matrix(),
+    () => batch.demo || batch.coreReady ? overview() + list() + matrix() : list(),
     () => list(),
     comparison,
     scoring,
@@ -866,6 +907,7 @@ function render() {
 function change(key, v) {
   if (key === 'batch') {
     batch = batches[+v]
+    refreshMetrics(batch)
     state = initial()
     activeProcess = null
     compareData.clear()
@@ -890,7 +932,9 @@ async function loadArchive(entries, append) {
     for (const [path, f] of entries)
       if ((/\.jsonl?$/.test(path) || framePath.test(path)) && !path.split('/').some((s) => s.startsWith('.')))
         next.set(path, f)
-    const result = await indexFiles(next, busy)
+    const scoresOnly = append && !entries.some(([path]) =>
+      /\/(plan|result)\.json$/.test(path) && !path.endsWith('/native/result.json'))
+    const result = await indexFiles(next, busy, scoresOnly ? batches : [])
     if (!result.batches.length)
       throw Error('没有找到 v7 计划或运行。请选择包含 plan.json 的批次，或运行和 scores 的共同父目录。')
     const id = append ? batch?.id : null
@@ -904,14 +948,60 @@ async function loadArchive(entries, append) {
     detailData = null
     render()
     scrollTo(0, 0)
+    refreshMetrics(batch)
   } catch (e) {
     modal('无法打开目录', pre(e.message))
   } finally {
     busy('')
   }
 }
+// Stop at batch roots. Nested case folders and their files are never enumerated.
+async function collectDirectories(roots, items) {
+  let queue = roots.map((dir) => [dir, dir.name + '/'])
+  while (queue.length) {
+    const next = []
+    await pool(queue, async ([dir, path]) => {
+      const plan = await child(dir, 'plan.json')
+      if (plan) {
+        items.push([path + 'plan.json', { root: dir, text: () => plan.text() }])
+        const index = await child(dir, 'batch.jsonl')
+        if (index) items.push([path + 'batch.jsonl', index])
+        return
+      }
+      const children = []
+      for await (const entry of dir.values()) {
+        if (safeName(entry.name)) children.push(entry)
+      }
+      const names = new Set(children.map((entry) => entry.name))
+      if (names.has('report.json') || (names.has('result.json') && dir.name !== 'native')) {
+        const keys = names.has('report.json') ? ['report.json', 'source.json'] : ['result.json']
+        for (const name of keys) {
+          const file = await child(dir, name)
+          if (file) items.push([path + name, { directory: dir, text: () => file.text() }])
+        }
+        return
+      }
+      for (const entry of children)
+        if (entry.kind === 'directory') next.push([entry, path + entry.name + '/'])
+    })
+    queue = next
+  }
+}
+async function openDirectories(roots, append) {
+  busy('正在定位批次与评分…')
+  try {
+    const items = []
+    await collectDirectories(roots, items)
+    await loadArchive(items, append)
+  } catch (e) {
+    modal('目录读取失败', pre(e.message))
+  } finally {
+    busy('')
+  }
+}
 async function walk(entry, items) {
   if (entry.isFile) {
+    if (!/\.jsonl?$/.test(entry.name) && !framePath.test(entry.fullPath)) return
     const file = await new Promise((y, n) => entry.file(y, n))
     items.push([entry.fullPath.slice(1), file])
     return
@@ -920,7 +1010,7 @@ async function walk(entry, items) {
   for (;;) {
     const list = await new Promise((y, n) => reader.readEntries(y, n))
     if (!list.length) return
-    for (const e of list) await walk(e, items)
+    for (const e of list) if (!e.name.startsWith('.')) await walk(e, items)
   }
 }
 function start() {
@@ -928,7 +1018,7 @@ function start() {
   $('#help').onclick = () =>
     modal(
       '使用指南',
-      `<h3>01　打开本地数据</h3><p>选择批次与 scores 的共同父目录，或先打开批次，再追加评分目录。支持直接拖入多个目录。打开目录会替换当前工作区。所有数据只在本页读取。</p>
+      `<h3>01　打开本地数据</h3><p>大批次建议直接选择含 plan.json 的批次，按需追加 scores。耗时、CPU 与峰值内存在后台读取，采样、工具、模型与 B 端统计可手动加载。支持直接拖入多个目录。打开目录会替换当前工作区。所有数据只在本页读取。</p>
  <h3>02　从总体到单题</h3><p>按 / 搜索，点击对比条形筛选，点击散点或表格行打开运行。勾选多条运行后进入对比。详情中可用 ← → 切换，Esc 返回。拖动图表底部滑块缩放，双击重置。</p>
  <h3>03　查看得分</h3><p>绿色为 1 分，红色为 0 分，橙色为其他分数，灰色表示无数值得分。点击顶部分数筛选，再次点击取消。矩阵单条显示得分，多条显示各颜色的记录数。点击得分查看评分依据，点击记录数打开对应列表。各任务计分规则可能不同。</p>
  <h3>04　理解数据</h3><p>每次只汇总一个批次。缺失显示 —，有效零值保留。平均内存按有效覆盖时长加权，CPU 核数由 CPU 时间除以运行耗时得到。时间曲线以各端本地时钟为准。模型首内容包含正文或工具增量。固定 SSE 只用于链路验证。</p>` +
@@ -937,9 +1027,15 @@ function start() {
   $('#close').onclick = () => dialog.close()
   let append = false
   for (const id of ['open', 'add'])
-    $('#' + id).onclick = () => {
+    $('#' + id).onclick = async () => {
       append = id === 'add'
-      $('#picker').click()
+      if (!window.showDirectoryPicker) return $('#picker').click()
+      try {
+        const dir = await window.showDirectoryPicker({ mode: 'read' })
+        await openDirectories([dir], append)
+      } catch (e) {
+        if (e.name !== 'AbortError') $('#picker').click()
+      }
     }
   $('#picker').onchange = (e) => {
     loadArchive(
@@ -955,7 +1051,13 @@ function start() {
     busy('正在扫描目录…')
     const items = []
     try {
-      for (const entry of [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean))
+      const dropped = [...e.dataTransfer.items].filter((i) => i.kind === 'file')
+      const handles = dropped.map((i) => i.getAsFileSystemHandle?.())
+      const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean)
+      const roots = await Promise.all(handles).catch(() => [])
+      if (roots.length && roots.every((root) => root?.kind === 'directory'))
+        return await openDirectories(roots, false)
+      for (const entry of entries)
         await walk(entry, items)
       await loadArchive(items, false)
     } catch (e) {
@@ -1003,6 +1105,9 @@ function start() {
         dialog.close()
         demo()
         break
+      case 'metrics':
+        refreshMetrics(batch, v)
+        break
       case 'run':
         run(+v)
         break
@@ -1014,10 +1119,8 @@ function start() {
         change('lifeView', v)
         break
       case 'serverTimeline':
-        state.tab = 9
         state.side = 'server'
-        render()
-        scrollTo(0, 0)
+        run(state.run, 9)
         break
       case 'side':
         change('side', v)
@@ -1060,9 +1163,7 @@ function start() {
         back()
         break
       case 'tab':
-        state.tab = +v
-        render()
-        scrollTo(0, 0)
+        run(state.run, +v)
         break
       case 'remove':
         state.chosen.delete(+v)
@@ -1083,9 +1184,6 @@ function start() {
         break
       case 'dismiss':
         preview.close()
-        break
-      case 'file':
-        showFile(+v)
         break
       case 'event':
         modal(...expanded[+v])

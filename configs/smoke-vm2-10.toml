@@ -1,0 +1,88 @@
+# A2 · 4 SimuHome + 3 τ² Telecom Solo + 3 ALFWorld Visual. Pi: 10 cases. All harnesses: 60.
+[experiment]
+comparison_file = "configs/controlled.toml"
+mode = "benchmark"
+trials = 1
+seed = 42
+deployment = "vm_host"
+control_url = "http://192.168.136.1:20400"
+allow_http = true
+control_key_file = ".runtime/remote-vm2.key"
+harnesses = ["zeroclaw", "picoclaw", "pi", "openhands", "dsh", "oh-my-pi"]
+workloads = ["simuhome", "tau2-bench", "alfworld-visual"]
+model = "real"
+order = "serial"
+
+[models.fixture]
+mode = "fixed_sse"
+vision = true
+gateway_url = "http://192.168.136.1:20500/v1"
+fixture_url = "http://192.168.136.1:20501/v1"
+
+[models.real]
+mode = "live"
+vision = true
+gateway_url = "http://192.168.136.1:20500/v1"
+protocol_env = "MODEL_PROTOCOL"
+name_env = "MODEL_NAME"
+base_url_env = "MODEL_BASE_URL"
+key_selector_env = "MODEL_API_KEY_ENV"
+
+[workloads.simuhome]
+task_set = "snapshot"
+evaluation = "native"
+base_url = "http://192.168.136.1:20101"
+tasks = [
+    "qt3_feasible_seed_28",
+    "qt2_feasible_seed_74",
+]
+
+[workloads.tau2-bench]
+task_set = "telecom_solo_base"
+evaluation = "native"
+base_url = "http://192.168.136.1:20102"
+tasks = [
+    "telecom/[service_issue]airplane_mode_on|unseat_sim_card[PERSONA:None]",
+    "telecom/[mms_issue]airplane_mode_on|bad_network_preference|break_apn_mms_setting|break_app_storage_permission[PERSONA:None]",
+]
+
+[workloads.alfworld-visual]
+task_set = "visual_eval"
+evaluation = "native"
+base_url = "http://192.168.136.1:20103"
+tasks = [
+    "valid_seen/pick_and_place_simple-WineBottle-None-Shelf-7/trial_T20190907_200154_378982",
+    "valid_seen/pick_two_obj_and_place-Box-None-CoffeeTable-213/trial_T20190906_200927_069627",
+]
+
+[collection]
+harness_interval_ms = 200
+detail_interval_ms = 2000
+server_metrics = true
+server_interval_ms = 2000
+edge_profile = "full"
+overhead_limit_pct = 5
+
+[model_trace]
+route = "gateway"
+gateway_capture = true
+retry_owner = "gateway"
+max_extra_attempts = 2
+
+[deployment.edge]
+harness_root = "../harnesses"
+spool = "runs/spool-vm2"
+
+[deployment.server]
+workload_root = "../workloads"
+shader_cache = ".runtime/mesa-vm2"
+output_root = "runs/smoke-vm2"
+bind_address = "127.0.0.1"
+control_port = 19400
+model_port = 19500
+fixture_port = 19501
+
+[deployment.server.ports]
+simuhome = 19101
+tau2-bench = 19102
+alfworld-visual = 19103

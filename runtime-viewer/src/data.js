@@ -1,4 +1,4 @@
-// Directory paths are keys in the user's selection. Never fetch a path from a record.
+// Resolve only individual names below the directory selected by the user.
 const num = Number.isFinite,
   uniq = (a) => [...new Set(a)],
   sum = (a) => a.reduce((x, y) => x + y, 0)
@@ -23,8 +23,47 @@ function peakMetric(rows) {
 }
 function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, tools, net, light = []) {
   const end = scope.end || {},
-    cpu = end['cpu.stat'] || {},
-    covered = sum(seconds.map((x) => x.covered_ns))
+    cpu = end['cpu.stat'] || {}
+  const wall = div(duration(meter), 1000),
+    cpuTime = div(cpu.usage_usec, 1e6)
+  Object.assign(r, {
+    wall,
+    cpu: cpuTime,
+    cores: div(cpuTime, wall),
+    peak: r.lifecycle_mode === 'resident' ? null : div(end['memory.peak'], MiB),
+    observer: div(observer.end?.['cpu.stat']?.usage_usec, 1000),
+    samples: meter.samples,
+    missed: meter.missed,
+    dropped: meter.dropped,
+    verified: scope.verified,
+    exit: meter.exit_code,
+  })
+  summarizeSamples(r, seconds, tools, light)
+  if (req || net) summarizeCalls(r, req, net)
+}
+function summarizeSamples(r, seconds, tools, light) {
+  const covered = sum(seconds.map((x) => x.covered_ns))
+  Object.assign(r, {
+    ...memoryWindow(light),
+    mem: div(sum(seconds.map((x) => x.memory_byte_ns)), covered * MiB),
+    covered: seconds.length ? covered / 1e9 : null,
+    sampled: div(
+      // The last boundary sample has no following interval in seconds.jsonl.
+      stats(
+        light.map((x) => x.memory_bytes),
+        'max',
+      ) ??
+        stats(
+          seconds.map((x) => x.sampled_peak_bytes),
+          'max',
+        ),
+      MiB,
+    ),
+    tools: tools?.length,
+    feedback: tools?.filter((x) => x.feedback_request).length,
+  })
+}
+function summarizeCalls(r, req, net) {
   const rx = net?.filter((x) => x.role === 'tool')
   const total = (rows, key) =>
     rows?.length === 0
@@ -41,36 +80,13 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
         )
       : null
   const first = (req || []).map((x) => ms(x.first_content_ns, x.start_ns))
-  const wall = div(duration(meter), 1000),
-    cpuTime = div(cpu.usage_usec, 1e6)
   const usage = (req || []).map((x) => x.usage || {})
   Object.assign(r, {
-    wall,
-    ...memoryWindow(light),
     localCalls: req
       ? sum(req.map((x) => localCalls(x).length))
       : null,
-    cpu: cpuTime,
-    cores: div(cpuTime, wall),
-    peak: r.lifecycle_mode === 'resident' ? null : div(end['memory.peak'], MiB),
-    mem: div(sum(seconds.map((x) => x.memory_byte_ns)), covered * MiB),
-    covered: seconds.length ? covered / 1e9 : null,
-    sampled: div(
-      // The last boundary sample has no following interval in seconds.jsonl.
-      stats(
-        light.map((x) => x.memory_bytes),
-        'max',
-      ) ??
-        stats(
-          seconds.map((x) => x.sampled_peak_bytes),
-          'max',
-        ),
-      MiB,
-    ),
     requests: req?.length,
     rounds: req ? uniq(req.map((x) => x.turn_id).filter((v) => v != null)).length : null,
-    tools: tools?.length,
-    feedback: tools?.filter((x) => x.feedback_request).length,
     tokens: req ? total(usage, 'total_tokens') : null,
     missing: req?.filter((x) => !num(x.usage?.total_tokens)).length,
     known: total(req, 'estimated_usd'),
@@ -79,12 +95,6 @@ function summarize(r, { meter = {}, scope = {}, observer = {} }, seconds, req, t
     p95: stats(first, 'p95'),
     modelBytes: bytes(req),
     toolBytes: bytes(rx),
-    observer: div(observer.end?.['cpu.stat']?.usage_usec, 1000),
-    samples: meter.samples,
-    missed: meter.missed,
-    dropped: meter.dropped,
-    verified: scope.verified,
-    exit: meter.exit_code,
   })
 }
 function score(r, group) {
@@ -126,10 +136,10 @@ function sameSource(r, s) {
   ].every((k) => s[k] === r[k])
 }
 const base = (p) => p.slice(0, p.lastIndexOf('/') + 1)
-async function pool(items, fn) {
+async function pool(items, fn, limit = 6) {
   let i = 0
   await Promise.all(
-    Array.from({ length: 6 }, async () => {
+    Array.from({ length: limit }, async () => {
       while (i < items.length) await fn(items[i++])
     }),
   )
@@ -155,9 +165,119 @@ async function read(file, issues = [], name = '') {
     issues.push(name + ' 读取失败')
   }
 }
-const from = (r, name) => read(r.files.get(name), r.issues, name)
+const safeName = (s) => typeof s === 'string' && !!s && !s.startsWith('.') && !/[\\/:\0]/.test(s)
+async function child(dir, name, folder = false) {
+  if (!dir || !safeName(name)) return
+  try {
+    return folder ? await dir.getDirectoryHandle(name) : await (await dir.getFileHandle(name)).getFile()
+  } catch (e) {
+    if (e.name !== 'NotFoundError') throw e
+  }
+}
+async function runFile(r, name) {
+  if (!r.directory) return r.files.get(name)
+  const parts = name.split('/')
+  const leaf = parts.pop()
+  let dir = r.directory
+  let key = ''
+  for (const part of parts) {
+    key += '/' + part
+    if (!r.dirs.has(key)) r.dirs.set(key, Promise.resolve(dir).then((d) => child(d, part, true)))
+    dir = r.dirs.get(key)
+  }
+  return child(await dir, leaf)
+}
+async function from(r, name) {
+  try {
+    return await read(await runFile(r, name), r.issues, name)
+  } catch {
+    r.issues.push(name + ' 无法访问')
+  }
+}
 const resources = (r, name) => from(r, 'instances/' + r.harness + '/resources/' + name + '.jsonl')
-async function indexFiles(files, progress) {
+
+// A plan and active index are enough to browse. Verify the run before reading
+// any samples. Share this check between background work and a first click.
+function verifyRun(r) {
+  if (!r.root) return Promise.resolve(!!r.run_id)
+  return r.checked ??= (async () => {
+    try {
+      const folder = await child(r.root, r.case_id, true)
+      r.directory = await child(folder, r.run_id, true)
+      r.dirs = new Map()
+      const result = r.directory && await from(r, 'result.json')
+      if (result?.layout_version === 7 && sameSource(r, result)) return true
+    } catch {
+      r.issues.push('运行目录无法访问')
+    }
+    r.issues.push('活动索引对应的运行缺失或身份不符')
+    r.run_id = null
+    r.execution_status = 'unavailable'
+    r.collection_status = null
+    r.collection_complete = r.measurement_eligible = r.overhead_verified = false
+    r.reports = []
+    score(r)
+    return false
+  })()
+}
+
+async function coreMetrics(r) {
+  const meter = await from(r, 'observer/meter.json')
+  const values = { lifecycle_mode: r.lifecycle_mode }
+  if (meter?.run_id && meter.run_id !== r.run_id) {
+    r.issues.push('计量记录与运行身份不符')
+    return
+  }
+  const light = r.lifecycle_mode === 'resident' ? await resources(r, 'light') : []
+  summarize(values, meter || {}, [], undefined, undefined, undefined, light || [])
+  return values
+}
+
+async function sampleMetrics(r) {
+  const [seconds, light, life, tools, evaluation] = await Promise.all([
+    resources(r, 'seconds'), resources(r, 'light'), from(r, 'observer/lifecycle.json'),
+    from(r, 'tools.jsonl'), from(r, 'workload/evaluation-input.json'),
+  ])
+  const values = { run_id: r.run_id, process_id: r.process_id, sequence: r.sequence, issues: r.issues }
+  attachLifecycle(values, life)
+  summarizeSamples(values, seconds || [], tools, light || [])
+  values.requires_llm_judge = r.requires_llm_judge ?? evaluation?.judge
+  values.blocked = evaluation?.error
+  return values
+}
+
+async function extraMetrics(r) {
+  const values = {}
+  const [requests, net, system] = await Promise.all([
+    from(r, 'requests.jsonl'), from(r, 'remote/network.jsonl'), from(r, 'remote/system.jsonl'),
+  ])
+  summarizeCalls(values, requests, net)
+  summarizeServer(values, system || [])
+  return values
+}
+
+async function loadMetrics(b, group, progress, current) {
+  const collect = { core: coreMetrics, sample: sampleMetrics, extra: extraMetrics }[group]
+  const rows = b.rows.filter((r) => r.run_id)
+  const pending = new Map()
+  let done = 0
+  await pool(rows, async (r) => {
+    if (!current()) return
+    try {
+      if (await verifyRun(r)) pending.set(r, await collect(r))
+    } catch {
+      r.issues.push('指标格式异常')
+    }
+    progress(++done, rows.length)
+  }, group === 'extra' ? 2 : 6)
+  // Publish together so a sort or filter never displays partial averages.
+  if (!current()) return
+  for (const [r, values] of pending) {
+    Object.assign(r, values)
+    if (!r.selected) score(r)
+  }
+}
+async function indexFiles(files, progress, previous = []) {
   const batches = new Map(),
     issues = [],
     folders = new Map(),
@@ -184,11 +304,24 @@ async function indexFiles(files, progress) {
     async (p) => {
       const plan = await read(files.get(p), issues, p)
       if (plan?.layout_version !== 7 || !plan.batch_id) return
-      Object.assign(batch(plan.batch_id), {
+      const b = batch(plan.batch_id)
+      Object.assign(b, {
         plan,
         name: base(p).split('/').at(-2),
         index: (await read(files.get(base(p) + 'batch.jsonl'), issues, 'batch.jsonl')) || [],
       })
+      const root = files.get(p).root
+      if (!root) return
+      b.indexOnly = true
+      for (const rec of new Map(b.index.map((x) => [x.case_id, x])).values()) {
+        if (rec.batch_id !== b.id || rec.layout_version !== 7 || !safeName(rec.case_id) ||
+            !safeName(rec.run_id) || !safeName(rec.harness) ||
+            rec.reference !== rec.case_id + '/' + rec.run_id) continue
+        runs.set(b.id + '/' + rec.run_id, {
+          ...rec, root, path: base(p) + rec.reference, files: new Map(),
+          issues: [], reports: [], invalid: 0, checked: null, directory: null,
+        })
+      }
     },
   )
   let n = 0
@@ -199,38 +332,17 @@ async function indexFiles(files, progress) {
     if (name === 'report.json') {
       if (raw.schema_version !== 1 || raw.evaluation_id !== path.split('/').at(-2)) return
       const source = await read(map.get('source.json'), issues, path + 'source.json')
-      scores.push({ raw, source, map })
+      scores.push({ raw, source, path })
       return
     }
     if (raw.layout_version !== 7 || !raw.run_id) return
-    const r = { ...raw, files: map, issues: [], reports: [], invalid: 0 }
-    const evaluation = await from(r, 'workload/evaluation-input.json')
-    r.requires_llm_judge ??= evaluation?.judge
-    r.blocked = evaluation?.error
-    const manifest = await from(r, 'manifest.json')
-    if (!manifest || manifest.run_id !== r.run_id || manifest.batch_id !== r.batch_id)
-      r.issues.push('清单缺失或身份不符')
-    for (const f of manifest?.files || []) if (!map.has(f)) r.issues.push('缺少 ' + f)
-    try {
-      attachLifecycle(r, await from(r, 'observer/lifecycle.json'))
-      summarizeServer(r, (await from(r, 'remote/system.jsonl')) || [])
-      summarize(
-        r,
-        (await from(r, 'observer/meter.json')) || {},
-        (await resources(r, 'seconds')) || [],
-        await from(r, 'requests.jsonl'),
-        await from(r, 'tools.jsonl'),
-        await from(r, 'remote/network.jsonl'),
-        (await resources(r, 'light')) || [],
-      )
-    } catch {
-      r.issues.push('指标格式异常')
-    }
+    const r = { ...raw, path: path.slice(0, -1), files: map, issues: [], reports: [], invalid: 0,
+      root: null, directory: map.get(name).directory, dirs: new Map() }
     runs.set(r.batch_id + '/' + r.run_id, r)
     if (++n % 10 === 0) progress('已读取 ' + n + ' 条运行…')
   })
   for (const r of runs.values()) batch(r.batch_id).rows.push(r)
-  for (const { raw, source, map } of scores) {
+  for (const { raw, source, path } of scores) {
     const b = batches.get(raw.batch_id)
     if (!b) continue
     if (raw.scope === 'batch') {
@@ -259,7 +371,8 @@ async function indexFiles(files, progress) {
       continue
     }
     r.reports.push(raw)
-    for (const [k, v] of map) r.files.set('scores/' + raw.evaluation_id + '/' + k, v)
+    r.scorePaths ??= []
+    r.scorePaths.push(path)
   }
   for (const b of batches.values()) {
     const rows = b.rows,
@@ -290,8 +403,20 @@ async function indexFiles(files, progress) {
           files: new Map(),
         }
       })
-      b.unused = rows.length - b.rows.filter((r) => r.run_id).length
+      b.unused = b.indexOnly ? null : rows.length - b.rows.filter((r) => r.run_id).length
     } else rows.sort((a, b) => a.case_id.localeCompare(b.case_id))
+    // Appending scores keeps the original selection. Reuse only completed
+    // summaries for the same ordered active runs, never old score decisions.
+    const old = previous.find((item) => item.id === b.id && item.coreReady)
+    if (old && old.rows.length === b.rows.length &&
+        b.rows.every((r, i) => sameSource(r, old.rows[i]))) {
+      b.coreReady = true
+      b.sampleReady = old.sampleReady
+      b.extraReady = old.extraReady
+      b.rows = b.rows.map((r, i) => ({
+        ...old.rows[i], reports: r.reports, scorePaths: r.scorePaths, invalid: r.invalid,
+      }))
+    }
     b.rows.forEach((r, i) => {
       r.id = i
       r.reports.sort(

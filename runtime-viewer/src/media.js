@@ -73,9 +73,17 @@ function filmstrip() {
     '<div class="frames">' + observations.map(thumbnail).join('') + '</div>')
 }
 
-function previewFile(name) {
-  gallery = rawFiles.filter(([path]) => framePath.test(path)).map(([source]) => ({ source, title: source }))
-  previewFrame(gallery.findIndex((f) => f.source === name))
+async function loadFrames(r) {
+  const sources = uniq([...observations, ...requestFrames].map((x) => x.source))
+    .filter((s) => /^media\/frame_[0-9]{6}\.png$/.test(s) && !r.files.has(s))
+  await pool(sources, async (source) => {
+    try {
+      const file = await runFile(r, source)
+      if (file) r.files.set(source, file)
+    } catch {
+      r.issues.push(source + ' 无法访问')
+    }
+  })
 }
 
 function previewFrame(index) {

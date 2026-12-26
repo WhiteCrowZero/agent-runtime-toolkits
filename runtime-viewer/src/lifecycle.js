@@ -142,15 +142,22 @@ function compactSeries(light, slow) {
     ]),
   }
 }
-async function loadProcess(cache, rows) {
+async function loadProcess(cache, rows, selected, detailData) {
   try {
     await pool(rows, async (r) => {
-      if (cache !== activeProcess) return
-      const [fast, slow, between, detail] = await Promise.all(
-        ['light', 'processes', 'between-sessions', 'between-sessions-detail'].map((k) => resources(r, k)),
-      )
+      if (cache !== activeProcess || !await verifyRun(r)) return
+      const [fast, slow, between, detail, life] = await Promise.all([
+        r === selected ? detailData.fast : resources(r, 'light'),
+        r === selected ? detailData.slow : resources(r, 'processes'),
+        resources(r, 'between-sessions'), resources(r, 'between-sessions-detail'),
+        r.life || from(r, 'observer/lifecycle.json'),
+      ])
+      const metrics = { run_id: r.run_id, sequence: r.sequence, process_id: r.process_id,
+        issues: r.issues, ...memoryWindow(fast || []) }
+      attachLifecycle(metrics, life)
+      cache.metrics.set(r.id, metrics)
       cache.data.set(
-        r,
+        r.id,
         compactSeries([...(between || []), ...(fast || [])], [...(detail || []), ...(slow || [])]),
       )
     })
@@ -162,20 +169,22 @@ async function loadProcess(cache, rows) {
     activeProcess === cache &&
     $('#loading').hidden &&
     state.tab === 10 &&
-    rows.includes(batch.rows[state.run])
+    rows.some((r) => r.id === state.run)
   )
     render()
 }
 function processDetail(r, d) {
-  const all = processGroups(batch.rows),
-    rows = all.find((g) => g.includes(r))
+  const all = processGroups(batch.rows.map((row) => row.id === r.id ? r : row)),
+    group = all.find((g) => g.includes(r))
   const full = state.lifeView === 'process',
     relative = state.lifeView === 'delta'
-  if (full && activeProcess?.first !== rows[0]) {
-    activeProcess = { first: rows[0], data: new Map() }
-    loadProcess(activeProcess, rows)
+  if (full && activeProcess?.first !== group[0].id) {
+    activeProcess = { first: group[0].id, data: new Map(), metrics: new Map() }
+    loadProcess(activeProcess, group, r, d)
   }
-  const cache = full ? activeProcess : { ready: true, data: new Map([[r, compactSeries(d.fast, d.slow)]]) }
+  const cache = full ? activeProcess : { ready: true, data: new Map([[r.id, compactSeries(d.fast, d.slow)]]) }
+  const rows = full && cache.ready
+    ? group.map((row) => row === r ? r : { ...row, ...cache.metrics.get(row.id) }) : group
   const segments = processParts(rows)
   const resident = r.lifecycle_mode === 'resident'
   const selected = full ? rows : [r]
@@ -330,7 +339,8 @@ function lifeChart(segments, data, focus, full, relative) {
     const fast = [],
       detail = []
     for (const r of group) {
-      const samples = data.get(r)
+      const samples = data.get(r.id)
+      if (!samples) continue
       for (const p of samples.fast) fast.push(p)
       for (const p of samples.detail) detail.push(p)
       for (const p of phaseRows(r)) {
