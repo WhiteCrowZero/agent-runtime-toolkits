@@ -15,6 +15,7 @@ from ..edge.model import MAX_RETRIES
 from .comparison import check_decision, normalize, verify_frame
 
 OBSERVER_GRACE = 2
+MODEL_KEEPALIVE_IDLE_NS = 60_000_000_000
 
 
 class Events:
@@ -226,6 +227,11 @@ def relay(handler, run, raw, body):
         if reason := check_decision(run):
             run.failure = run.termination_reason = reason
             return local_stop(handler, run, body)
+    # Long local tool waits can outlive the provider's idle connection.
+    # Close only between responses, before sending any bytes of the next turn.
+    if (model and run.connection and previous.get("end_ns") is not None
+            and handler.started - previous["end_ns"] >= MODEL_KEEPALIVE_IDLE_NS):
+        run.connection.close()
     for attempt in range(first, limit + 1):
         if attempt > first:
             sleep(0.5 * 2 ** (attempt - 2))

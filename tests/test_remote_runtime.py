@@ -18,6 +18,23 @@ def gateway():
 
 @patch("agent_runtime_toolkits.remote.stream.sleep")
 class RetryTests(unittest.TestCase):
+    def test_long_idle_reconnects_before_post_without_a_retry(self, sleep):
+        for gap, reuse in ((59_999_999_999, True), (60_000_000_000, False)):
+            with self.subTest(gap=gap):
+                g = gateway()
+                g.response.read1.side_effect = [g.first + g.last, b""] * 2
+                first = g.send()
+                g.conn.sock = object()
+                g.conn.close.side_effect = lambda: setattr(g.conn, "sock", None)
+                g.handler.started = first["end_ns"] + gap
+                second = g.send()
+                self.assertTrue(second["ok"])
+                self.assertEqual(second["reused"], reuse)
+                self.assertEqual((second["turn_id"], second["attempt"]), (2, 1))
+                self.assertEqual(g.conn.request.call_count, 2)
+                self.assertEqual(g.conn.close.call_count, int(not reuse))
+                sleep.assert_not_called()
+
     def test_retry_before_first_block_all_harnesses(self, sleep):
         for harness in HARNESSES:
             with self.subTest(harness=harness):
